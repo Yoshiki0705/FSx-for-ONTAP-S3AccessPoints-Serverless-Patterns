@@ -75,7 +75,7 @@ La conception du modèle repose sur ces comportements.
 ### Points non vérifiés
 - Durée et coût avec de nombreux fichiers. Débit du système de fichiers et latence des clients avec d'autres réglages de parallélisme
 - Fin des restaurations `Standard` et `Bulk` (seul `Expedited` a été exécuté)
-- Nouvelle tentative sur `S3.SlowDownException` (le nom renvoyé par l'intégration SDK n'a pas été observé ; un écart du même type que le prérequis 3 est possible)
+- Nouvelle tentative sur un HTTP 503 `SlowDown` de S3 (aucun dans les exécutions). `SlowDown` n'est pas un type d'erreur du modèle de service S3, et les deux erreurs non modélisées vues en exécution réelle (409 pour une demande de restauration répétée, 412 pour une précondition non remplie) sont toutes deux arrivées en `S3.S3Exception`. Les tâches SDK S3 réessaient donc `S3.S3Exception` à côté de `S3.SlowDownException` (un 412 est aussi réessayé jusqu'à 3 fois avant que le fichier passe à `CHANGED`)
 - Copie et restauration de fichiers de plus de 50 GiB (seule leur exclusion de la sélection a été vérifiée, avec un fichier creux)
 - Volumes NTFS, utilisateurs autres que root, deuxième génération, Multi-AZ
 - Une fois, une exécution environ 10 secondes après le rétablissement de l'atime par `touch -d` n'a trouvé aucun candidat. Le 2026-11-28, des exécutions 12 secondes et environ 5 minutes après le rétablissement ont toutes deux sélectionné les fichiers : le cas ne s'est pas reproduit. La cause n'est pas connue

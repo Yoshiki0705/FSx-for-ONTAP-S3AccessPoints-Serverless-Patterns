@@ -3,7 +3,7 @@
   "built_in_matchers": ["States.ALL", "States.Timeout"],
   "observed": {
     "S3.S3Exception": {
-      "where": "restore.asl.json RequestRestore",
+      "where": "restore.asl.json RequestRestore (Catch); the Retry of every S3 SDK task in both state machines",
       "record": "2026-11-26 first run, raw record s9-restore-error-names: second RestoreObject on the same object, HTTP 409 'Object restore is already in progress', returned by the SDK integration as Error=S3.S3Exception"
     },
     "InvalidInput": {
@@ -19,7 +19,7 @@
     "S3ApHelperError": "raised by shared/s3ap_helper.py for an Access Point error; the retry on it was not exercised by an injected failure in a real run",
     "InvalidConfiguration": "raised by the plan and select functions for a stack configuration error; no run had one",
     "S3.SdkClientException": "SDK integration client error on copyObject; none occurred",
-    "S3.SlowDownException": "throttling answer of S3; the SDK integration's name for it was not observed and may differ, as it did for the restore request",
+    "S3.SlowDownException": "throttling answer of S3 (HTTP 503 SlowDown); not observed. SlowDown is not an error shape in the S3 service model, and the two unmodelled S3 errors seen in real runs (409 RestoreAlreadyInProgress, 412 PreconditionFailed) both arrived as S3.S3Exception, so a SlowDown is expected under that name too. The name stays in case the integration reports it differently; S3.S3Exception next to it is what is expected to match",
     "S3.RestoreAlreadyInProgressException": "the modelled name. The real run returned S3.S3Exception, so this entry never matched; it stays in front of the S3.S3Exception catch in case the integration returns the modelled name in another release",
     "ECS.AmazonECSException": "documented error of ecs:runTask.sync; no Fargate task failed to start in the runs"
   }

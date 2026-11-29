@@ -75,7 +75,7 @@ The pattern's design relies on these behaviors.
 ### Not checked
 - Duration and cost with many files. File system throughput and client latency at other concurrency settings
 - Waiting for `Standard` and `Bulk` restores (only `Expedited` was run)
-- Retries on `S3.SlowDownException` (the name the SDK integration returns was not observed; the same kind of mismatch as prerequisite 3 may occur)
+- Retries on an HTTP 503 `SlowDown` from S3 (none occurred in the runs). `SlowDown` is not an error shape in the S3 service model, and the two unmodelled errors seen in real runs (the 409 for a repeated restore request and the 412 for a failed precondition) both arrived as `S3.S3Exception`. The S3 SDK tasks therefore retry `S3.S3Exception` next to `S3.SlowDownException` (a 412 is also retried up to 3 times before the file becomes `CHANGED`)
 - Copying and restoring files above 50 GiB (only leaving them out of the selection was checked, with a sparse file)
 - NTFS volumes, non-root users, second generation, Multi-AZ
 - Once, a run about 10 seconds after resetting atime with `touch -d` returned no candidates. On 2026-11-28, runs 12 seconds and about 5 minutes after the reset both selected the files, so it did not reproduce. The cause is not known

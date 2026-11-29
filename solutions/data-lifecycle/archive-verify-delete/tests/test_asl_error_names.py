@@ -87,3 +87,16 @@ def test_a_rejected_or_timed_out_approval_reaches_a_state_that_deletes_the_token
     assert [c["Next"] for c in request["Catch"]] == ["SummarizeRejected"]
     assert ARCHIVE["States"]["ApprovalCheck"]["Default"] == "SummarizeRejected"
     assert ARCHIVE["States"]["SummarizeRejected"]["Resource"].startswith("${SummarizeFunctionArn")
+
+
+@pytest.mark.parametrize("definition", [ARCHIVE, RESTORE], ids=["archive", "restore"])
+def test_every_s3_sdk_task_retries_the_unmodelled_error_name(definition):
+    """S3 errors that are not in the S3 service model reach the SDK integration as S3.S3Exception.
+
+    SlowDown is one of them, so a retrier that lists only S3.SlowDownException never matches a
+    throttling answer and the file fails on the first 503.
+    """
+    s3_tasks = [(n, s) for n, s in _tasks(definition) if s.get("Resource", "").startswith("arn:aws:states:::aws-sdk:s3:")]
+    assert s3_tasks
+    for name, state in s3_tasks:
+        assert any("S3.S3Exception" in r["ErrorEquals"] for r in state.get("Retry", [])), name

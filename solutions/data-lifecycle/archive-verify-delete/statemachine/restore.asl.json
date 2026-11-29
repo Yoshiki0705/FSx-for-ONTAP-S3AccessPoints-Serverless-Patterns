@@ -187,6 +187,7 @@
                 "ErrorEquals": [
                   "S3.SdkClientException",
                   "S3.SlowDownException",
+                  "S3.S3Exception",
                   "States.Timeout"
                 ],
                 "IntervalSeconds": 5,
@@ -250,6 +251,7 @@
                 "ErrorEquals": [
                   "S3.SdkClientException",
                   "S3.SlowDownException",
+                  "S3.S3Exception",
                   "States.Timeout"
                 ],
                 "IntervalSeconds": 5,
@@ -358,6 +360,7 @@
                 "ErrorEquals": [
                   "S3.SdkClientException",
                   "S3.SlowDownException",
+                  "S3.S3Exception",
                   "States.Timeout"
                 ],
                 "IntervalSeconds": 5,
