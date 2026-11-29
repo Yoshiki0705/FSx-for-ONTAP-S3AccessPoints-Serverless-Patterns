@@ -179,6 +179,39 @@ aws stepfunctions send-task-failure --task-token "$TOKEN" --error Rejected --cau
   ]
 }
 ```
+## 승인 기록의 변조 탐지
+원장(ledger)과 매니페스트는 평범한 데이터입니다. 테이블이나 버킷에 쓸 수 있는 주체는 누가 실행을 승인했는지, 파일의 체크섬이 무엇인지를 바꿀 수 있고, `delete` 함수는 그 변경을 그대로 따릅니다. `ApprovalSigning=true`(기본값)이면 수락한 승인마다 AWS KMS 비대칭 키로 서명하고 직전 서명에 연결하며, `delete` 함수는 삭제 전에 서명을 검증합니다. 이 설계는 공개된 두 가지 방식을 확장한 것입니다. [CloudTrail 로그 파일 무결성 검증](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-validation-intro.html)은 매시간 다이제스트 파일에 서명하고 그 서명이 직전 다이제스트의 서명을 포함합니다([사용자 지정 검증](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-custom-validation.html)). [AWS KMS 비대칭 서명](https://aws.amazon.com/blogs/security/digital-signing-asymmetric-keys-aws-kms/)은 키 정책이 서명할 수 있는 주체를 정하고, [Verify](https://docs.aws.amazon.com/kms/latest/APIReference/API_Verify.html) 호출은 CloudTrail에 기록됩니다. 변경을 탐지할 뿐 막지는 않으며, 이 패턴은 S3 Object Lock 같은 보존 설정을 사용하지 않습니다.
+### 서명 대상, 서명하는 주체, 검증하는 주체
+`approval` 함수는 승인을 수락하면(승인자 확인 후, 어떤 항목도 `APPROVED`로 바꾸기 전) 정규화한 JSON 페이로드(키 오름차순, 공백 없음, UTF-8, 부동소수점 없음)를 만들고 그 SHA-256을 스택의 키(`ECC_NIST_P256`, `ECDSA_SHA_256`)로 서명합니다. 페이로드에는 `version`, `runId`, `executionArn`, `approver`, `requestedBy`, `approvedAt`(원장에 쓰는 값과 같음), `manifestKey`, `manifestSha256`(저장된 매니페스트 객체의 SHA-256), `items`(원장에 있는 그대로의 key, size, ETag, sha256, crc64nvme를 key 순으로 정렬), `prevSignature`가 들어 있습니다. 기록 `manifests/<runId>-approval-signed.json`에는 페이로드, `payloadSha256`, base64 `signature`, `keyId`, `signingAlgorithm`이 들어 있습니다. 승인된 원장 항목에는 `approvalSigKey`와 `approvalPayloadSha256`이 붙습니다.
+`prevSignature`는 체인의 선두, 즉 원장 항목 `#CHAIN`/`head`의 서명입니다. 선두는 직전 서명을 조건으로 하는 조건부 쓰기로 이동하므로, 동시에 일어난 두 승인이 같은 직전 서명을 이을 수 없습니다. 진 쪽은 새 선두를 읽고 다시 서명하며 최대 10번까지 시도하고, 그래도 안 되면 승인이 실패하여 아무것도 `APPROVED`가 되지 않습니다. 같은 승인의 재시도(Step Functions가 작업을 재시도합니다)는 첫 시도가 쓴 기록을 재사용합니다. 다른 실행이나 다른 승인자의 기록이 이미 있는 `runId`는 거부합니다.
+| 작업 | 주체 | 강제 방법 |
+|---|---|---|
+| `kms:Sign` | `approval` 함수의 역할만 | 키 정책. 계정 루트 문장은 관리 작업만 나열하고 `kms:Sign`을 포함하지 않으므로 IAM 정책으로 다른 주체에게 서명을 허용할 수 없습니다 |
+| `kms:Verify`, `kms:GetPublicKey` | `delete` 함수의 역할, 설정한 경우 `AuditPrincipalArn` | 키 정책, 그리고 역할의 IAM 정책에 있는 같은 권한 |
+| 키 관리 | 계정 루트(키 정책 변경, 삭제 예약) | CloudTrail이 `PutKeyPolicy`와 `ScheduleKeyDeletion`을 기록합니다 |
+`delete` 함수는 `DeleteObject` 전에(claim과 유효 기간 확인 후) 항목이 가리키는 기록을 읽고, `payload`에서 다이제스트를 다시 계산하고, 스택의 키 ID로 `kms:Verify`를 호출하며(파일 안의 `keyId`는 수정할 수 있으므로 쓰지 않습니다), 원장 항목과 서명된 항목을 비교합니다. 비교 대상은 `approvedBy`, `approvedAt`, 실행 ARN, `requestedBy`, 크기, ETag, 체크섬입니다. 기록이 없거나, `kms:Verify`가 실패하거나(또는 닿지 않거나), 하나라도 다르면 `NOT_APPROVED`(status는 `approval signature invalid`)를 반환하고 아무것도 삭제하지 않습니다. `ApprovalSigning=false`이면 키를 만들지 않으며 두 함수는 이전과 같게 동작합니다.
+비용: 비대칭 KMS 키 1개, 승인 1회당 `Sign` 요청 1회, `delete` 함수가 삭제하도록 요청받은 파일 1개당 `Verify` 요청 1회입니다(검증한 기록은 한 번의 호출 안에서 캐시하며, 한 번의 호출은 파일 1개를 처리합니다). 단가는 여기에 적지 않습니다. 리전과 날짜를 확인하여 [AWS KMS 요금](https://aws.amazon.com/kms/pricing/)에서 가져오십시오. 실제 AWS KMS로 처음부터 끝까지 실행해 본 적은 아직 없고, 테스트는 moto를 사용합니다.
+### 감사 도구 실행
+`tools/verify_approval_chain.py`는 `*-approval-signed.json`을 모두 나열해 `approvedAt` 순으로 정렬하고, 각 서명을 검증하며, 각 `prevSignature`가 직전 기록의 서명과 같은지, 마지막 서명이 원장의 체인 선두와 같은지 확인하고, 현재 저장된 매니페스트에서 `manifestSha256`을 다시 계산합니다. 기록마다 `OK` 또는 `BREAK` 한 줄을 출력하고, 하나라도 끊어져 있으면 종료 코드 1로 끝납니다. 아카이브 버킷의 `s3:GetObject`와 `s3:ListBucket`, 원장의 `dynamodb:GetItem`, `kms:Verify`가 필요합니다(`--offline-public-key`를 쓰면 `kms:Verify`는 필요 없습니다).
+```bash
+python3 tools/verify_approval_chain.py \
+  --bucket <ArchiveBucketName> --table <LedgerTableName> --key-id alias/<stack>-approval-signing
+# without a kms:Verify call, from the public key:
+aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey --output text > approval-key.b64
+python3 tools/verify_approval_chain.py \
+  --bucket <ArchiveBucketName> --table <LedgerTableName> --offline-public-key approval-key.b64
+```
+### CloudTrail과의 대조
+서명이 지키는 것은 원장과 매니페스트이지 사람이 아닙니다. 다음 대조로 기록과 CloudTrail이 본 내용을 연결합니다.
+1. `SendTaskSuccess` 관리 이벤트와 Access Point의 S3 데이터 이벤트를 기록하는 트레일을 사용하고, 로그 파일 무결성 검증을 켭니다.
+2. `aws cloudtrail validate-logs --trail-arn <trail> --start-time <t>`를 정기적으로 실행합니다.
+3. 원장의 `approvedBy`를 같은 실행의 `SendTaskSuccess` 이벤트의 `userIdentity`와 비교합니다.
+4. `DELETED` 항목 수를 `delete` 함수 역할의 `DeleteObject` 이벤트 수와, `approval` 함수 역할의 `kms:Sign` 이벤트 수를 서명된 기록의 수와 각각 비교합니다.
+### 탐지할 수 없는 것
+- `approval` 함수의 역할로 동작할 수 있는 주체는 `kms:Sign`을 호출해 새로운 유효한 기록에 서명할 수 있습니다.
+- 계정 전체가 삭제되면 기록, 원장, 키가 함께 사라집니다.
+- 변경은 그 파일에 대한 다음 `delete` 호출이나 다음 감사 때 발견되며, 변경 시점에는 발견되지 않습니다.
+- `approver`와 `requestedBy`는 호출하는 쪽이 신고한 값입니다. 서명은 그 값을 고정하지만 올바르다는 것을 증명하지는 않습니다.
 ## 속성 재설정
 복원의 마지막에 `manifests/<runId>-reapply.sh`가 작성됩니다. NFS로 볼륨을 마운트한 호스트에서 root로 실행합니다.
 ```bash
@@ -227,7 +260,7 @@ archive-verify-delete/
 ├── functions/{select,ontap_rest,record,ledger,approval,delete,summarize,restore,watchdog}/handler.py
 ├── statemachine/{archive,restore}.asl.json
 ├── fargate/{Dockerfile,entrypoint.py,requirements.txt}
-├── tools/render_access_point_policy.py
+├── tools/{render_access_point_policy,verify_approval_chain}.py
 ├── tests/
 ├── docs/architecture.md, architecture.en.md
 └── samconfig.toml.example

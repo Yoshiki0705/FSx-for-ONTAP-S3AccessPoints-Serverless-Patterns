@@ -179,6 +179,39 @@ Ejemplo de política IAM para el rol aprobador. IAM no permite limitar `states:S
   ]
 }
 ```
+## Detección de manipulación de los registros de aprobación
+El ledger y los manifiestos son datos sin protección propia: una entidad que pueda escribir en la tabla o en el bucket puede cambiar quién aprobó una ejecución o qué suma de comprobación tiene un archivo, y la función `delete` actuaría según el cambio. Con `ApprovalSigning=true` (valor predeterminado), cada aprobación aceptada se firma con una clave asimétrica de AWS KMS y se encadena con la firma anterior, y `delete` verifica la firma antes de borrar. El diseño amplía dos mecanismos publicados: la [validación de integridad de los archivos de registro de CloudTrail](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-validation-intro.html) firma un archivo de resumen por hora cuya firma cubre la firma del resumen anterior ([validación personalizada](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-custom-validation.html)), y en la [firma asimétrica de AWS KMS](https://aws.amazon.com/blogs/security/digital-signing-asymmetric-keys-aws-kms/) la política de la clave decide quién puede firmar y cada llamada a [Verify](https://docs.aws.amazon.com/kms/latest/APIReference/API_Verify.html) queda registrada en CloudTrail. Detecta un cambio; no lo impide, y el patrón no usa S3 Object Lock ni ningún otro ajuste de retención.
+### Qué se firma, quién firma y quién verifica
+Cuando la función `approval` acepta una aprobación (después de comprobar al aprobador y antes de que ningún elemento pase a `APPROVED`), construye una carga JSON canónica (claves ordenadas, sin espacios, UTF-8, sin números de coma flotante) y firma su SHA-256 con la clave de la pila (`ECC_NIST_P256`, `ECDSA_SHA_256`). La carga contiene `version`, `runId`, `executionArn`, `approver`, `requestedBy`, `approvedAt` (el mismo valor que se escribe en el ledger), `manifestKey`, `manifestSha256` (SHA-256 del objeto de manifiesto tal como está almacenado), `items` (key, size, ETag, sha256 y crc64nvme tal como los tiene el ledger, ordenados por key) y `prevSignature`. El registro `manifests/<runId>-approval-signed.json` contiene la carga, `payloadSha256`, la `signature` en base64, `keyId` y `signingAlgorithm`. Cada elemento aprobado del ledger recibe `approvalSigKey` y `approvalPayloadSha256`.
+`prevSignature` es la firma de la cabecera de la cadena, el elemento `#CHAIN`/`head` del ledger. La cabecera avanza con una escritura condicional que exige la firma anterior, de modo que dos aprobaciones simultáneas no pueden continuar el mismo predecesor; la que pierde lee la nueva cabecera y firma de nuevo, hasta 10 veces, y después la aprobación falla y nada pasa a `APPROVED`. Un reintento de la misma aprobación (Step Functions reintenta la tarea) reutiliza el registro que escribió el primer intento. Se rechaza un `runId` que ya tenga un registro de otra ejecución o de otro aprobador.
+| Operación | Quién | Cómo se aplica |
+|---|---|---|
+| `kms:Sign` | Solo el rol de la función `approval` | Política de la clave. La instrucción de la raíz de la cuenta enumera solo acciones administrativas y no `kms:Sign`, por lo que una política de IAM no puede conceder la firma a nadie más |
+| `kms:Verify`, `kms:GetPublicKey` | El rol de la función `delete` y, si se indica, `AuditPrincipalArn` | Política de la clave y los mismos permisos en las políticas de IAM de los roles |
+| Administración de la clave | La raíz de la cuenta (cambios en la política de la clave, programar su eliminación) | CloudTrail registra `PutKeyPolicy` y `ScheduleKeyDeletion` |
+Antes de `DeleteObject` (después de las comprobaciones de claim y de vigencia), la función `delete` lee el registro que nombra el elemento, recalcula el resumen a partir de `payload`, llama a `kms:Verify` con el identificador de clave de la pila (no con el `keyId` del archivo, que se puede editar) y compara el elemento del ledger con el elemento firmado: `approvedBy`, `approvedAt`, el ARN de la ejecución, `requestedBy`, tamaño, ETag y suma de comprobación. Un registro ausente, un `kms:Verify` fallido o inalcanzable, o cualquier diferencia devuelve `NOT_APPROVED` con el estado `approval signature invalid`, y no se borra nada. Con `ApprovalSigning=false` no se crea ninguna clave y ambas funciones se comportan como antes.
+Coste: una clave asimétrica de KMS, una solicitud `Sign` por aprobación y una solicitud `Verify` por cada archivo que se pide borrar a `delete` (el registro verificado se guarda en caché dentro de una invocación, y cada invocación trata un archivo). Aquí no se da ningún precio; tómelo de la [página de precios de AWS KMS](https://aws.amazon.com/kms/pricing/) para su región y fecha. Todavía no se ha hecho una prueba con AWS KMS real; las pruebas usan moto.
+### Ejecución de la herramienta de auditoría
+`tools/verify_approval_chain.py` lista todos los `*-approval-signed.json`, los ordena por `approvedAt`, verifica cada firma, comprueba que cada `prevSignature` es igual a la firma del registro anterior y que la última firma es igual a la cabecera de la cadena en el ledger, y recalcula `manifestSha256` a partir del manifiesto almacenado ahora. Imprime una línea `OK` o `BREAK` por registro y termina con código 1 si hay alguna ruptura. Necesita `s3:GetObject` y `s3:ListBucket` en el bucket de archivo, `dynamodb:GetItem` en el ledger y `kms:Verify` (con `--offline-public-key` no hace falta).
+```bash
+python3 tools/verify_approval_chain.py \
+  --bucket <ArchiveBucketName> --table <LedgerTableName> --key-id alias/<stack>-approval-signing
+# without a kms:Verify call, from the public key:
+aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey --output text > approval-key.b64
+python3 tools/verify_approval_chain.py \
+  --bucket <ArchiveBucketName> --table <LedgerTableName> --offline-public-key approval-key.b64
+```
+### Conciliación con CloudTrail
+La firma cubre el ledger y el manifiesto, no a las personas. Estas comprobaciones enlazan los registros con lo que vio CloudTrail:
+1. Use un trail que registre el evento de administración `SendTaskSuccess` y los eventos de datos de S3 del Access Point, con la validación de integridad de los archivos de registro habilitada.
+2. Ejecute periódicamente `aws cloudtrail validate-logs --trail-arn <trail> --start-time <t>`.
+3. Compare `approvedBy` del ledger con la `userIdentity` del evento `SendTaskSuccess` de la misma ejecución.
+4. Compare el número de elementos `DELETED` con los eventos `DeleteObject` del rol de la función `delete`, y los eventos `kms:Sign` del rol de la función `approval` con el número de registros firmados.
+### Lo que no se detecta
+- Una entidad que pueda asumir el rol de la función `approval` puede llamar a `kms:Sign` y firmar un registro nuevo y válido.
+- Si se elimina toda la cuenta, desaparecen juntos los registros, el ledger y la clave.
+- Un cambio se encuentra en la siguiente llamada a `delete` para ese archivo o en la siguiente auditoría, no en el momento en que ocurre.
+- `approver` y `requestedBy` son valores declarados por quien llama; la firma los fija, pero no los demuestra.
 ## Reaplicación de atributos
 Al final de una restauración se escribe `manifests/<runId>-reapply.sh`. Ejecútelo como root en un host que monte el volumen por NFS.
 ```bash
@@ -227,7 +260,7 @@ archive-verify-delete/
 ├── functions/{select,ontap_rest,record,ledger,approval,delete,summarize,restore,watchdog}/handler.py
 ├── statemachine/{archive,restore}.asl.json
 ├── fargate/{Dockerfile,entrypoint.py,requirements.txt}
-├── tools/render_access_point_policy.py
+├── tools/{render_access_point_policy,verify_approval_chain}.py
 ├── tests/
 ├── docs/architecture.md, architecture.en.md
 └── samconfig.toml.example

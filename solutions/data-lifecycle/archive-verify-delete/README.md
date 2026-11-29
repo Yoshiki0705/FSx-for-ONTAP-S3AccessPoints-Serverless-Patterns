@@ -179,6 +179,39 @@ aws stepfunctions send-task-failure --task-token "$TOKEN" --error Rejected --cau
   ]
 }
 ```
+## 承認の記録の改ざん検知
+台帳とマニフェストは、テーブルやバケットに書き込める主体なら書き換えられるデータです。誰が承認したか、ファイルのチェックサムが何かを書き換えられると、`delete` 関数はその書き換えに従います。`ApprovalSigning=true`（既定）では、受理した承認ごとに AWS KMS の非対称キーで署名し、直前の署名に連鎖させ、`delete` 関数が消す前にその署名を検証します。設計は公開されている 2 つの仕組みを延長したものです。[CloudTrail のログファイル整合性検証](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-validation-intro.html)は、毎時のダイジェストファイルに署名し、その署名が直前のダイジェストの署名を含みます（[独自の検証](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-custom-validation.html)）。[AWS KMS の非対称署名](https://aws.amazon.com/blogs/security/digital-signing-asymmetric-keys-aws-kms/)は、署名できる主体をキーポリシーが決め、[Verify](https://docs.aws.amazon.com/kms/latest/APIReference/API_Verify.html) の呼び出しは CloudTrail に記録されます。変更を検知するもので、防ぐものではありません。このパターンは S3 Object Lock などの保持の設定を使いません。
+### 署名の内容、署名する主体、検証する主体
+`approval` 関数は、承認を受理すると（承認者の確認の後、どの項目も `APPROVED` にする前に）、正規化した JSON のペイロード（キーを昇順、空白なし、UTF-8、浮動小数点なし）を作り、その SHA-256 をスタックのキー（`ECC_NIST_P256`、`ECDSA_SHA_256`）で署名します。ペイロードは `version`、`runId`、`executionArn`、`approver`、`requestedBy`、`approvedAt`（台帳に書く値と同じもの）、`manifestKey`、`manifestSha256`（保存されたマニフェストのバイト列の SHA-256）、`items`（キー順に並べた、台帳にあるとおりの key、size、ETag、sha256、crc64nvme）、`prevSignature` です。記録 `manifests/<runId>-approval-signed.json` には、ペイロード、`payloadSha256`、base64 の `signature`、`keyId`、`signingAlgorithm` が入ります。承認した台帳の各項目には `approvalSigKey` と `approvalPayloadSha256` が付きます。
+`prevSignature` は連鎖の先頭、つまり台帳の項目 `#CHAIN`/`head` の署名です。先頭は、直前の署名を条件にした条件付き更新で動かすので、同時の 2 つの承認が同じ直前の署名を指すことは起きません。負けた側は新しい先頭を読んで署名し直し、最大 10 回で、尽きると承認が失敗して何も `APPROVED` になりません。同じ承認の再試行（Step Functions がタスクを再試行します）は、最初の試行が書いた記録を再利用します。別の実行や別の承認者の記録が既にある `runId` は拒否します。
+| 操作 | 主体 | 強制の仕組み |
+|---|---|---|
+| `kms:Sign` | `approval` 関数のロールだけ | キーポリシー。アカウントのルートの文は管理系の操作だけを挙げ、`kms:Sign` を含まないので、IAM ポリシーで他の主体に署名を許可できません |
+| `kms:Verify`、`kms:GetPublicKey` | `delete` 関数のロール、設定した場合は `AuditPrincipalArn` | キーポリシーと、ロールの IAM ポリシーの同じ権限 |
+| キーの管理 | アカウントのルート（キーポリシーの変更、削除の予約） | CloudTrail が `PutKeyPolicy` と `ScheduleKeyDeletion` を記録します |
+`delete` 関数は、`DeleteObject` の前（claim と有効期間の確認の後）に、項目が指す記録を読み、`payload` からダイジェストを再計算し、スタックのキー ID で `kms:Verify` を呼び（ファイル内の `keyId` は書き換えられるので使いません）、台帳の項目と署名された項目を突き合わせます。見るのは `approvedBy`、`approvedAt`、実行の ARN、`requestedBy`、size、ETag、チェックサムです。記録がない、`kms:Verify` が失敗する（または届かない）、どれかが違う、のいずれでも、`NOT_APPROVED`（status は `approval signature invalid`）を返し、何も消しません。`ApprovalSigning=false` ではキーを作らず、2 つの関数は従来どおりに動きます。
+費用: 非対称の KMS キー 1 つ、承認 1 回につき `Sign` 1 回、`delete` 関数が消すよう求められたファイル 1 つにつき `Verify` 1 回です（検証済みの記録は 1 回の呼び出しの中でキャッシュし、1 回の呼び出しは 1 ファイルを扱います）。単価はここに書きません。リージョンと日付を確かめて、[AWS KMS の料金](https://aws.amazon.com/kms/pricing/)から取ってください。実際の AWS KMS での通しはまだ行っておらず、テストは moto を使っています。
+### 監査ツールの実行
+`tools/verify_approval_chain.py` は、`*-approval-signed.json` をすべて列挙して `approvedAt` の順に並べ、各署名を検証し、各 `prevSignature` が直前の記録の署名と等しいこと、最後の署名が台帳の連鎖の先頭と等しいことを確かめ、今保存されているマニフェストから `manifestSha256` を再計算します。記録ごとに `OK` か `BREAK` の 1 行を出し、1 つでも壊れていれば終了コード 1 で終わります。アーカイブ用バケットの `s3:GetObject` と `s3:ListBucket`、台帳の `dynamodb:GetItem`、`kms:Verify`（`--offline-public-key` を付けると不要）が要ります。
+```bash
+python3 tools/verify_approval_chain.py \
+  --bucket <ArchiveBucketName> --table <LedgerTableName> --key-id alias/<stack>-approval-signing
+# without a kms:Verify call, from the public key:
+aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey --output text > approval-key.b64
+python3 tools/verify_approval_chain.py \
+  --bucket <ArchiveBucketName> --table <LedgerTableName> --offline-public-key approval-key.b64
+```
+### CloudTrail との突き合わせ
+署名が守るのは台帳とマニフェストで、人ではありません。次の突き合わせで、記録と CloudTrail が見たものを結びます。
+1. `SendTaskSuccess` の管理イベントと、Access Point の S3 データイベントを記録する証跡を使い、ログファイルの整合性検証を有効にします。
+2. `aws cloudtrail validate-logs --trail-arn <trail> --start-time <t>` を定期的に実行します。
+3. 台帳の `approvedBy` を、同じ実行の `SendTaskSuccess` イベントの `userIdentity` と比べます。
+4. `DELETED` の項目数を `delete` 関数のロールによる `DeleteObject` のイベント数と、`approval` 関数のロールによる `kms:Sign` のイベント数を署名済みの記録の数と、それぞれ比べます。
+### 検知できないこと
+- `approval` 関数のロールとして動ける主体は、`kms:Sign` を呼んで、新しい有効な記録に署名できます。
+- アカウントごと消されると、記録、台帳、キーが一緒に消えます。
+- 変更が見つかるのは、そのファイルの次の `delete` 呼び出しか次の監査のときで、変更の時点ではありません。
+- `approver` と `requestedBy` は呼び出す側が申告した値です。署名はその値を固定しますが、正しいことは証明しません。
 ## 属性の付け直し
 戻しの最後に、`manifests/<runId>-reapply.sh` が書かれます。NFS でボリュームをマウントしたホストで、root として実行します。
 ```bash
@@ -227,7 +260,7 @@ archive-verify-delete/
 ├── functions/{select,ontap_rest,record,ledger,approval,delete,summarize,restore,watchdog}/handler.py
 ├── statemachine/{archive,restore}.asl.json
 ├── fargate/{Dockerfile,entrypoint.py,requirements.txt}
-├── tools/render_access_point_policy.py
+├── tools/{render_access_point_policy,verify_approval_chain}.py
 ├── tests/
 ├── docs/architecture.md, architecture.en.md
 └── samconfig.toml.example

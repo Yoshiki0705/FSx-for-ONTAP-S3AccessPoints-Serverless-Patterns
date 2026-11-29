@@ -179,6 +179,39 @@ Beispiel einer IAM-Richtlinie für die Freigaberolle. IAM kann `states:SendTaskS
   ]
 }
 ```
+## Manipulationserkennung für Freigabeaufzeichnungen
+Das Ledger und die Manifeste sind einfache Daten: Wer in die Tabelle oder den Bucket schreiben darf, kann ändern, wer einen Lauf freigegeben hat oder welche Prüfsumme eine Datei hat, und die `delete`-Funktion folgt der Änderung. Mit `ApprovalSigning=true` (Standard) wird jede angenommene Freigabe mit einem asymmetrischen AWS-KMS-Schlüssel signiert und mit der vorherigen Signatur verkettet; `delete` prüft die Signatur, bevor es löscht. Der Entwurf erweitert zwei veröffentlichte Mechanismen: Die [CloudTrail-Protokolldatei-Integritätsprüfung](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-validation-intro.html) signiert stündlich eine Digest-Datei, deren Signatur die Signatur des vorherigen Digests abdeckt ([eigene Prüfung](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-custom-validation.html)); bei der [asymmetrischen Signatur mit AWS KMS](https://aws.amazon.com/blogs/security/digital-signing-asymmetric-keys-aws-kms/) bestimmt die Schlüsselrichtlinie, wer signieren darf, und jeder [Verify](https://docs.aws.amazon.com/kms/latest/APIReference/API_Verify.html)-Aufruf wird in CloudTrail protokolliert. Das Verfahren erkennt eine Änderung, es verhindert sie nicht; das Muster verwendet weder S3 Object Lock noch eine andere Aufbewahrungseinstellung.
+### Was signiert wird, wer signiert und wer prüft
+Nimmt die Funktion `approval` eine Freigabe an (nach der Prüfung des Freigebenden, bevor ein Eintrag `APPROVED` wird), erzeugt sie eine kanonische JSON-Nutzlast (sortierte Schlüssel, keine Leerzeichen, UTF-8, keine Gleitkommazahlen) und signiert deren SHA-256 mit dem Schlüssel des Stacks (`ECC_NIST_P256`, `ECDSA_SHA_256`). Die Nutzlast enthält `version`, `runId`, `executionArn`, `approver`, `requestedBy`, `approvedAt` (derselbe Wert wie im Ledger), `manifestKey`, `manifestSha256` (SHA-256 des gespeicherten Manifest-Objekts), `items` (key, size, ETag, sha256 und crc64nvme wie im Ledger, nach key sortiert) und `prevSignature`. Der Datensatz `manifests/<runId>-approval-signed.json` enthält die Nutzlast, `payloadSha256`, die Base64-`signature`, `keyId` und `signingAlgorithm`. Jeder freigegebene Ledger-Eintrag erhält `approvalSigKey` und `approvalPayloadSha256`.
+`prevSignature` ist die Signatur des Kettenkopfs, des Ledger-Eintrags `#CHAIN`/`head`. Der Kopf wird mit einem bedingten Schreibvorgang weitergesetzt, der die vorherige Signatur verlangt; zwei gleichzeitige Freigaben können so nicht denselben Vorgänger fortsetzen. Die unterlegene liest den neuen Kopf und signiert erneut, bis zu 10-mal, danach schlägt die Freigabe fehl und nichts wird `APPROVED`. Eine Wiederholung derselben Freigabe (Step Functions wiederholt die Aufgabe) verwendet den Datensatz des ersten Versuchs weiter. Ein `runId`, für den bereits ein Datensatz einer anderen Ausführung oder eines anderen Freigebenden existiert, wird abgelehnt.
+| Operation | Wer | Durchsetzung |
+|---|---|---|
+| `kms:Sign` | Nur die Rolle der Funktion `approval` | Schlüsselrichtlinie. Die Anweisung für das Konto-Root nennt nur Verwaltungsaktionen und nicht `kms:Sign`; eine IAM-Richtlinie kann das Signieren daher niemand anderem gewähren |
+| `kms:Verify`, `kms:GetPublicKey` | Die Rolle der Funktion `delete` und, wenn gesetzt, `AuditPrincipalArn` | Schlüsselrichtlinie und dieselben Berechtigungen in den IAM-Richtlinien der Rollen |
+| Schlüsselverwaltung | Das Konto-Root (Änderung der Schlüsselrichtlinie, Löschplanung) | CloudTrail protokolliert `PutKeyPolicy` und `ScheduleKeyDeletion` |
+Vor `DeleteObject` (nach den Prüfungen von Claim und Gültigkeit) liest die Funktion `delete` den Datensatz, den der Eintrag nennt, berechnet den Digest aus `payload` neu, ruft `kms:Verify` mit der Schlüssel-ID des Stacks auf (nicht mit der `keyId` aus der Datei, die änderbar ist) und vergleicht den Ledger-Eintrag mit dem signierten Eintrag: `approvedBy`, `approvedAt`, Execution-ARN, `requestedBy`, Größe, ETag und Prüfsumme. Ein fehlender Datensatz, ein fehlgeschlagenes oder nicht erreichbares `kms:Verify` oder jede Abweichung ergibt `NOT_APPROVED` mit dem Status `approval signature invalid`; nichts wird gelöscht. Mit `ApprovalSigning=false` wird kein Schlüssel erstellt und beide Funktionen verhalten sich wie zuvor.
+Kosten: ein asymmetrischer KMS-Schlüssel, eine `Sign`-Anfrage pro Freigabe und eine `Verify`-Anfrage pro Datei, die `delete` löschen soll (der geprüfte Datensatz wird innerhalb eines Aufrufs zwischengespeichert, und ein Aufruf behandelt eine Datei). Einen Preis nennt dieses Dokument nicht; nehmen Sie ihn für Ihre Region und das Datum von der [AWS-KMS-Preisseite](https://aws.amazon.com/kms/pricing/). Ein Durchlauf mit echtem AWS KMS ist noch nicht erfolgt; die Tests verwenden moto.
+### Das Audit-Werkzeug ausführen
+`tools/verify_approval_chain.py` listet alle `*-approval-signed.json` auf, ordnet sie nach `approvedAt`, prüft jede Signatur, prüft, dass jede `prevSignature` der Signatur des vorherigen Datensatzes entspricht und dass die letzte Signatur dem Kettenkopf im Ledger entspricht, und berechnet `manifestSha256` aus dem aktuell gespeicherten Manifest neu. Es gibt pro Datensatz eine Zeile `OK` oder `BREAK` aus und endet bei jedem Bruch mit Exit-Code 1. Es braucht `s3:GetObject` und `s3:ListBucket` auf dem Archiv-Bucket, `dynamodb:GetItem` auf dem Ledger und `kms:Verify` (mit `--offline-public-key` entfällt dies).
+```bash
+python3 tools/verify_approval_chain.py \
+  --bucket <ArchiveBucketName> --table <LedgerTableName> --key-id alias/<stack>-approval-signing
+# without a kms:Verify call, from the public key:
+aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey --output text > approval-key.b64
+python3 tools/verify_approval_chain.py \
+  --bucket <ArchiveBucketName> --table <LedgerTableName> --offline-public-key approval-key.b64
+```
+### Abgleich mit CloudTrail
+Die Signatur deckt Ledger und Manifest ab, nicht die handelnden Personen. Diese Prüfungen verbinden die Datensätze mit dem, was CloudTrail gesehen hat:
+1. Verwenden Sie einen Trail, der das Verwaltungsereignis `SendTaskSuccess` und die S3-Datenereignisse des Access Points aufzeichnet, mit aktivierter Protokolldatei-Integritätsprüfung.
+2. Führen Sie regelmäßig `aws cloudtrail validate-logs --trail-arn <trail> --start-time <t>` aus.
+3. Vergleichen Sie `approvedBy` im Ledger mit der `userIdentity` des `SendTaskSuccess`-Ereignisses derselben Ausführung.
+4. Vergleichen Sie die Zahl der `DELETED`-Einträge mit den `DeleteObject`-Ereignissen der Rolle der Funktion `delete`, und die `kms:Sign`-Ereignisse der Rolle der Funktion `approval` mit der Zahl der signierten Datensätze.
+### Nicht erkannte Fälle
+- Ein Prinzipal, der die Rolle der Funktion `approval` annehmen kann, kann `kms:Sign` aufrufen und einen neuen gültigen Datensatz signieren.
+- Wird das gesamte Konto gelöscht, verschwinden Datensätze, Ledger und Schlüssel zusammen.
+- Eine Änderung wird beim nächsten `delete`-Aufruf für diese Datei oder beim nächsten Audit-Lauf gefunden, nicht im Moment der Änderung.
+- `approver` und `requestedBy` sind von den Aufrufern angegebene Werte; die Signatur legt sie fest, beweist sie aber nicht.
 ## Attribute erneut setzen
 Am Ende einer Wiederherstellung wird `manifests/<runId>-reapply.sh` geschrieben. Führen Sie es als root auf einem Host aus, der das Volume über NFS einhängt.
 ```bash
@@ -227,7 +260,7 @@ archive-verify-delete/
 ├── functions/{select,ontap_rest,record,ledger,approval,delete,summarize,restore,watchdog}/handler.py
 ├── statemachine/{archive,restore}.asl.json
 ├── fargate/{Dockerfile,entrypoint.py,requirements.txt}
-├── tools/render_access_point_policy.py
+├── tools/{render_access_point_policy,verify_approval_chain}.py
 ├── tests/
 ├── docs/architecture.md, architecture.en.md
 └── samconfig.toml.example

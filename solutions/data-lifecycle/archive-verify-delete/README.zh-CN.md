@@ -179,6 +179,39 @@ aws stepfunctions send-task-failure --task-token "$TOKEN" --error Rejected --cau
   ]
 }
 ```
+## 批准记录的篡改检测
+账本（ledger）和清单（manifest）是普通数据：能写入表或存储桶的主体可以修改是谁批准了某次运行，或某个文件的校验和是什么，`delete` 函数会照这个修改去执行。`ApprovalSigning=true`（默认）时，每次被接受的批准都用 AWS KMS 非对称密钥签名，并链接到上一个签名，`delete` 函数在删除前先验证签名。该设计扩展了两种已公开的机制：[CloudTrail 日志文件完整性验证](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-validation-intro.html)每小时对摘要文件签名，其签名涵盖上一个摘要的签名（[自定义验证](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-custom-validation.html)）；[AWS KMS 非对称签名](https://aws.amazon.com/blogs/security/digital-signing-asymmetric-keys-aws-kms/)由密钥策略决定谁能签名，每次 [Verify](https://docs.aws.amazon.com/kms/latest/APIReference/API_Verify.html) 调用都会记录在 CloudTrail 中。它检测变更，但不阻止变更，本模式不使用 S3 Object Lock 或任何其他保留设置。
+### 签名的内容、签名的主体与验证的主体
+`approval` 函数接受批准后（在检查批准人之后、把任何条目设为 `APPROVED` 之前），构造规范化的 JSON 载荷（键按字典序、无空白、UTF-8、无浮点数），并用堆栈的密钥（`ECC_NIST_P256`、`ECDSA_SHA_256`）对其 SHA-256 签名。载荷包含 `version`、`runId`、`executionArn`、`approver`、`requestedBy`、`approvedAt`（与写入账本的值相同）、`manifestKey`、`manifestSha256`（所存清单对象的 SHA-256）、`items`（账本中记录的 key、size、ETag、sha256、crc64nvme，按 key 排序）和 `prevSignature`。记录 `manifests/<runId>-approval-signed.json` 包含载荷、`payloadSha256`、base64 的 `signature`、`keyId` 和 `signingAlgorithm`。每个已批准的账本条目会带上 `approvalSigKey` 和 `approvalPayloadSha256`。
+`prevSignature` 是链头的签名，链头即账本条目 `#CHAIN`/`head`。链头通过要求上一个签名的条件写入来推进，因此两个并发的批准不会接在同一个前驱之后；落败的一方读取新的链头并重新签名，最多 10 次，仍失败则该批准失败，没有任何条目变为 `APPROVED`。同一批准的重试（Step Functions 会重试该任务）沿用第一次尝试写入的记录。已有来自其他执行或其他批准人的记录的 `runId` 会被拒绝。
+| 操作 | 主体 | 强制方式 |
+|---|---|---|
+| `kms:Sign` | 仅 `approval` 函数的角色 | 密钥策略。账户根的语句只列出管理类操作，不含 `kms:Sign`，因此无法通过 IAM 策略把签名权限授予其他主体 |
+| `kms:Verify`、`kms:GetPublicKey` | `delete` 函数的角色，以及已设置时的 `AuditPrincipalArn` | 密钥策略，以及角色 IAM 策略中的相同权限 |
+| 密钥管理 | 账户根（修改密钥策略、计划删除） | CloudTrail 记录 `PutKeyPolicy` 和 `ScheduleKeyDeletion` |
+在 `DeleteObject` 之前（claim 和有效期检查之后），`delete` 函数读取条目指向的记录，用 `payload` 重新计算摘要，以堆栈的密钥 ID 调用 `kms:Verify`（不使用文件中的 `keyId`，因为它可以被修改），并把账本条目与已签名的条目比较：`approvedBy`、`approvedAt`、执行 ARN、`requestedBy`、大小、ETag 和校验和。记录缺失、`kms:Verify` 失败（或无法连接）或任何不一致，都返回 `NOT_APPROVED`（status 为 `approval signature invalid`），不删除任何内容。`ApprovalSigning=false` 时不创建密钥，两个函数的行为与以前相同。
+费用：一个非对称 KMS 密钥，每次批准一次 `Sign` 请求，`delete` 函数每被要求删除一个文件一次 `Verify` 请求（已验证的记录在一次调用内缓存，一次调用处理一个文件）。此处不给出单价；请按所在区域和日期从 [AWS KMS 定价页](https://aws.amazon.com/kms/pricing/)获取。尚未用真实的 AWS KMS 完整运行过，测试使用 moto。
+### 运行审计工具
+`tools/verify_approval_chain.py` 列出所有 `*-approval-signed.json`，按 `approvedAt` 排序，验证每个签名，检查每个 `prevSignature` 等于前一条记录的签名、最后一个签名等于账本中的链头，并用当前存储的清单重新计算 `manifestSha256`。它为每条记录输出一行 `OK` 或 `BREAK`，有任何断裂则以退出码 1 结束。它需要归档存储桶的 `s3:GetObject` 和 `s3:ListBucket`、账本的 `dynamodb:GetItem` 以及 `kms:Verify`（使用 `--offline-public-key` 时不需要）。
+```bash
+python3 tools/verify_approval_chain.py \
+  --bucket <ArchiveBucketName> --table <LedgerTableName> --key-id alias/<stack>-approval-signing
+# without a kms:Verify call, from the public key:
+aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey --output text > approval-key.b64
+python3 tools/verify_approval_chain.py \
+  --bucket <ArchiveBucketName> --table <LedgerTableName> --offline-public-key approval-key.b64
+```
+### 与 CloudTrail 的核对
+签名涵盖的是账本和清单，不是人。下面的核对把记录与 CloudTrail 所见的内容联系起来：
+1. 使用记录 `SendTaskSuccess` 管理事件和 Access Point 的 S3 数据事件的跟踪，并启用日志文件完整性验证。
+2. 定期运行 `aws cloudtrail validate-logs --trail-arn <trail> --start-time <t>`。
+3. 把账本中的 `approvedBy` 与同一执行的 `SendTaskSuccess` 事件的 `userIdentity` 比较。
+4. 把 `DELETED` 条目的数量与 `delete` 函数角色产生的 `DeleteObject` 事件数比较，把 `approval` 函数角色产生的 `kms:Sign` 事件数与已签名记录的数量比较。
+### 无法检测的情况
+- 能够扮演 `approval` 函数角色的主体可以调用 `kms:Sign`，签出新的有效记录。
+- 整个账户被删除时，记录、账本和密钥会一起消失。
+- 变更是在该文件下一次 `delete` 调用或下一次审计时发现的，而不是变更发生的那一刻。
+- `approver` 和 `requestedBy` 是调用方声明的值；签名固定了这些值，但不证明其真实。
 ## 重新设置属性
 恢复的最后会写出 `manifests/<runId>-reapply.sh`。在通过 NFS 挂载了该卷的主机上，以 root 身份执行。
 ```bash
@@ -227,7 +260,7 @@ archive-verify-delete/
 ├── functions/{select,ontap_rest,record,ledger,approval,delete,summarize,restore,watchdog}/handler.py
 ├── statemachine/{archive,restore}.asl.json
 ├── fargate/{Dockerfile,entrypoint.py,requirements.txt}
-├── tools/render_access_point_policy.py
+├── tools/{render_access_point_policy,verify_approval_chain}.py
 ├── tests/
 ├── docs/architecture.md, architecture.en.md
 └── samconfig.toml.example
