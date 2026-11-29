@@ -43,7 +43,7 @@ aws cloudformation deploy --template-file protection-baseline.yaml --stack-name 
 ```
 - ポリシーだけが作られます。ボリュームへの割り当ては別です。
 - `RetentionPeriod` は設定しません。設定するとスナップショットがロックされ、短くできません。
-- SnapMirror 関係を作るには、宛先のファイルシステムで `FileSystemId` を指定し、`SourceVolumePath`（`svm:volume`）と既存の DP ボリュームの `DestinationVolumeId` を渡します。**この経路はまだ実行していません。**
+- SnapMirror 関係を作るには、宛先のファイルシステムで `FileSystemId` を指定し、`SourceVolumePath`（`svm:volume`）と既存の DP ボリュームの `DestinationVolumeId` を渡します。同じファイルシステム内で作成と削除を確かめました（東京、1 回）。関係は `UNINITIALIZED` で作られるので、`UpdateSnapmirrorRelationship` に `State=SNAPMIRRORED` を送って初期化します。
 - cfn-lint 1.56 は新しいリソース型を知らないので、3 リソースに `ignore_checks: [E3006]` を付けています。
 
 ## 後片付け

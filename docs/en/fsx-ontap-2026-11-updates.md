@@ -52,8 +52,9 @@ Two templates live in `infrastructure/fsx-native-data-management/` ([README](../
 | 2 | Two runs of Provision in `clone-with-s3ap.yaml` (clone of a 1 GiB UNIX volume, file system user UNIX root) | Both succeeded and returned the alias in 110 s and 79 s. `PutObject` and `ListObjectsV2` worked on the first alias; the storage class was `FSX_ONTAP` |
 | 3 | Created `protection-baseline.yaml` with policies only, then deleted it | Both succeeded. No ONTAP credentials were used |
 | 4 | Cleanup runs (one with TTL 600 s, one with TTL 60 s) | The TTL 60 s run succeeded 82 s after Provision finished and the volume moved to `DELETING`. The TTL 600 s run failed (the "After an access point is gone" row of "Constraints found") |
+| 5 | Passed `SourceVolumePath` and `DestinationVolumeId` to `protection-baseline.yaml`, created the SnapMirror relationship and deleted it | The relationship was `CREATED` and `UNINITIALIZED`. After the `State=SNAPMIRRORED` update it was `SNAPMIRRORED` with `Healthy` `true`. Deleting the stack removed the relationship |
 
-Creating a SnapMirror relationship (the path with `SourceVolumePath`) has not been run yet because the destination volume needs an approval. Only the two policy resources were checked.
+A SnapMirror relationship was created with `SourceVolumePath` from a 1 GiB RW volume to a DP volume in the same file system and deleted with the stack (#5, once). **A relationship created by CloudFormation is `UNINITIALIZED` and no transfer starts.** Sending `State=SNAPMIRRORED` to `UpdateSnapmirrorRelationship` initializes it, and `TransferState` reached `success` in about 10 s (0 bytes, the volume was empty). Initialization is an operation outside the template.
 
 ### Constraints found
 | Item | What | Handling |
@@ -74,7 +75,7 @@ Numbers are single measurements or what the announcement states.
 |---|---|---|---|
 | Dev/test data refresh (FC7) | Create the clone in ONTAP and wait about 30 minutes for AWS to see it | Clone and S3 Access Point with the FSx API only, about 2 minutes | One measurement (#2). Large volumes, second/third generation and Multi-AZ not measured |
 | Read-only environment for analytics and AI | Read production through its S3 Access Points, or copy to a bucket | Attach a separate S3 Access Point to a clone and read it from Athena, Glue or Bedrock without touching production | Playbook console measurement. Here, `PutObject` and listing were checked |
-| Data protection automation | A tool that holds ONTAP credentials sets up SnapMirror and policies | Declare in CloudFormation, record in CloudTrail, read status with `DescribeSnapmirrorRelationships` | Policy create and delete checked (#3). Relationship creation not run |
+| Data protection automation | A tool that holds ONTAP credentials sets up SnapMirror and policies | Declare in CloudFormation, record in CloudTrail, read status with `DescribeSnapmirrorRelationships` | Policy and same-file-system relationship create, initialize and delete checked (#3, #5). Cross-file-system and cluster-peer relationships not run |
 | Handing data to and from buckets | A download-and-upload relay | Server-side copy | See the Playbook and sibling repository measurements (owner, permissions and modified time are not carried over) |
 | Operation by an agent | Hand ONTAP credentials to the agent | Expose Step Functions as an AgentCore Gateway tool and limit scope with IAM | Announcement text. Not run here |
 
@@ -102,7 +103,7 @@ This repository did not re-measure them. The values below are measurements in Pl
 | Constraints (encryption SSE-FSX, storage class `FSX_ONTAP`, restore Glacier classes first) | See the constraints table | [Constraints note](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-access-point-constraints.md) |
 
 ## Not yet checked
-- Creating and deleting a SnapMirror relationship through CloudFormation (needs approval for creating and deleting a destination volume)
+- Creating a SnapMirror relationship between file systems or across a cluster peer. Transfer volume and time for a volume that holds data
 - Update behavior when a snapshot policy is assigned through `AWS::FSx::Volume`
 - Clone time for large volumes, second and third generation, Multi-AZ
 - Re-measuring server-side copy (this repository will cite the Playbook and sibling records and only re-check owner, permissions, modified time and storage class)

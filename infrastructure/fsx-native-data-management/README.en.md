@@ -43,7 +43,7 @@ aws cloudformation deploy --template-file protection-baseline.yaml --stack-name 
 ```
 - Only the policies are created. Assigning them to volumes is separate.
 - `RetentionPeriod` is not set. Setting it locks snapshots and the period cannot be shortened.
-- To create a SnapMirror relationship, set `FileSystemId` to the destination file system and pass `SourceVolumePath` (`svm:volume`) and the `DestinationVolumeId` of an existing DP volume. **This path has not been run yet.**
+- To create a SnapMirror relationship, set `FileSystemId` to the destination file system and pass `SourceVolumePath` (`svm:volume`) and the `DestinationVolumeId` of an existing DP volume. Creation and deletion were checked within one file system (Tokyo, once). The relationship is created `UNINITIALIZED`; initialize it with `UpdateSnapmirrorRelationship` and `State=SNAPMIRRORED`.
 - cfn-lint 1.56 does not know the new resource types, so the three resources carry `ignore_checks: [E3006]`.
 
 ## Cleanup

@@ -52,8 +52,9 @@ AWS ブログの事例として、[S&P Global の DR](https://aws.amazon.com/blo
 | 2 | `clone-with-s3ap.yaml` の Provision を 2 回実行（1 GiB の UNIX ボリュームのクローン、ファイルシステムユーザーは UNIX の root） | 2 回とも成功し、110 秒と 79 秒でエイリアスを返した。1 回目のエイリアスに `PutObject` と `ListObjectsV2` が通り、ストレージクラスは `FSX_ONTAP` |
 | 3 | `protection-baseline.yaml` をポリシーだけで作成し、削除 | どちらも成功。ONTAP の資格情報を使っていない |
 | 4 | Cleanup の実行（TTL 600 秒で 1 回、TTL 60 秒で 1 回） | TTL 60 秒の回は、Provision の完了から 82 秒で成功し、ボリュームは `DELETING` に移った。TTL 600 秒の回は失敗した（下の「見つかった制約」の「Access Points の消えた後の確認」の行） |
+| 5 | `protection-baseline.yaml` に `SourceVolumePath` と `DestinationVolumeId` を渡し、SnapMirror 関係まで作成して削除 | 関係は `CREATED`、状態は `UNINITIALIZED`。`State=SNAPMIRRORED` の更新で `SNAPMIRRORED`、`Healthy` が `true`。スタックの削除で関係も消えた |
 
-SnapMirror 関係の作成（`SourceVolumePath` を指定する経路）は、宛先ボリュームの扱いに承認が要るため、まだ実行していません。ポリシーの 2 リソースだけを確かめた状態です。
+SnapMirror 関係は、同じファイルシステム内の 1 GiB の RW ボリュームから DP ボリュームへ、`SourceVolumePath` を指定して作り、スタックごと削除しました（#5、1 回）。**CloudFormation が作る関係は `UNINITIALIZED` で、転送は始まりません。** `UpdateSnapmirrorRelationship` に `State=SNAPMIRRORED` を送ると初期化され、約 10 秒で `TransferState` が `success` になりました（空のボリュームなので 0 バイト）。初期化はテンプレートの外の操作です。
 
 ### 見つかった制約
 | 項目 | 内容 | 対処 |
@@ -74,7 +75,7 @@ SnapMirror 関係の作成（`SourceVolumePath` を指定する経路）は、�
 |---|---|---|---|
 | 開発・テストのデータ更新（FC7） | ONTAP でクローンを作り、AWS に現れるまで約 30 分待つ | クローン作成と S3 Access Points の付与を、FSx API だけで約 2 分 | 1 回の実測（#2）。大きいボリューム、第 2・第 3 世代、Multi-AZ は未測定 |
 | 分析・AI の読み取り環境 | 本番の S3 Access Points を直接読ませるか、バケットへコピー | クローンに別の S3 Access Points を付け、本番に影響させず Athena、Glue、Bedrock から読ませる | Playbook のコンソール実測。このリポジトリでは `PutObject` と一覧までを確認 |
-| データ保護の自動化 | ONTAP の資格情報を持つ仕組みで SnapMirror とポリシーを設定 | CloudFormation で宣言し、CloudTrail に残す。状態は `DescribeSnapmirrorRelationships` で読む | ポリシーの作成と削除までを確認（#3）。関係の作成は未実行 |
+| データ保護の自動化 | ONTAP の資格情報を持つ仕組みで SnapMirror とポリシーを設定 | CloudFormation で宣言し、CloudTrail に残す。状態は `DescribeSnapmirrorRelationships` で読む | ポリシーと同一ファイルシステム内の関係の作成・初期化・削除を確認（#3、#5）。別ファイルシステム間とクラスターピアは未実行 |
 | バケットとの受け渡し | 取得してアップロードし直す中継 | サーバー側コピー | Playbook と姉妹リポジトリの実測を参照（所有者・権限・更新時刻はコピーで引き継がれない） |
 | エージェントからの操作 | ONTAP の資格情報をエージェントに渡す | Step Functions を AgentCore Gateway のツールにして、IAM で範囲を絞る | 告知の記載。このリポジトリでは未実行 |
 
@@ -102,7 +103,7 @@ SnapMirror 関係の作成（`SourceVolumePath` を指定する経路）は、�
 | 制約（暗号化は SSE-FSX、ストレージクラスは `FSX_ONTAP`、Glacier 系は先に復元） | 制約ノートの表 | [制約ノート](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-access-point-constraints.md) |
 
 ## まだ確かめていないこと
-- SnapMirror 関係の CloudFormation での作成と削除（宛先ボリュームの作成と削除の承認が必要）
+- 別のファイルシステムの間、またはクラスターピアをまたぐ SnapMirror 関係の作成。データを持つボリュームの転送量と所要時間
 - ボリュームへのスナップショットポリシーの割り当てを `AWS::FSx::Volume` で行う場合の更新時の挙動
 - 大きいボリュームのクローンの所要時間、第 2・第 3 世代、Multi-AZ
 - サーバー側コピーの再測定（Playbook と姉妹リポジトリの記録を引く。このリポジトリでは所有者・権限・更新時刻・ストレージクラスの最小確認だけを行う予定）
