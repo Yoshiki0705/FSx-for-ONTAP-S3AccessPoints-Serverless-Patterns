@@ -58,8 +58,8 @@ restore: Select → RestoreFiles (Distributed Map): Prepare → (復元要求 �
 ## IAM
 | 主体 | 主な権限 | 持たない権限 |
 |---|---|---|
-| `delete` | Access Point の `s3:GetObject`、`s3:DeleteObject`、台帳の `GetItem`、`UpdateItem`、`Query`、実行の状態の読み取り（`reconcile`） | 他のバケットへの書き込み |
-| `approval` | 台帳の `Query`、`UpdateItem`、`manifests/*` の読み書き、`/<stack>/approvals/*` への `PutParameter`、`sns:Publish` | 削除 |
+| `delete` | Access Point の `s3:GetObject`、`s3:DeleteObject`、台帳の `GetItem`、`UpdateItem`、`Query`、実行の状態の読み取り（`reconcile`）、`ApprovalSigning=true` のとき `manifests/*` の `s3:GetObject` と署名キーの `kms:Verify`、`kms:GetPublicKey` | 他のバケットへの書き込み、`kms:Sign` |
+| `approval` | 台帳の `Query`、`GetItem`、`UpdateItem`、`manifests/*` の読み書き、`/<stack>/approvals/*` への `PutParameter`、`sns:Publish`、`ApprovalSigning=true` のとき署名キーの `kms:Sign` | 削除、`kms:Verify` |
 | `record` | Access Point の `s3:GetObject`、台帳の `PutItem` | 削除、Access Point への書き込み、台帳の更新 |
 | `select` | Access Point の `ListBucket`、`GetObject`、`manifests/*` の読み書き、台帳の `Query`、`PutItem` | 削除、Access Point への書き込み |
 | アーカイブ用 Fargate のタスクロール | Access Point の `GetObject`、`ListBucket`、アーカイブ用バケットの読み書き、台帳の `UpdateItem` | 削除、Access Point への書き込み |
@@ -76,6 +76,8 @@ Access Point への権限は、IAM のロール側と Access Point のポリシ�
 | 照合と削除の間に書き換えられた | 検出できない（Access Point の `DeleteObject` が条件付き削除に非対応） | そのファイル。窓は API 呼び出し 1 往復分 |
 | 承認者が応答しない | `ApprovalTimeoutHours` で打ち切り、`REJECTED_OR_TIMED_OUT`。消さない。`ApprovalPendingAlarm` が先に知らせる | 実行 |
 | 起動者が自分で承認した（`RequireSeparateApprover=true`） | `RecordApproval` が拒否し、`APPROVAL_REFUSED`。何も `APPROVED` にならず、消さない | 実行 |
+| 承認の署名または連鎖の先頭の更新に失敗した（`ApprovalSigning=true`） | `RecordApproval` が失敗して `SummarizeFailed`。何も `APPROVED` にならず、消さない | 実行 |
+| 台帳または署名済みの記録が書き換えられた、記録が無い、`kms:Verify` が失敗した（`ApprovalSigning=true`） | `delete` が `NOT_APPROVED`（status は `approval signature invalid`）。消さない。全体の突き合わせは `tools/verify_approval_chain.py`（README の「承認の記録の改ざん検知」） | そのファイル |
 | `dryRun` を文字列で渡した | 入力エラー。何も起きない | 実行 |
 | 使用済みの `runId` で開始した | 入力エラー（`resume` を付けた場合だけ続行） | 実行 |
 | Lambda や Fargate が失敗した | Retry の後に `FAILED`。台帳に理由が残る。消さない | そのファイル |

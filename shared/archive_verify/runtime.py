@@ -57,6 +57,9 @@ class RuntimeConfig:
     data_classification: str
     approval_validity_hours: float
     approval_token_key_id: str
+    # Off unless the stack turns it on: without APPROVAL_SIGNING=true nothing signs and nothing is checked.
+    approval_signing: bool
+    approval_signing_key_id: str
 
     @classmethod
     def from_env(cls) -> RuntimeConfig:
@@ -87,6 +90,8 @@ class RuntimeConfig:
             data_classification=_classification(env.get("DATA_CLASSIFICATION", "")),
             approval_validity_hours=float(env.get("APPROVAL_VALIDITY_HOURS", "24")),
             approval_token_key_id=env.get("APPROVAL_TOKEN_KEY_ID", ""),
+            approval_signing=env.get("APPROVAL_SIGNING", "false") == "true",
+            approval_signing_key_id=env.get("APPROVAL_SIGNING_KEY_ID", ""),
         )
 
     def public(self) -> dict:

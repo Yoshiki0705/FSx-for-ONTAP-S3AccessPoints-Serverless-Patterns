@@ -22,6 +22,7 @@
 | 在确认排除与批准的运行中各确认 1 次（2026-11-26，同一环境，`GLACIER`，开启第二份副本。dry run 使用 `selection=ATIME`，正式运行使用 `selection=MTIME`，属性来自 ONTAP REST。文件为 64 B 至 1 MiB，另有 1 个 51 GiB 的稀疏文件） | 包含 5.5 GiB 的 7 个文件的运行中没有的项目的确认。在 `maxFiles=50` 下，3 个 64 B 的文件和 1 个 131,071 B 的文件低于最小大小，131,073 B 的文件被保留。`*.vmdk` 和法律保留前缀被排除。51 GiB 的稀疏文件被记录为 `SKIPPED_TOO_LARGE`，没有被复制。重复使用的 `runId`，以及没有 `requestedBy` 的正式运行输入，都作为输入错误而停止。批准者 ARN 与启动者相同的批准以 `APPROVAL_REFUSED` 结束，没有任何删除。在没有批准的情况下直接调用 `delete` 函数，返回 `NOT_APPROVED` 且没有删除。批准者不同时，删除了 3 个文件，等待期间被改写的 1 个文件保留为 `CHANGED`。恢复后，3 个文件为 `RESTORE_VERIFIED`。告警已发布到 KMS 加密的主题 |
 | 在确认直接调用的检查中各确认 1 次（2026-11-26，同一账户和 Access Point，`selection=MTIME`，`GLACIER`，无 Fargate，8 个 256 KiB 的文件，`MapConcurrency=1`） | 批准之后立即停止执行，留下了 `APPROVED` 条目。对这些条目直接调用 `delete` 函数，无论是用其他执行的 `claim`（`approval not current`），还是把已停止执行自身的 ARN 作为 `claim`（`claiming execution is not running`），都返回 `NOT_APPROVED`，没有任何删除。`reconcile` 把剩余的条目恢复为 `VERIFIED`。在运行中的执行里正常删除，所有已批准的条目都变为 `DELETED`。批准之后和拒绝之后，任务令牌的参数都已被删除。令牌使用堆栈的 KMS 密钥加密 |
 | 在确认批准与恢复路径的检查中各确认 1 次（2026-11-28，同一环境，`GLACIER`，开启第二份副本，开启 Fargate，`ApprovalTimeoutHours=1`，`ApprovalValidityHours=1`，`ApprovalAlarmHours=1`） | 使用仅用于批准的临时 IAM 角色批准后，3 个文件（包含 5.5 GiB）变为 `DELETED`。与启动者相同主体的批准为 `APPROVAL_REFUSED`。在 CloudTrail 中，`SendTaskSuccess`（管理事件）的 `userIdentity`，在被接受的批准中是批准用的角色，在被拒绝的批准中是启动者。全部 11 条 `DeleteObject` 事件（`resources.type` 为 `AWS::S3::AccessPoint` 的数据事件跟踪）均来自 `delete` 函数的角色，`resources` 中包含 `AWS::FSx::Volume`、`AWS::S3::AccessPoint` 和 `AWS::S3::Object`。恢复 5.5 GiB 的文件时，复制和恢复后的验证在 Fargate 任务中运行，结果为 `RESTORE_VERIFIED`（SHA-256 与事先在 NFS 上记录的值一致）。用运行中的执行的 `claim` 重试删除，已经不存在的文件变为 `DELETED`（`already gone on retry`）。用 `"resume": true` 启动以 `COMPLETED_WITH_ERRORS` 结束的执行后，`reconcile` 把已不存在的条目设为 `DELETED`，仍然存在的条目设为 `VERIFIED`，该条目在批准后被删除。批准超过 1 小时的 `APPROVED` 条目，即使使用运行中的执行的 `claim`，也是 `NOT_APPROVED`（`approval not current`）；把批准时间设为刚刚之前的对照则为 `DELETED`。批准等待持续约 69 分钟后，`ApprovalPendingAlarm` 变为 `ALARM`，通知已送达。在已删除的路径上通过 NFS 放置另一个文件后再恢复，结果为 `EXISTS`，NFS 文件的 SHA-256 没有变化。把归档存储桶中的副本替换为内容不同的版本后再恢复，结果为 `RESTORE_MISMATCH`，`RestoreMismatchAlarm` 变为 `ALARM`。把原来的版本重新设为当前版本后，用 `"retryMismatched": true` 恢复，结果为 `RESTORE_VERIFIED`。用 `touch -d` 把 atime 设为 2020 年后，12 秒后和约 5 分钟后的 `selection=ATIME` dry run 都选中了 2 个文件 |
+| 在确认批准签名的检查中各确认 1 次（2026-11-29，同一环境，`selection=MTIME`，`GLACIER`，无第二份副本，无 Fargate，256 KiB 的文件，`ApprovalSigning=true`） | 已签名的批准记录、删除前的验证、审计工具，以及与 CloudTrail 的核对。详见「[在 AWS 上的确认结果](#在-aws-上的确认结果)」 |
 ### 环境与各步骤的结果
 环境为 ap-northeast-1、FSx for ONTAP 第 1 代 `SINGLE_AZ_1`、ONTAP 9.19.1P4D1、UNIX 安全样式的卷，Access Point 的文件系统用户为 UNIX root。运行日期为 2026-11-26（时间为日本标准时间），每个步骤只运行了 1 次。配置为 `selection=ATIME`、`GLACIER`、有第二份副本，Fargate 为 arm64 的 2 vCPU 和 8 GiB。数据为 6 个小文件（3 个 64 B、3 个 8 MiB，所有者 1234:5678，模式 640，mtime 和 atime 为 2020-01-02）和 1 个 5,905,580,032 B 的文件。
 | 步骤 | 结果 | 耗时 |
@@ -179,6 +180,51 @@ aws stepfunctions send-task-failure --task-token "$TOKEN" --error Rejected --cau
   ]
 }
 ```
+## 批准记录的篡改检测
+账本（ledger）和清单（manifest）是普通数据：能写入表或存储桶的主体可以修改是谁批准了某次运行，或某个文件的校验和是什么，`delete` 函数会照这个修改去执行。`ApprovalSigning=true`（默认）时，每次被接受的批准都用 AWS KMS 非对称密钥签名，并链接到上一个签名，`delete` 函数在删除前先验证签名。该设计扩展了两种已公开的机制：[CloudTrail 日志文件完整性验证](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-validation-intro.html)每小时对摘要文件签名，其签名涵盖上一个摘要的签名（[自定义验证](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-custom-validation.html)）；[AWS KMS 非对称签名](https://aws.amazon.com/blogs/security/digital-signing-asymmetric-keys-aws-kms/)由密钥策略决定谁能签名，每次 [Verify](https://docs.aws.amazon.com/kms/latest/APIReference/API_Verify.html) 调用都会记录在 CloudTrail 中。它检测变更，但不阻止变更，本模式不使用 S3 Object Lock 或任何其他保留设置。
+### 签名的内容、签名的主体与验证的主体
+`approval` 函数接受批准后（在检查批准人之后、把任何条目设为 `APPROVED` 之前），构造规范化的 JSON 载荷（键按字典序、无空白、UTF-8、无浮点数），并用堆栈的密钥（`ECC_NIST_P256`、`ECDSA_SHA_256`）对其 SHA-256 签名。载荷包含 `version`、`runId`、`executionArn`、`approver`、`requestedBy`、`approvedAt`（与写入账本的值相同）、`manifestKey`、`manifestSha256`（所存清单对象的 SHA-256）、`items`（账本中记录的 key、size、ETag、sha256、crc64nvme，按 key 排序）和 `prevSignature`。记录 `manifests/<runId>-approval-signed.json` 包含载荷、`payloadSha256`、base64 的 `signature`、`keyId` 和 `signingAlgorithm`。每个已批准的账本条目会带上 `approvalSigKey` 和 `approvalPayloadSha256`。
+`prevSignature` 是链头的签名，链头即账本条目 `#CHAIN`/`head`。链头通过要求上一个签名的条件写入来推进，因此两个并发的批准不会接在同一个前驱之后；落败的一方读取新的链头并重新签名，最多 10 次，仍失败则该批准失败，没有任何条目变为 `APPROVED`。同一批准的重试（Step Functions 会重试该任务）沿用第一次尝试写入的记录。已有来自其他执行或其他批准人的记录的 `runId` 会被拒绝。
+| 操作 | 主体 | 强制方式 |
+|---|---|---|
+| `kms:Sign` | 仅 `approval` 函数的角色 | 密钥策略。账户根的语句只列出管理类操作，不含 `kms:Sign`，因此无法通过 IAM 策略把签名权限授予其他主体 |
+| `kms:Verify`、`kms:GetPublicKey` | `delete` 函数的角色，以及已设置时的 `AuditPrincipalArn` | 密钥策略，以及角色 IAM 策略中的相同权限 |
+| 密钥管理 | 账户根（修改密钥策略、计划删除） | CloudTrail 记录 `PutKeyPolicy` 和 `ScheduleKeyDeletion` |
+在 `DeleteObject` 之前（claim 和有效期检查之后），`delete` 函数读取条目指向的记录，用 `payload` 重新计算摘要，以堆栈的密钥 ID 调用 `kms:Verify`（不使用文件中的 `keyId`，因为它可以被修改），并把账本条目与已签名的条目比较：`approvedBy`、`approvedAt`、执行 ARN、`requestedBy`、大小、ETag 和校验和。记录缺失、`kms:Verify` 失败（或无法连接）或任何不一致，都返回 `NOT_APPROVED`（status 为 `approval signature invalid`），不删除任何内容。`ApprovalSigning=false` 时不创建密钥，两个函数的行为与以前相同。
+费用：一个非对称 KMS 密钥，每次批准一次 `Sign` 请求，`delete` 函数每被要求删除一个文件一次 `Verify` 请求（已验证的记录在一次调用内缓存，一次调用处理一个文件）。此处不给出单价；请按所在区域和日期从 [AWS KMS 定价页](https://aws.amazon.com/kms/pricing/)获取。在 AWS 上确认的内容见「[在 AWS 上的确认结果](#在-aws-上的确认结果)」。
+### 运行审计工具
+`tools/verify_approval_chain.py` 列出所有 `*-approval-signed.json`，按 `approvedAt` 排序，验证每个签名，检查每个 `prevSignature` 等于前一条记录的签名、最后一个签名等于账本中的链头，并用当前存储的清单重新计算 `manifestSha256`。它为每条记录输出一行 `OK` 或 `BREAK`，有任何断裂则以退出码 1 结束。它需要归档存储桶的 `s3:GetObject` 和 `s3:ListBucket`、账本的 `dynamodb:GetItem` 以及 `kms:Verify`（使用 `--offline-public-key` 时不需要）。
+```bash
+python3 tools/verify_approval_chain.py \
+  --bucket <ArchiveBucketName> --table <LedgerTableName> --key-id alias/<stack>-approval-signing
+# without a kms:Verify call, from the public key:
+aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey --output text > approval-key.b64
+python3 tools/verify_approval_chain.py \
+  --bucket <ArchiveBucketName> --table <LedgerTableName> --offline-public-key approval-key.b64
+```
+### 与 CloudTrail 的核对
+签名涵盖的是账本和清单，不是人。下面的核对把记录与 CloudTrail 所见的内容联系起来：
+1. 使用记录 `SendTaskSuccess` 管理事件和 Access Point 的 S3 数据事件的跟踪，并启用日志文件完整性验证。
+2. 定期运行 `aws cloudtrail validate-logs --trail-arn <trail> --start-time <t>`。
+3. 把账本中的 `approvedBy` 与同一执行的 `SendTaskSuccess` 事件的 `userIdentity` 比较。
+4. 把 `DELETED` 条目的数量与 `delete` 函数角色产生的 `DeleteObject` 事件数比较，把 `approval` 函数角色产生的 `kms:Sign` 事件数与已签名记录的数量比较。
+### 无法检测的情况
+- 能够扮演 `approval` 函数角色的主体可以调用 `kms:Sign`，签出新的有效记录。
+- 整个账户被删除时，记录、账本和密钥会一起消失。
+- 变更是在该文件下一次 `delete` 调用或下一次审计时发现的，而不是变更发生的那一刻。
+- `approver` 和 `requestedBy` 是调用方声明的值；签名固定了这些值，但不证明其真实。
+### 在 AWS 上的确认结果
+环境：ap-northeast-1，2026-11-29，一个 `ApprovalSigning=true` 的堆栈，每次运行 2 或 3 个各 256 KiB 的文件，归档存储类别为 S3 Glacier Flexible Retrieval，NFS 卷上的 FSx for ONTAP S3 Access Points。在确认拒绝的情形中，趁批准的执行仍在运行时直接调用了 `delete` 函数。
+| 确认内容 | 结果 |
+|---|---|
+| 正常运行 | 写入了已签名的记录。对其 `payloadSha256` 执行 `aws kms verify --message-type DIGEST` 返回 `SignatureValid: true`；全零的摘要返回 `KMSInvalidSignatureException` |
+| 批准后修改台账的 `approvedBy` | `NOT_APPROVED`（`approval signature invalid`）；文件留在卷上 |
+| 将已签名记录中一个条目的 size 加 1 | 同样被拒绝；文件留存 |
+| 删除已签名的记录 | 同样被拒绝。放回记录后，同一文件被删除 |
+| 审计工具（`--key-id` 与 `--offline-public-key` 两种方式） | 6 条记录的链为 `OK`。修改中间的记录后输出 `BREAK`（`payloadSha256 does not match the payload`），退出码为 1；前后记录为 `OK` |
+| CloudTrail | 6 个 `SendTaskSuccess` 事件全部来自批准者，与 `approvedBy` 一致。`approval` 函数角色的 6 个 `kms:Sign` 事件对应 6 条已签名记录。`delete` 函数角色的 8 个 `DeleteObject` 数据事件对应 8 个 `DELETED` 条目，被拒绝的文件没有事件。`validate-logs` 报告数据事件跟踪的摘要文件和日志文件有效 |
+`kms:Sign` 和 `SendTaskSuccess` 事件是从 CloudTrail 事件历史记录中读取的，因为该账户中记录管理事件的跟踪关闭了日志文件完整性验证。核对的第 1 步需要开启该验证。
+仅由单元测试（moto）覆盖：修改台账中的 `approvedAt`、size、ETag 或校验和，用另一个密钥做出的签名，`kms:Verify` 失败或无法访问，`ApprovalSigning=false`，同时批准，以及移除中间或最后一条记录。未测试：在存储桶开启版本控制时恢复已签名记录的旧版本、删除 `#CHAIN` 条目、`kms:Verify` 的限流，以及 4 个文件以上的运行。
 ## 重新设置属性
 恢复的最后会写出 `manifests/<runId>-reapply.sh`。在通过 NFS 挂载了该卷的主机上，以 root 身份执行。
 ```bash
@@ -227,7 +273,7 @@ archive-verify-delete/
 ├── functions/{select,ontap_rest,record,ledger,approval,delete,summarize,restore,watchdog}/handler.py
 ├── statemachine/{archive,restore}.asl.json
 ├── fargate/{Dockerfile,entrypoint.py,requirements.txt}
-├── tools/render_access_point_policy.py
+├── tools/{render_access_point_policy,verify_approval_chain}.py
 ├── tests/
 ├── docs/architecture.md, architecture.en.md
 └── samconfig.toml.example

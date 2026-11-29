@@ -20,6 +20,10 @@ A file is deleted only when all of these hold:
    ledger shows, does not work either; when the state cannot be read the call is refused
 3. the second copy is ``VERIFIED`` when one was required
 4. the Access Point's current ETag and size equal the ledger's
+5. with ``ApprovalSigning`` on, the signed approval record named by the item verifies with KMS and
+   covers the ledger item exactly (approver, time, execution, size, ETag, checksum). The ledger and the
+   manifests are plain data; the signature is what a change to them cannot reproduce. Any failure
+   (record missing, ``kms:Verify`` failing or unreachable, a field that differs) is ``NOT_APPROVED``
 
 The delete is idempotent. The function holds a claim (``DELETING`` plus ``claimedBy``, the
 execution that runs it). When a call fails after the file was deleted (a client timeout, a
@@ -37,6 +41,7 @@ from datetime import datetime, timedelta, timezone
 
 import boto3
 
+from shared.archive_verify import approval_sign as S
 from shared.archive_verify import ledger as L
 from shared.archive_verify.ledger import Ledger
 from shared.archive_verify.plan import etag_equal, parse_dry_run
@@ -77,6 +82,7 @@ def delete_one(
     ledger: Ledger,
     approval_validity_hours: float = DEFAULT_APPROVAL_VALIDITY_HOURS,
     execution_state=None,
+    approval_verifier: S.ApprovalVerifier | None = None,
 ) -> dict:
     """Return ``{"key", "outcome", ...}``: DELETED, DRY_RUN, CHANGED, NOT_APPROVED or NOT_VERIFIED."""
     if parse_dry_run(dry_run):
@@ -102,6 +108,15 @@ def delete_one(
         return {"key": key, "outcome": "NOT_APPROVED", "status": "claiming execution is not running"}
     if item.get("secondCopyRequired") and item.get("secondCopy") != L.VERIFIED:
         return {"key": key, "outcome": "NOT_VERIFIED", "status": "second copy not verified"}
+    if approval_verifier is not None:
+        try:
+            approval_verifier.check(run_id, item)
+        except S.ApprovalSignatureError as e:
+            logger.warning("refusing to delete %s: %s", key, e)
+            return {"key": key, "outcome": "NOT_APPROVED", "status": S.INVALID_STATUS}
+        except Exception:  # noqa: BLE001 - fail closed: an approval that cannot be checked is not shown valid
+            logger.exception("refusing to delete %s: the approval signature could not be checked", key)
+            return {"key": key, "outcome": "NOT_APPROVED", "status": S.INVALID_STATUS}
     before = (L.DELETING,) if resuming else (L.APPROVED,)
     try:
         head = helper.head_object(key)
@@ -233,6 +248,11 @@ def handler(event, context):
     if event.get("action") == "reconcile":
         return reconcile(run_id=event["runId"], helper=helper, ledger=ledger)
     sfn = boto3.client("stepfunctions")
+    verifier = None
+    if cfg.approval_signing:
+        verifier = S.ApprovalVerifier(
+            kms=boto3.client("kms"), key_id=cfg.approval_signing_key_id, bucket=cfg.archive_bucket
+        )
     return delete_one(
         run_id=event["runId"],
         key=event["key"],
@@ -242,4 +262,5 @@ def handler(event, context):
         ledger=ledger,
         approval_validity_hours=cfg.approval_validity_hours,
         execution_state=lambda arn: execution_status(sfn, arn),
+        approval_verifier=verifier,
     )

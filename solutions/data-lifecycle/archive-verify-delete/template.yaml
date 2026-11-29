@@ -124,6 +124,24 @@ Parameters:
       true: a run with dryRun=false needs requestedBy (the principal that starts it) in the start input,
       and an approval whose approver is the same principal is refused. Both values are declared by the
       callers; CloudTrail has the real ones. false removes the check.
+  ApprovalSigning:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      true: the approval step signs each accepted approval with a KMS key (ECC_NIST_P256, ECDSA_SHA_256),
+      stores manifests/<runId>-approval-signed.json, chains it to the previous signature, and the delete
+      step verifies it before every delete. The ledger and the manifests are plain data; a changed approver,
+      checksum or approval time then fails the check and nothing is deleted. false: no key is created and
+      the approval and delete steps behave as before. Cost: one asymmetric KMS key plus Sign and Verify
+      requests; see the README.
+  AuditPrincipalArn:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional IAM role or user ARN that may call kms:Verify and kms:GetPublicKey on the signing key, for
+      tools/verify_approval_chain.py. Empty: only the delete function's role can. Ignored when
+      ApprovalSigning is false. Never gets kms:Sign.
   FargateTimeoutSeconds:
     Type: Number
     Default: 7200
@@ -233,6 +251,10 @@ Conditions:
   HasSecondCopy: !Not [!Equals [!Ref SecondCopyBucketName, ""]]
   UseKms: !Not [!Equals [!Ref ArchiveBucketKmsKeyArn, ""]]
   VersioningOn: !Equals [!Ref EnableArchiveVersioning, "true"]
+  SigningOn: !Equals [!Ref ApprovalSigning, "true"]
+  HasAuditPrincipal: !And
+    - !Condition SigningOn
+    - !Not [!Equals [!Ref AuditPrincipalArn, ""]]
 
 # =====================================================================
 # Globals
@@ -407,6 +429,99 @@ Resources:
           Value: archive-verify-delete
         - Key: Phase
           Value: data-lifecycle
+  # Signs the approval records. A key policy, not IAM, decides who can sign: the account root statement lists
+  # administrative actions only (no kms:Sign), so an IAM policy cannot grant signing to anyone else. Only the
+  # approval function's role can sign; the delete function's role and the optional audit principal can verify.
+  # The role-side permissions are in ApprovalSigningApprovalPolicy and ApprovalSigningDeletePolicy, separate
+  # resources, because a role policy that names this key and a key policy that names the role would otherwise
+  # be a circular dependency. Asymmetric keys cannot rotate automatically, so there is no EnableKeyRotation.
+  ApprovalSigningKey:
+    Type: AWS::KMS::Key
+    Condition: SigningOn
+    Properties:
+      Description: !Sub "Signs the ${AWS::StackName} approval records (ECDSA P-256)"
+      KeySpec: ECC_NIST_P256
+      KeyUsage: SIGN_VERIFY
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountAdministrationWithoutSigning
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action:
+              - "kms:Create*"
+              - "kms:Describe*"
+              - "kms:Enable*"
+              - "kms:List*"
+              - "kms:Put*"
+              - "kms:Update*"
+              - "kms:Revoke*"
+              - "kms:Disable*"
+              - "kms:Get*"
+              - "kms:Delete*"
+              - "kms:TagResource"
+              - "kms:UntagResource"
+              - "kms:ScheduleKeyDeletion"
+              - "kms:CancelKeyDeletion"
+            Resource: "*"
+          - Sid: ApprovalFunctionSigns
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt ApprovalFunctionRole.Arn
+            Action: "kms:Sign"
+            Resource: "*"
+          - Sid: DeleteFunctionVerifies
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt DeleteFunctionRole.Arn
+            Action: ["kms:Verify", "kms:GetPublicKey"]
+            Resource: "*"
+          - !If
+            - HasAuditPrincipal
+            - Sid: AuditPrincipalVerifies
+              Effect: Allow
+              Principal:
+                AWS: !Ref AuditPrincipalArn
+              Action: ["kms:Verify", "kms:GetPublicKey"]
+              Resource: "*"
+            - !Ref AWS::NoValue
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+  ApprovalSigningKeyAlias:
+    Type: AWS::KMS::Alias
+    Condition: SigningOn
+    Properties:
+      AliasName: !Sub "alias/${AWS::StackName}-approval-signing"
+      TargetKeyId: !Ref ApprovalSigningKey
+  ApprovalSigningApprovalPolicy:
+    Type: AWS::IAM::Policy
+    Condition: SigningOn
+    Properties:
+      PolicyName: !Sub "${AWS::StackName}-approval-signing"
+      Roles: [!Ref ApprovalFunctionRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: ["kms:Sign"]
+            Resource: !GetAtt ApprovalSigningKey.Arn
+  ApprovalSigningDeletePolicy:
+    Type: AWS::IAM::Policy
+    Condition: SigningOn
+    Properties:
+      PolicyName: !Sub "${AWS::StackName}-approval-verify"
+      Roles: [!Ref DeleteFunctionRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: ["kms:Verify", "kms:GetPublicKey"]
+            Resource: !GetAtt ApprovalSigningKey.Arn
   NotificationKey:
     Type: AWS::KMS::Key
     Properties:
@@ -603,13 +718,28 @@ Resources:
       CodeUri: functions/approval/
       Description: Write the approval manifest, store the task token, notify, record the approval (APPROVED)
       Timeout: 300
+      Environment:
+        Variables:
+          APPROVAL_SIGNING: !If [SigningOn, "true", "false"]
+          APPROVAL_SIGNING_KEY_ID: !If [SigningOn, !Ref ApprovalSigningKey, ""]
       LoggingConfig:
         LogGroup: !Ref ApprovalLogGroup
       Policies:
         - Statement:
             - Effect: Allow
-              Action: ["dynamodb:Query", "dynamodb:UpdateItem"]
+              Action: ["dynamodb:Query", "dynamodb:GetItem", "dynamodb:UpdateItem"]
               Resource: !GetAtt LedgerTable.Arn
+            # Reading the signed record of a run that has none yet answers 403 without s3:ListBucket (see the
+            # note on DeleteFunction); the approval step reads it to make a retry idempotent.
+            - !If
+              - SigningOn
+              - Effect: Allow
+                Action: ["s3:ListBucket"]
+                Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}"
+                Condition:
+                  StringLike:
+                    "s3:prefix": ["manifests/*"]
+              - !Ref AWS::NoValue
             - Effect: Allow
               Action: ["s3:GetObject", "s3:PutObject"]
               Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
@@ -639,6 +769,10 @@ Resources:
       CodeUri: functions/delete/
       Description: Delete one APPROVED file from the Access Point if it is unchanged; reconcile interrupted items
       Timeout: 900
+      Environment:
+        Variables:
+          APPROVAL_SIGNING: !If [SigningOn, "true", "false"]
+          APPROVAL_SIGNING_KEY_ID: !If [SigningOn, !Ref ApprovalSigningKey, ""]
       LoggingConfig:
         LogGroup: !Ref DeleteLogGroup
       Policies:
@@ -661,6 +795,22 @@ Resources:
             - Effect: Allow
               Action: ["states:DescribeExecution"]
               Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${AWS::StackName}-archive:*"
+            # The signed approval record it verifies before a delete. Read only.
+            - !If
+              - SigningOn
+              - Effect: Allow
+                Action: ["s3:GetObject"]
+                Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+              - !Ref AWS::NoValue
+            - !If
+              - SigningOn
+              - !If
+                - UseKms
+                - Effect: Allow
+                  Action: ["kms:Decrypt"]
+                  Resource: !Ref ArchiveBucketKmsKeyArn
+                - !Ref AWS::NoValue
+              - !Ref AWS::NoValue
 
   SummarizeFunction:
     Type: AWS::Serverless::Function
@@ -1469,6 +1619,13 @@ Outputs:
     Value: !Ref LedgerTable
   NotificationTopicArn:
     Value: !Ref NotificationTopic
+  ApprovalSigningKeyArn:
+    Condition: SigningOn
+    Description: Key that signs the approval records. Pass it (or its alias) to tools/verify_approval_chain.py as --key-id.
+    Value: !GetAtt ApprovalSigningKey.Arn
+  ApprovalSigningKeyAliasName:
+    Condition: SigningOn
+    Value: !Sub "alias/${AWS::StackName}-approval-signing"
   ApprovalTokenKeyArn:
     Description: Key that encrypts the task tokens. An approver role needs kms:Decrypt on it (see the README).
     Value: !GetAtt ApprovalTokenKey.Arn

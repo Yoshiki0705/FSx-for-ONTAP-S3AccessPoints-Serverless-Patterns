@@ -58,8 +58,8 @@ The transition to `APPROVED` is a conditional write the `approval` function make
 ## IAM
 | Principal | Main permissions | Permissions it lacks |
 |---|---|---|
-| `delete` | Access Point `s3:GetObject`, `s3:DeleteObject`; ledger `GetItem`, `UpdateItem`, `Query`; reading execution status (`reconcile`) | Writing to other buckets |
-| `approval` | Ledger `Query`, `UpdateItem`; read and write `manifests/*`; `PutParameter` on `/<stack>/approvals/*`; `sns:Publish` | Delete |
+| `delete` | Access Point `s3:GetObject`, `s3:DeleteObject`; ledger `GetItem`, `UpdateItem`, `Query`; reading execution status (`reconcile`); with `ApprovalSigning=true`, `s3:GetObject` on `manifests/*` and `kms:Verify`, `kms:GetPublicKey` on the signing key | Writing to other buckets, `kms:Sign` |
+| `approval` | Ledger `Query`, `GetItem`, `UpdateItem`; read and write `manifests/*`; `PutParameter` on `/<stack>/approvals/*`; `sns:Publish`; with `ApprovalSigning=true`, `kms:Sign` on the signing key | Delete, `kms:Verify` |
 | `record` | Access Point `s3:GetObject`; ledger `PutItem` | Delete, writing to the Access Point, updating the ledger |
 | `select` | Access Point `ListBucket`, `GetObject`; read and write `manifests/*`; ledger `Query`, `PutItem` | Delete, writing to the Access Point |
 | Archive Fargate task role | Access Point `GetObject`, `ListBucket`; archive bucket read and write; ledger `UpdateItem` | Delete, writing to the Access Point |
@@ -76,6 +76,8 @@ Access to the Access Point is allowed twice: in the IAM role and in the Access P
 | A file was rewritten between verification and deletion | Not detected (Access Point `DeleteObject` does not support conditional deletes) | That file; the window is one API round trip |
 | The approver does not respond | Stopped after `ApprovalTimeoutHours`, `REJECTED_OR_TIMED_OUT`, nothing deleted. `ApprovalPendingAlarm` fires earlier | The execution |
 | The starter approved their own run (`RequireSeparateApprover=true`) | `RecordApproval` refuses: `APPROVAL_REFUSED`; nothing becomes `APPROVED`, nothing is deleted | The execution |
+| Signing the approval or advancing the chain head failed (`ApprovalSigning=true`) | `RecordApproval` fails and the execution goes to `SummarizeFailed`; nothing becomes `APPROVED`, nothing is deleted | The execution |
+| The ledger or the signed record was changed, the record is missing, or `kms:Verify` failed (`ApprovalSigning=true`) | `delete` returns `NOT_APPROVED` with the status `approval signature invalid`; nothing is deleted. `tools/verify_approval_chain.py` checks all records (README, "Tamper evidence for approval records") | That file |
 | `dryRun` given as a string | Input error, nothing happens | The execution |
 | A `runId` that was already used | Input error (continues only with `resume`) | The execution |
 | A Lambda or Fargate step fails | `FAILED` after Retry, reason in the ledger, not deleted | That file |
