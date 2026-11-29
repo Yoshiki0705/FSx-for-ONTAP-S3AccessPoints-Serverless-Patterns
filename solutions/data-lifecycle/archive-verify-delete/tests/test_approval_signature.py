@@ -196,7 +196,29 @@ def test_when_kms_cannot_sign_nothing_is_approved(aws, ledger, signing, monkeypa
     assert ledger.get("run1", "docs/a.txt")["status"] == L.VERIFIED
 
 
-def test_concurrent_approvals_do_not_fork_the_chain(aws, ledger, signing):
+@pytest.fixture
+def atomic_moto_update(monkeypatch):
+    """Make moto's UpdateItem atomic, as DynamoDB's conditional writes are.
+
+    moto evaluates a ConditionExpression and applies the update without holding a lock, so two threads
+    can both pass ``#sig = :p`` on the same head. With six threads that forked the chain in 7 of 30 local
+    runs; with this lock, 0 of 30. The race is in the stand-in, not in ``advance_chain``.
+    """
+    import threading
+
+    from moto.dynamodb.models import DynamoDBBackend
+
+    lock = threading.Lock()
+    original = DynamoDBBackend.update_item
+
+    def locked(self, *args, **kwargs):
+        with lock:
+            return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(DynamoDBBackend, "update_item", locked)
+
+
+def test_concurrent_approvals_do_not_fork_the_chain(aws, ledger, signing, atomic_moto_update):
     runs = [f"run{i}" for i in range(6)]
     for r in runs:  # the object and ledger setup is not what is under test
         _put_verified(aws, ledger, key=f"docs/{r}.txt", body=r.encode(), run=r)
