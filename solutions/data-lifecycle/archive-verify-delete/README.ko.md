@@ -43,7 +43,7 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 | 복원 | 6 | 287초 | 4 + 103 = 107 | 1회(156초) |
 | 거부 | 3 | 16초 | 10 + 45 = 55 | 0회 |
 - Lambda 실행 시간의 합계(CloudWatch. 실패한 실행을 포함하고 4.94 GiB 실행은 제외): `select` 13회 5.9초, `ontap_rest` 11회 13.4초(실패 2회), `record` 17회 11.7초, `ledger` 34회 9.1초, `approval` 6회 4.3초, `delete` 7회 5.6초, `summarize` 5회 5.1초, `restore` 26회 9.2초
-- Fargate는 5개 태스크, 합계 약 416초(2 vCPU, 8 GiB, arm64). DynamoDB(온디맨드)는 읽기 68.5 RCU, 쓰기 74 WCU(전체 실행 합계)
+- Fargate는 5개 태스크, 합계 약 416초(2 vCPU, 8 GiB, arm64). DynamoDB(온디맨드)는 읽기 68.5 RCU, 쓰기 74 WCU(전체 실행 합계). 이 표의 복원 Fargate 초(156초)와 단계 표의 5.5 GiB 복사 소요 시간(2분 38초)은 2초 차이가 납니다. 각 값을 어떻게 얻었는지 기록하지 않았으므로 어느 쪽이 맞는지 정할 수 없습니다
 - S3 요청 수는 측정하지 않았습니다(요청 메트릭을 활성화하지 않았습니다)
 제외와 승인을 확인한 실행(2026-11-26, 작은 파일, 두 번째 복사 있음, `MapConcurrency=2`)의 상태 전이입니다. 각 1회 실행이며 파일 크기와 경로에 따라 달라집니다.
 
@@ -65,7 +65,7 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 | 7 | 스테이트 머신의 역할이 `ecs:runTask.sync` 상태에 필요한 `events:PutRule` 등의 권한을 갖는다. Fargate 없이(`FargateImageUri`가 비어 있음)도 정의에는 이 상태가 있으므로 생성 시에 검사된다 | 배포가 `is not authorized to create managed-rule`로 실패한다 | 권한이 `UseFargate` 조건 밖에 있다 |
 ### 실기 통합 실행에서 확인한 동작
 이 패턴의 설계는 다음 동작을 전제로 합니다.
-- `selection=ATIME`에서는 이 패턴 자신의 읽기가 `accessed_time`을 갱신합니다. `dryRun=true`로 한 번 돌리면 해시 계산을 위한 읽기로 파일의 atime이 실행 시각이 되어, 같은 입력으로 `dryRun=false`를 돌려도 아무것도 선택되지 않습니다(dry run 직후에 실제 실행을 했을 때 0건으로 종료). dry run 직후에 같은 후보로 실제 실행을 하려면 `selection=MTIME`을 사용하세요(`LastModified`는 읽기로 바뀌지 않습니다)
+- `selection=ATIME`에서는 이 패턴 자신의 읽기가 `accessed_time`을 갱신합니다. `dryRun=true`로 한 번 돌리면 해시 계산을 위한 읽기로 파일의 atime이 실행 시각이 되어, 같은 입력으로 `dryRun=false`를 돌려도 아무것도 선택되지 않을 수 있습니다. 0건으로 종료된 것은 한 번입니다. 다른 7개 파일 실행에서는 dry run과 실제 실행 사이에 atime을 되돌린 기록이 없는데도 dry run 직후의 실제 실행이 7개 파일을 선택했습니다. 원인은 특정하지 못했습니다. dry run 직후에 같은 후보로 실제 실행을 하려면 `selection=MTIME`을 사용하세요(`LastModified`는 읽기로 바뀌지 않습니다)
 - ETag에 대해, 공식 기재와 이 환경에서의 측정은 다음과 같습니다. 공식 페이지([Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html), 2026-11-26 열람)에는 "The ETag reflects changes only to the contents of an object, not its metadata"라고 되어 있습니다. 이 환경에서의 1회 측정에서는 크기와 mtime이 같고 내용이 다른 파일 3개가 같은 ETag를 반환했습니다. 따라서 이 패턴은 삭제 전의 ETag와 크기 확인으로는, 크기와 mtime을 바꾸지 않는 내용 변경을 검출할 수 없는 것으로 취급합니다. 크기는 같지만 mtime이 갱신된 덮어쓰기는 승인 대기 중에 검출되었습니다(5.5 GiB를 포함한 7개 파일 실행의 3단계와, 제외와 승인을 확인한 실행의 실제 실행) [E-023]
 - Access Point를 통해 디렉터리의 마지막 파일을 삭제하면 비게 된 상위 디렉터리도 함께 사라집니다(제외와 승인을 확인한 실행에서 확인). 복원의 `CopyObject`가 상위 디렉터리를 다시 만듭니다
 - 복원된 파일의 소유자는 0:1, 모드는 644, 수정 시각은 복원한 시각이었습니다. NFS로 볼륨을 마운트한 호스트에서 생성된 `reapply.sh`를 root로 실행하면 원래의 uid, gid, mode, mtime(1234:5678, 640, 2020-01-02 03:04:05)으로 돌아왔고 내용의 SHA-256은 바뀌지 않았습니다
@@ -303,7 +303,7 @@ Step Functions 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archive`�
 - 출력 분류: 원장과 매니페스트에는 파일 경로, 크기, 해시, 속성이 들어갑니다. 경로에는 개인 이름이나 환자, 사건의 식별자가 포함될 수 있으므로, 출력에는 기본적으로 `data_classification`으로 `RESTRICTED`(`shared/data_classification.py`의 "Restricted — Limited access")를 붙입니다. 데이터 자체의 분류가 더 엄격하면 `DataClassification` 파라미터에 그 분류를 지정하세요. 분류는 이용자가 판단합니다. 파일 내용은 아카이브용 버킷에 들어가므로 원본 데이터와 같은 분류로 취급하세요
 - Human Review: 승인은 모든 실행에 필수입니다. 신뢰도에 의한 자동 승인은 없습니다. 기본 설정에서는 시작한 주체와 승인자가 같은 주체이면 아무것도 삭제되지 않습니다. 이 비교는 신고된 값의 비교이며 주체의 증명이 아닙니다. 사후 통제는 CloudTrail의 `userIdentity`입니다
 - IAM: Access Point에 대한 `s3:DeleteObject`를 가진 것은 `delete` 함수의 역할뿐이며, `s3:PutObject`를 가진 것은 복원 스테이트 머신과 복원용 Fargate 태스크 역할뿐입니다. 아카이브용 Fargate 태스크는 복사만 하며 원본 파일을 삭제하거나 덮어쓸 수 없습니다. 원장 항목을 삭제할 수 있는 주체는 없습니다
-- 감사: 승인과 삭제는 원장(`approvedBy`, `approvedAt`, `requestedBy`, `deletedBy`, `deletedAt`), `manifests/<runId>-approval.json`, Step Functions 실행 이력과 로그에 남습니다. CloudTrail에 삭제가 기록되는 것은 트레일에서 S3 데이터 이벤트를 활성화한 경우뿐이며, 이 실행에서는 확인하지 않았습니다
+- 감사: 승인과 삭제는 원장(`approvedBy`, `approvedAt`, `requestedBy`, `deletedBy`, `deletedAt`), `manifests/<runId>-approval.json`, Step Functions 실행 이력과 로그에 남습니다. CloudTrail에 삭제가 기록되는 것은 트레일에서 S3 데이터 이벤트를 활성화한 경우뿐입니다. 승인·복원 경로 확인(2026-11-28)에서는 `resources.type`에 `AWS::S3::AccessPoint`를 선택한 트레일에 `DeleteObject`가 11건 기록되었고, 모두 `delete` 함수의 역할이었습니다
 - 사본의 수: 두 번째 복사가 없으면 삭제 후에는 아카이브용 버킷의 오브젝트가 유일한 사본입니다. 승인 알림에 그 내용이 기재됩니다
 ## 제약과 미확인 사항
 - Access Point에서 다른 리전의 버킷으로의 직접 복사는 `AccessDenied`였습니다(Access Point 1개, 1회). 두 번째 복사는 같은 리전의 버킷만 대상으로 합니다

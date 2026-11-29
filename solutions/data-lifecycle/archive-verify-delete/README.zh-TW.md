@@ -43,7 +43,7 @@
 | 恢復 | 6 | 287 秒 | 4 + 103 = 107 | 1 次（156 秒） |
 | 拒絕 | 3 | 16 秒 | 10 + 45 = 55 | 0 次 |
 - Lambda 執行時間合計（CloudWatch。含失敗的呼叫，不含 4.94 GiB 的執行）：`select` 13 次 5.9 秒，`ontap_rest` 11 次 13.4 秒（失敗 2 次），`record` 17 次 11.7 秒，`ledger` 34 次 9.1 秒，`approval` 6 次 4.3 秒，`delete` 7 次 5.6 秒，`summarize` 5 次 5.1 秒，`restore` 26 次 9.2 秒
-- Fargate 共 5 個任務，合計約 416 秒（2 vCPU、8 GiB、arm64）。DynamoDB（按需）讀取 68.5 RCU、寫入 74 WCU（全部執行合計）
+- Fargate 共 5 個任務，合計約 416 秒（2 vCPU、8 GiB、arm64）。DynamoDB（按需）讀取 68.5 RCU、寫入 74 WCU（全部執行合計）。本表中恢復的 Fargate 秒數（156 秒）與步驟表中 5.5 GiB 複製的用時（2 分 38 秒）相差 2 秒。各值的取得方式未作記錄，因此無法確定哪個正確
 - 未測量 S3 請求數（未啟用請求指標）
 確認排除與批准的執行（2026-11-26，小檔案，開啟第二份副本，`MapConcurrency=2`）的狀態轉換，各執行 1 次；會隨檔案大小和路徑而變化。
 
@@ -65,7 +65,7 @@
 | 7 | 狀態機的角色具有 `ecs:runTask.sync` 狀態所需的 `events:PutRule` 等權限。不使用 Fargate（`FargateImageUri` 為空）時，定義中仍含有這些狀態，因此在建立時會被檢查 | 部署因 `is not authorized to create managed-rule` 失敗 | 這些權限位於 `UseFargate` 條件之外 |
 ### 端到端執行中確認的行為
 本模式的設計依賴這些行為。
-- 在 `selection=ATIME` 下，本模式自身的讀取會更新 `accessed_time`。用 `dryRun=true` 執行一次後，計算雜湊的讀取使每個檔案的 atime 變為執行時間，因此用相同輸入執行 `dryRun=false` 不會選中任何檔案（在 dry run 之後接著正式執行時，以 0 個檔案結束）。若要在 dry run 之後立即對相同的候選正式執行，請使用 `selection=MTIME`（`LastModified` 不會因讀取而改變）
+- 在 `selection=ATIME` 下，本模式自身的讀取會更新 `accessed_time`。用 `dryRun=true` 執行一次後，計算雜湊的讀取使每個檔案的 atime 變為執行時間，因此用相同輸入執行 `dryRun=false` 可能不會選中任何檔案。以 0 個檔案結束的只有一次。在另一次 7 個檔案的執行中，dry run 之後沒有還原 atime 的記錄，緊接著的正式執行卻選中了 7 個檔案。原因尚未查明。若要在 dry run 之後立即對相同的候選正式執行，請使用 `selection=MTIME`（`LastModified` 不會因讀取而改變）
 - 關於 ETag，官方的說明和本環境的測量如下。官方頁面（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)，2026-11-26 閱讀）寫道 "The ETag reflects changes only to the contents of an object, not its metadata"。在本環境的 1 次測量中，大小和 mtime 相同、內容不同的 3 個檔案返回了相同的 ETag。因此本模式認為，刪除前對 ETag 和大小的確認，無法發現大小和 mtime 都不變的內容變更。在等待批准期間，大小相同但 mtime 更新的改寫被檢測到了(包含 5.5 GiB 的 7 個檔案的執行的步驟 3，以及確認排除與批准的執行中的正式執行) [E-023]
 - 透過 Access Point 刪除目錄中的最後一個檔案時，變空的上級目錄也會一併消失（在確認排除與批准的執行中確認）。恢復時的 `CopyObject` 會重新建立該目錄
 - 恢復後的檔案擁有者為 0:1，模式為 644，修改時間為恢復的時間。在以 NFS 掛載了磁碟區的主機上，以 root 執行生成的 `reapply.sh` 後，恢復為原來的 uid、gid、mode、mtime（1234:5678、640、2020-01-02 03:04:05），內容的 SHA-256 沒有變化
@@ -303,7 +303,7 @@ Step Functions 的執行歷史和日誌（`/aws/vendedlogs/states/<stack>-archiv
 - 輸出分類：帳本和清單包含檔案路徑、大小、雜湊、屬性。路徑中可能包含人名或患者、案件的識別碼，因此輸出預設帶有 `data_classification` 的 `RESTRICTED`（`shared/data_classification.py` 中的 "Restricted — Limited access"）。當資料本身的分類更嚴格時，請把 `DataClassification` 參數設為該分類。分類由您決定。檔案內容會進入歸檔用儲存桶，請按與原始資料相同的分類處理
 - Human Review：每次執行都必須批准。沒有基於置信度的自動批准。預設情況下，啟動者和批准者為同一主體時，不會刪除任何檔案。這是對申報值的比較，不是主體的證明；事後的控制手段是 CloudTrail 的 `userIdentity`
 - IAM：在 Access Point 上持有 `s3:DeleteObject` 的只有 `delete` 函數的角色，持有 `s3:PutObject` 的只有恢復狀態機和恢復用的 Fargate 任務角色。歸檔用的 Fargate 任務只負責複製，既不能刪除也不能覆蓋來源檔案。沒有任何主體可以刪除帳本項目
-- 審計：批准和刪除會記錄在帳本（`approvedBy`、`approvedAt`、`requestedBy`、`deletedBy`、`deletedAt`）、`manifests/<runId>-approval.json`，以及 Step Functions 的歷史和日誌中。只有在追蹤啟用了 S3 資料事件時，CloudTrail 才會記錄刪除；本次執行沒有確認這一點
+- 審計：批准和刪除會記錄在帳本（`approvedBy`、`approvedAt`、`requestedBy`、`deletedBy`、`deletedAt`）、`manifests/<runId>-approval.json`，以及 Step Functions 的歷史和日誌中。只有在追蹤啟用了 S3 資料事件時，CloudTrail 才會記錄刪除。在核准與還原路徑的確認（2026-11-28）中，`resources.type` 選為 `AWS::S3::AccessPoint` 的追蹤記錄了 11 筆 `DeleteObject`，全部來自 `delete` 函式的角色
 - 副本數：沒有第二份副本時，刪除之後歸檔儲存桶中的物件就是唯一的副本。批准通知中會說明這一點
 ## 限制與未確認事項
 - 從 Access Point 直接複製到其他區域的儲存桶時返回了 `AccessDenied`（1 個 Access Point，1 次）。第二份副本僅以同一區域的儲存桶為物件
