@@ -1376,6 +1376,7 @@
         "requestedBy.$": "$.plan.requestedBy",
         "bucket.$": "$.prepared.bucket",
         "itemsKey.$": "$.prepared.itemsKey",
+        "manifestKey.$": "$.prepared.manifestKey",
         "executionArn.$": "$$.Execution.Id",
         "executionStartTime.$": "$$.Execution.StartTime"
       },

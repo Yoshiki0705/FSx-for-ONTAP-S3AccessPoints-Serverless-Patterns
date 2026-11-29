@@ -10,6 +10,9 @@ Actions:
                who started the run (RequireSeparateApprover), then marks every listed item
                ``APPROVED`` in the ledger and writes ``manifests/<runId>-approval.json``. The delete
                step deletes only ``APPROVED`` items, so this is the one place approval is recorded.
+               With ``ApprovalSigning`` on, it first signs the approval with a KMS key, writes
+               ``manifests/<runId>-approval-signed.json`` and advances the signature chain (see
+               ``shared/archive_verify/approval_sign.py``); when it cannot, nothing is marked approved.
                The task token is deleted here: it has been used.
 
 The token is stored with the stack's own KMS key (``APPROVAL_TOKEN_KEY_ID``) when one is set, so reading
@@ -25,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import boto3
 
+from shared.archive_verify import approval_sign as S
 from shared.archive_verify import ledger as L
 from shared.archive_verify.ledger import Ledger
 from shared.archive_verify.plan import ACCESS_POINT_UPLOAD_LIMIT_BYTES, same_principal
@@ -110,8 +114,63 @@ def prepare(cfg: RuntimeConfig, event: dict, ledger: Ledger | None = None) -> di
     }
 
 
+def _sign_approval(
+    cfg: RuntimeConfig,
+    event: dict,
+    ledger: Ledger,
+    items: list[dict],
+    approver: str,
+    requested_by: str,
+    approved_at: str,
+    session: boto3.Session | None,
+    kms=None,
+) -> tuple[dict, str]:
+    """Sign the approval of ``items``. Returns the ledger attributes to write and the ``approvedAt`` to use.
+
+    A retry of this step (Step Functions retries it on service errors) finds the record the first
+    attempt wrote and reuses it, with its ``approvedAt``, instead of signing a second record for the run.
+    Raises when the approval cannot be signed or chained; the caller then marks nothing.
+    """
+    run_id = event["runId"]
+    manifest_key = event.get("manifestKey") or f"{MANIFEST_PREFIX}{run_id}.json"
+    kms = kms or (session or boto3.Session()).client("kms")
+    previous = S.existing_record(cfg.archive_bucket, run_id, session)
+    if previous is not None:
+        payload = previous.get("payload") or {}
+        if payload.get("executionArn") != event.get("executionArn") or payload.get("approver") != approver:
+            raise S.ChainConflictError(f"{run_id} already has a signed approval from another execution or approver")
+        S.verify_record(kms, cfg.approval_signing_key_id, previous)
+        # The first attempt may have stopped between writing the record and advancing the head.
+        ledger.advance_chain(payload["prevSignature"], previous["signature"], run_id, payload["approvedAt"])
+        return (
+            {"approvalSigKey": S.signed_key(run_id), "approvalPayloadSha256": previous["payloadSha256"]},
+            payload["approvedAt"],
+        )
+    wanted = {e["key"] for e in items}
+    covered = [i for i in ledger.query_run(run_id) if i["key"] in wanted and i.get("status") == L.VERIFIED]
+    attrs = S.record_approval(
+        ledger=ledger,
+        kms=kms,
+        key_id=cfg.approval_signing_key_id,
+        bucket=cfg.archive_bucket,
+        run_id=run_id,
+        execution_arn=event.get("executionArn"),
+        approver=approver,
+        requested_by=requested_by,
+        approved_at=approved_at,
+        manifest_key=manifest_key,
+        ledger_items=covered,
+        session=session,
+    )
+    return attrs, approved_at
+
+
 def approve(
-    cfg: RuntimeConfig, event: dict, ledger: Ledger | None = None, session: boto3.Session | None = None
+    cfg: RuntimeConfig,
+    event: dict,
+    ledger: Ledger | None = None,
+    session: boto3.Session | None = None,
+    kms=None,
 ) -> dict:
     """Record the approval of a run: separation check, then ``VERIFIED`` -> ``APPROVED`` per item."""
     run_id = event["runId"]
@@ -136,6 +195,14 @@ def approve(
         "approvalExecutionArn": event.get("executionArn"),
         "requestedBy": requested_by or None,
     }
+
+    if cfg.approval_signing:
+        if not cfg.approval_signing_key_id:
+            raise InvalidInput("APPROVAL_SIGNING is on but APPROVAL_SIGNING_KEY_ID is empty")
+        signature_attrs, stamp["approvedAt"] = _sign_approval(
+            cfg, event, ledger, items, approver, requested_by, stamp["approvedAt"], session, kms
+        )
+        stamp.update(signature_attrs)
 
     def mark(entry: dict) -> bool:
         return ledger.update(run_id, entry["key"], L.APPROVED, only_if_status=L.VERIFIED, **stamp)
