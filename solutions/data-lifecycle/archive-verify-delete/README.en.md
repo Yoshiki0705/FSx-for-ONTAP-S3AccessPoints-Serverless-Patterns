@@ -43,7 +43,7 @@ All resources were removed afterwards, and the removal was confirmed by reading 
 | Restore | 6 | 287 s | 4 + 103 = 107 | 1 (156 s) |
 | Rejection | 3 | 16 s | 10 + 45 = 55 | 0 |
 - Total Lambda duration (CloudWatch; includes failed invocations, excludes the 4.94 GiB run): `select` 13 invocations 5.9 s, `ontap_rest` 11 invocations 13.4 s (2 failed), `record` 17 invocations 11.7 s, `ledger` 34 invocations 9.1 s, `approval` 6 invocations 4.3 s, `delete` 7 invocations 5.6 s, `summarize` 5 invocations 5.1 s, `restore` 26 invocations 9.2 s
-- Fargate: 5 tasks, about 416 s in total (2 vCPU, 8 GiB, arm64). DynamoDB (on-demand): 68.5 RCU read and 74 WCU written, totalled over all runs
+- Fargate: 5 tasks, about 416 s in total (2 vCPU, 8 GiB, arm64). DynamoDB (on-demand): 68.5 RCU read and 74 WCU written, totalled over all runs; the restore's Fargate seconds in this table (156 s) and the 5.5 GiB copy time in the step table (2 min 38 s) differ by 2 s; how each value was taken was not recorded, so which one is right cannot be settled
 - S3 request counts were not measured (request metrics were not enabled)
 State transitions in the exclusion-and-approval run (2026-11-26, small files, second copy on, `MapConcurrency=2`), one run each; they vary with file size and path.
 

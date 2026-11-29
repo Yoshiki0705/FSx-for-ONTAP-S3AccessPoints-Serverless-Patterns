@@ -43,7 +43,7 @@ Toutes les ressources ont ensuite été supprimées, et la suppression a été c
 | Restauration | 6 | 287 s | 4 + 103 = 107 | 1 (156 s) |
 | Refus | 3 | 16 s | 10 + 45 = 55 | 0 |
 - Durée totale des fonctions Lambda (CloudWatch ; inclut les invocations en échec, exclut l'exécution de 4,94 GiB) : `select` 13 invocations 5,9 s, `ontap_rest` 11 invocations 13,4 s (2 échecs), `record` 17 invocations 11,7 s, `ledger` 34 invocations 9,1 s, `approval` 6 invocations 4,3 s, `delete` 7 invocations 5,6 s, `summarize` 5 invocations 5,1 s, `restore` 26 invocations 9,2 s
-- Fargate : 5 tâches, environ 416 s au total (2 vCPU, 8 GiB, arm64). DynamoDB (à la demande) : 68,5 RCU en lecture et 74 WCU en écriture, cumulés sur toutes les exécutions
+- Fargate : 5 tâches, environ 416 s au total (2 vCPU, 8 GiB, arm64). DynamoDB (à la demande) : 68,5 RCU en lecture et 74 WCU en écriture, cumulés sur toutes les exécutions; les secondes Fargate de la restauration dans ce tableau (156 s) et la durée de copie des 5,5 GiB dans le tableau des étapes (2 min 38 s) diffèrent de 2 s ; la façon dont chaque valeur a été obtenue n'a pas été notée, on ne peut donc pas dire laquelle est juste
 - Le nombre de requêtes S3 n'a pas été mesuré (les métriques de requêtes n'étaient pas activées)
 Transitions d'état de l'exécution sur les exclusions et l'approbation (2026-11-26, petits fichiers, deuxième copie activée, `MapConcurrency=2`), une exécution chacune ; elles varient selon la taille des fichiers et le chemin.
 

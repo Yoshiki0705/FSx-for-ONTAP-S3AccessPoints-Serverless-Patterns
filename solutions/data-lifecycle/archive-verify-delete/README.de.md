@@ -43,7 +43,7 @@ Danach wurden alle Ressourcen entfernt, und die Entfernung wurde durch erneutes 
 | Wiederherstellung | 6 | 287 s | 4 + 103 = 107 | 1 (156 s) |
 | Ablehnung | 3 | 16 s | 10 + 45 = 55 | 0 |
 - Summe der Lambda-Laufzeiten (CloudWatch; einschließlich fehlgeschlagener Aufrufe, ohne den 4,94-GiB-Lauf): `select` 13 Aufrufe 5,9 s, `ontap_rest` 11 Aufrufe 13,4 s (2 fehlgeschlagen), `record` 17 Aufrufe 11,7 s, `ledger` 34 Aufrufe 9,1 s, `approval` 6 Aufrufe 4,3 s, `delete` 7 Aufrufe 5,6 s, `summarize` 5 Aufrufe 5,1 s, `restore` 26 Aufrufe 9,2 s
-- Fargate: 5 Tasks, insgesamt rund 416 s (2 vCPU, 8 GiB, arm64). DynamoDB (On-Demand): 68,5 RCU gelesen und 74 WCU geschrieben, summiert über alle Läufe
+- Fargate: 5 Tasks, insgesamt rund 416 s (2 vCPU, 8 GiB, arm64). DynamoDB (On-Demand): 68,5 RCU gelesen und 74 WCU geschrieben, summiert über alle Läufe. Die Fargate-Sekunden der Wiederherstellung in dieser Tabelle (156 s) und die Kopierdauer der 5,5-GiB-Datei in der Schritttabelle (2 min 38 s) weichen um 2 s ab; wie die Werte jeweils gewonnen wurden, ist nicht festgehalten, daher lässt sich nicht entscheiden, welcher stimmt
 - Die Anzahl der S3-Anfragen wurde nicht gemessen (die Anfragemetriken waren nicht aktiviert)
 Zustandsübergänge im Lauf zu Ausschlüssen und Freigabe (2026-11-26, kleine Dateien, zweite Kopie aktiv, `MapConcurrency=2`), je ein Lauf; sie hängen von Dateigröße und Pfad ab.
 
