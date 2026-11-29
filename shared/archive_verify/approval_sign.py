@@ -1,0 +1,267 @@
+"""Signed, chained approval records.
+
+The approval step records who approved a run in the ledger and in a manifest. Both are plain data: a
+principal that can write to the table or the bucket can change them, and the delete step would act on
+the change. This module makes the approval checkable. It follows the shape of CloudTrail log file
+integrity validation, where each hourly digest file is signed and the signature covers the previous
+digest's signature, so a missing or edited file breaks the chain:
+
+* the approval step builds a canonical JSON payload (who approved, when, which manifest by SHA-256, which
+  files with their size, ETag and checksum, and the previous record's signature), SHA-256s it, and asks an
+  AWS KMS asymmetric key (``ECC_NIST_P256``, ``ECDSA_SHA_256``) to sign the digest. Only the approval
+  function's role can call ``kms:Sign``
+* the signed record is ``manifests/<runId>-approval-signed.json``. A ledger item ``#CHAIN``/``head`` holds
+  the latest signature and is advanced with a conditional write, so two approvals cannot both extend the
+  same predecessor
+* the delete step verifies the record with ``kms:Verify`` and compares it with the ledger item before it
+  deletes anything
+
+What this does not cover: a principal that can call ``kms:Sign`` can sign a new record, and a principal
+that can delete the whole account removes the evidence with it. See the pattern README.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import logging
+from typing import Any
+
+import boto3
+from botocore.exceptions import ClientError
+
+from shared.archive_verify.ledger import Ledger
+from shared.archive_verify.runtime import MANIFEST_PREFIX, get_json, put_json
+
+logger = logging.getLogger(__name__)
+
+PAYLOAD_VERSION = 1
+SIGNING_ALGORITHM = "ECDSA_SHA_256"
+SIGNED_SUFFIX = "-approval-signed.json"
+MAX_CHAIN_ATTEMPTS = 10
+INVALID_STATUS = "approval signature invalid"
+
+
+class ApprovalSignatureError(Exception):
+    """A signed approval record is missing, altered, or does not match the ledger."""
+
+
+class ChainConflictError(Exception):
+    """The chain head kept moving; the approval was not recorded."""
+
+
+def signed_key(run_id: str) -> str:
+    return f"{MANIFEST_PREFIX}{run_id}{SIGNED_SUFFIX}"
+
+
+def canonical_bytes(payload: Any) -> bytes:
+    """Sorted keys, no whitespace, UTF-8. Floats are refused: their text form is not stable."""
+
+    def reject_floats(value: Any) -> None:
+        if isinstance(value, float):
+            raise ValueError("floats are not allowed in a signed payload")
+        if isinstance(value, dict):
+            for v in value.values():
+                reject_floats(v)
+        elif isinstance(value, list):
+            for v in value:
+                reject_floats(v)
+
+    reject_floats(payload)
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode(
+        "utf-8"
+    )
+
+
+def payload_digest(payload: Any) -> bytes:
+    return hashlib.sha256(canonical_bytes(payload)).digest()
+
+
+def item_entry(ledger_item: dict) -> dict:
+    """What the signature records about one file, from its ledger item."""
+    return {
+        "key": ledger_item["key"],
+        "size": int(ledger_item["size"]),
+        "etag": ledger_item["etag"],
+        "sha256": ledger_item.get("sha256"),
+        "crc64nvme": ledger_item.get("crc64nvme"),
+    }
+
+
+def build_payload(
+    *,
+    run_id: str,
+    execution_arn: str | None,
+    approver: str,
+    requested_by: str | None,
+    approved_at: str,
+    manifest_key: str,
+    manifest_sha256: str,
+    ledger_items: list[dict],
+    prev_signature: str,
+) -> dict:
+    return {
+        "version": PAYLOAD_VERSION,
+        "runId": run_id,
+        "executionArn": execution_arn,
+        "approver": approver,
+        "requestedBy": requested_by or None,
+        "approvedAt": approved_at,
+        "manifestKey": manifest_key,
+        "manifestSha256": manifest_sha256,
+        "items": sorted((item_entry(i) for i in ledger_items), key=lambda e: e["key"]),
+        "prevSignature": prev_signature,
+    }
+
+
+def sign_payload(kms, key_id: str, payload: dict) -> dict:
+    """Return the record to store: the payload, its digest, the signature and how it was made."""
+    digest = payload_digest(payload)
+    signature = kms.sign(KeyId=key_id, Message=digest, MessageType="DIGEST", SigningAlgorithm=SIGNING_ALGORITHM)[
+        "Signature"
+    ]
+    return {
+        "payload": payload,
+        "payloadSha256": digest.hex(),
+        "signature": base64.b64encode(signature).decode("ascii"),
+        "keyId": key_id,
+        "signingAlgorithm": SIGNING_ALGORITHM,
+    }
+
+
+def verify_record(kms, key_id: str, record: dict) -> None:
+    """Raise ``ApprovalSignatureError`` unless ``record`` is a valid signature of its own payload.
+
+    ``key_id`` is the stack's key, never the ``keyId`` written in the file: the file can be edited.
+    """
+    try:
+        payload, signature = record["payload"], base64.b64decode(record["signature"], validate=True)
+        digest = payload_digest(payload)
+    except (KeyError, TypeError, ValueError) as e:
+        raise ApprovalSignatureError(f"unreadable signed record: {e}") from e
+    if record.get("payloadSha256") != digest.hex():
+        raise ApprovalSignatureError("payloadSha256 does not match the payload")
+    try:
+        valid = kms.verify(
+            KeyId=key_id,
+            Message=digest,
+            MessageType="DIGEST",
+            Signature=signature,
+            SigningAlgorithm=SIGNING_ALGORITHM,
+        ).get("SignatureValid", False)
+    except ClientError as e:
+        raise ApprovalSignatureError(f"kms:Verify failed: {e.response['Error']['Code']}") from e
+    if valid is not True:
+        raise ApprovalSignatureError("signature does not verify")
+
+
+def manifest_sha256(bucket: str, key: str, session: boto3.Session | None = None) -> str:
+    """SHA-256 (hex) of the manifest object's bytes as stored."""
+    body = (session or boto3.Session()).client("s3").get_object(Bucket=bucket, Key=key)["Body"].read()
+    return hashlib.sha256(body).hexdigest()
+
+
+def record_approval(
+    *,
+    ledger: Ledger,
+    kms,
+    key_id: str,
+    bucket: str,
+    run_id: str,
+    execution_arn: str | None,
+    approver: str,
+    requested_by: str | None,
+    approved_at: str,
+    manifest_key: str,
+    ledger_items: list[dict],
+    session: boto3.Session | None = None,
+) -> dict:
+    """Sign the approval, store the record and advance the chain. Returns the ledger attributes to set.
+
+    Raises when the signature cannot be made or the chain cannot be advanced: the caller must then not
+    mark anything approved.
+    """
+    digest_of_manifest = manifest_sha256(bucket, manifest_key, session)
+    for attempt in range(MAX_CHAIN_ATTEMPTS):
+        head = ledger.chain_head()
+        prev = head["signature"] if head else ""
+        payload = build_payload(
+            run_id=run_id,
+            execution_arn=execution_arn,
+            approver=approver,
+            requested_by=requested_by,
+            approved_at=approved_at,
+            manifest_key=manifest_key,
+            manifest_sha256=digest_of_manifest,
+            ledger_items=ledger_items,
+            prev_signature=prev,
+        )
+        record = sign_payload(kms, key_id, payload)
+        put_json(bucket, signed_key(run_id), record, session)
+        if ledger.advance_chain(prev, record["signature"], run_id, approved_at):
+            return {"approvalSigKey": signed_key(run_id), "approvalPayloadSha256": record["payloadSha256"]}
+        logger.info("approval chain head moved during the approval of %s (attempt %d)", run_id, attempt + 1)
+    raise ChainConflictError(f"could not advance the approval chain after {MAX_CHAIN_ATTEMPTS} attempts")
+
+
+def existing_record(bucket: str, run_id: str, session: boto3.Session | None = None) -> dict | None:
+    try:
+        return get_json(bucket, signed_key(run_id), session)
+    except ClientError as e:
+        if e.response["Error"]["Code"] in ("NoSuchKey", "404"):
+            return None
+        raise
+
+
+class ApprovalVerifier:
+    """Checks, for the delete step, that a ledger item is covered by a valid signed approval.
+
+    The verified record is cached for the life of the object, so a run of many files reads and verifies
+    each record once. The ledger comparison is repeated for every item.
+    """
+
+    def __init__(self, *, kms, key_id: str, bucket: str, session: boto3.Session | None = None):
+        self._kms, self._key_id, self._bucket, self._session = kms, key_id, bucket, session
+        self._verified: dict[str, dict] = {}
+
+    def _record(self, sig_key: str) -> dict:
+        if sig_key not in self._verified:
+            try:
+                record = get_json(self._bucket, sig_key, self._session)
+            except ClientError as e:
+                raise ApprovalSignatureError(f"signed record unreadable: {e.response['Error']['Code']}") from e
+            except ValueError as e:
+                raise ApprovalSignatureError("signed record is not JSON") from e
+            verify_record(self._kms, self._key_id, record)
+            self._verified[sig_key] = record
+        return self._verified[sig_key]
+
+    def check(self, run_id: str, item: dict) -> None:
+        """Raise ``ApprovalSignatureError`` unless the signed record covers this ledger item exactly."""
+        sig_key = item.get("approvalSigKey")
+        if not sig_key or sig_key != signed_key(run_id):
+            raise ApprovalSignatureError("the item names no signed approval record for its run")
+        record = self._record(sig_key)
+        if item.get("approvalPayloadSha256") != record["payloadSha256"]:
+            raise ApprovalSignatureError("the item names a different payload digest")
+        payload = record["payload"]
+        expected = {
+            "runId": run_id,
+            "approver": item.get("approvedBy"),
+            "approvedAt": item.get("approvedAt"),
+            "executionArn": item.get("approvalExecutionArn"),
+            "requestedBy": item.get("requestedBy"),
+        }
+        for field, value in expected.items():
+            if payload.get(field) != value:
+                raise ApprovalSignatureError(f"{field} differs from the signed record")
+        entry = next((e for e in payload.get("items", []) if e.get("key") == item.get("key")), None)
+        if entry is None:
+            raise ApprovalSignatureError("the file is not listed in the signed record")
+        try:
+            current = item_entry(item)
+        except (KeyError, TypeError, ValueError) as e:
+            raise ApprovalSignatureError("the ledger item lacks size or ETag") from e
+        if entry != current:
+            raise ApprovalSignatureError("size, ETag or checksum differs from the signed record")

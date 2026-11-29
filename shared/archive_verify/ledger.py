@@ -30,6 +30,11 @@ from botocore.exceptions import ClientError
 
 logger = logging.getLogger(__name__)
 
+# The latest approval signature lives in the same table under a reserved partition, so no run's
+# ``query_run`` returns it and no extra table is needed.
+CHAIN_RUN_ID = "#CHAIN"
+CHAIN_KEY = "head"
+
 SELECTED = "SELECTED"
 RECORDED = "RECORDED"
 COPIED = "COPIED"
@@ -116,6 +121,36 @@ class Ledger:
             names[f"#x{j}"] = attr
             expr_values[f":x{j}"] = value
             kwargs["ConditionExpression"] += f" AND #x{j} = :x{j}"
+        try:
+            self._table.update_item(**kwargs)
+            return True
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return False
+            raise
+
+    def chain_head(self) -> dict | None:
+        """The item that holds the latest approval signature, or None before the first approval."""
+        return self.get(CHAIN_RUN_ID, CHAIN_KEY)
+
+    def advance_chain(self, prev_signature: str, signature: str, run_id: str, approved_at: str) -> bool:
+        """Set the chain head to ``signature`` only if it still equals ``prev_signature``.
+
+        ``""`` means no head exists yet. False means another approval moved the head first: the caller
+        re-reads it and signs again, so two approvals cannot extend the same predecessor.
+        """
+        values = {":s": signature, ":r": run_id, ":a": approved_at, ":u": now_iso()}
+        kwargs: dict[str, Any] = {
+            "Key": {"runId": CHAIN_RUN_ID, "key": CHAIN_KEY},
+            "UpdateExpression": "SET #sig = :s, approvalRunId = :r, approvedAt = :a, updatedAt = :u",
+            "ExpressionAttributeNames": {"#sig": "signature"},
+        }
+        if prev_signature:
+            kwargs["ConditionExpression"] = "#sig = :p"
+            values[":p"] = prev_signature
+        else:
+            kwargs["ConditionExpression"] = "attribute_not_exists(#sig)"
+        kwargs["ExpressionAttributeValues"] = values
         try:
             self._table.update_item(**kwargs)
             return True
