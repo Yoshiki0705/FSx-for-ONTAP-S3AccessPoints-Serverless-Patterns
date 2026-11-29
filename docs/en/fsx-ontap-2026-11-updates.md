@@ -91,6 +91,16 @@ The file portal currently drives snapshots, clones, SnapMirror and peers through
 
 **Where authorization sits changes.** With ONTAP REST, storage-side permissions were the last line; with the FSx API the calling IAM role's permissions are everything. The design needs Cognito groups mapped to allowed actions and separate roles per action. This table is a proposal and is not implemented. Implementation will be separate PRs, one per screen.
 
+## Server-side copy measurements (sources)
+This repository did not re-measure them. The values below are measurements in Playbook notes (Japanese); the conditions are stated there.
+
+| What was checked | Value | Source |
+|---|---|---|
+| A 6 GiB file copied with `aws s3 cp` (768-part `UploadPartCopy`) | 24 s from an access point to a bucket, 129 s from a bucket to another access point. A single `CopyObject` over 5 GiB returned `InvalidRequest` | [Use-case note](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-access-points-server-side-copy-use-cases.md) |
+| Owner, mode, modified time | Not carried over. A 640 file became 644 and the modified time became the copy time | Same |
+| Round trip with an S3 Files bucket | A file copied from the volume to the bucket was readable through the S3 Files mount at p50 about 1.5 s. A file written through S3 Files reached the bucket at p50 about 64 s | [S3 Files bridge note](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-files-and-access-points-bridged-by-copy.md) |
+| Constraints (encryption SSE-FSX, storage class `FSX_ONTAP`, restore Glacier classes first) | See the constraints table | [Constraints note](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-access-point-constraints.md) |
+
 ## Not yet checked
 - Creating and deleting a SnapMirror relationship through CloudFormation (needs approval for creating and deleting a destination volume)
 - Update behavior when a snapshot policy is assigned through `AWS::FSx::Volume`

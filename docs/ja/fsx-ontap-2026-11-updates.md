@@ -91,6 +91,16 @@ SnapMirror 関係の作成（`SourceVolumePath` を指定する経路）は、�
 
 **認可の置き場所が変わります。** ONTAP REST ではストレージ側の権限が最後の砦でしたが、FSx API では呼び出す IAM ロールの権限がすべてです。Cognito のグループから許可する操作を決め、操作ごとに別のロールに分ける設計が要ります。この表は設計案で、実装していません。実装は画面ごとの別 PR にします。
 
+## バケットとのサーバー側コピーの実測（出典）
+このリポジトリでは再測定していません。次の値は Playbook のノートにある実測で、条件は出典側に書かれています。
+
+| 確かめたこと | 値 | 出典 |
+|---|---|---|
+| 6 GiB のファイルを `aws s3 cp`（768 パートの `UploadPartCopy`）でコピー | Access Point からバケットへ 24 秒、バケットから別の Access Point へ 129 秒。1 回の `CopyObject` は 5 GiB 超で `InvalidRequest` | [用途ノート](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-access-points-server-side-copy-use-cases.md) |
+| 所有者・モード・更新時刻 | 引き継がれない。640 のファイルは 644、更新時刻はコピーした時刻になった | 同上 |
+| S3 Files のバケットとの往復 | ボリュームからバケットへコピーしたファイルは、S3 Files のマウントで p50 約 1.5 秒で読めた。S3 Files で書いたファイルがバケットに出るまでは p50 約 64 秒 | [S3 Files との接続ノート](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-files-and-access-points-bridged-by-copy.md) |
+| 制約（暗号化は SSE-FSX、ストレージクラスは `FSX_ONTAP`、Glacier 系は先に復元） | 制約ノートの表 | [制約ノート](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-access-point-constraints.md) |
+
 ## まだ確かめていないこと
 - SnapMirror 関係の CloudFormation での作成と削除（宛先ボリュームの作成と削除の承認が必要）
 - ボリュームへのスナップショットポリシーの割り当てを `AWS::FSx::Volume` で行う場合の更新時の挙動
