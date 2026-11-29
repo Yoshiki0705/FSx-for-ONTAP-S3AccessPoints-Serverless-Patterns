@@ -1,0 +1,324 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  FSx for ONTAP volume clone with an S3 Access Point, driven only by the Amazon FSx API
+  (no VPC, no ONTAP credentials). Step Functions SDK integrations do the access point and delete steps;
+  one small Lambda creates the clone because the Step Functions FSx model does not yet accept CloneConfiguration.
+  Provision creates a clone of a parent volume or snapshot, attaches an S3 Access Point and returns its alias.
+  A second state machine detaches the access point and deletes the clone after a TTL.
+
+Parameters:
+  FileSystemId:
+    Type: String
+    AllowedPattern: "^fs-[0-9a-f]{8,}$"
+    Description: File system whose volumes this stack may clone and delete. IAM is scoped to it.
+  DefaultTtlSeconds:
+    Type: Number
+    Default: 86400
+    MinValue: 600
+    MaxValue: 2592000
+    Description: Seconds until a clone is deleted when the request does not set ttlSeconds.
+  AccessPointNamePrefix:
+    Type: String
+    Default: devclone-
+    AllowedPattern: "^[a-z0-9][a-z0-9-]{1,20}$"
+    Description: Every access point name in a request must start with this prefix. IAM for s3 access point actions is scoped to it.
+  LogRetentionInDays:
+    Type: Number
+    Default: 90
+    AllowedValues: [30, 60, 90, 180, 365, 2557]
+
+Resources:
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/vendedlogs/states/${AWS::StackName}"
+      RetentionInDays: !Ref LogRetentionInDays
+
+  CloneCreatorFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-clone-creator"
+      CodeUri: functions/clone_creator/
+      Handler: handler.handler
+      Runtime: python3.13
+      Architectures: [arm64]
+      Timeout: 30
+      MemorySize: 256
+      LoggingConfig:
+        LogGroup: !Ref CloneCreatorLogGroup
+      Environment:
+        Variables:
+          MANAGED_BY_STACK: !Ref "AWS::StackName"
+      Policies:
+        - Version: "2012-10-17"
+          Statement:
+            - Effect: Allow
+              Action: [fsx:CreateVolume]
+              Resource:
+                - !Sub "arn:${AWS::Partition}:fsx:${AWS::Region}:${AWS::AccountId}:volume/${FileSystemId}/*"
+                - !Sub "arn:${AWS::Partition}:fsx:${AWS::Region}:${AWS::AccountId}:storage-virtual-machine/${FileSystemId}/*"
+            - Effect: Allow
+              Action: fsx:TagResource
+              Resource: !Sub "arn:${AWS::Partition}:fsx:${AWS::Region}:${AWS::AccountId}:volume/${FileSystemId}/*"
+              Condition:
+                StringEquals: { "aws:RequestTag/ManagedByStack": !Ref "AWS::StackName" }
+      Tags:
+        UseCase: fsx-native-data-management
+        Phase: "2026-11"
+
+  CloneCreatorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-clone-creator"
+      RetentionInDays: !Ref LogRetentionInDays
+
+  # Role for the Provision state machine. Tag-conditioned delete keeps the cleanup path from
+  # touching any volume that the Provision state machine did not create.
+  ProvisionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: states.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
+      Policies:
+        - PolicyName: provision
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: AttachAccessPointOnTheNamedFileSystem
+                Effect: Allow
+                Action: fsx:CreateAndAttachS3AccessPoint
+                Resource: !Sub "arn:${AWS::Partition}:fsx:${AWS::Region}:${AWS::AccountId}:volume/${FileSystemId}/*"
+              - Sid: InvokeCloneCreator
+                Effect: Allow
+                Action: lambda:InvokeFunction
+                Resource: !GetAtt CloneCreatorFunction.Arn
+              - Sid: Describe
+                Effect: Allow
+                Action: [fsx:DescribeVolumes, fsx:DescribeS3AccessPointAttachments]
+                Resource: "*"
+              - Sid: S3AccessPointForTheAttachment
+                Effect: Allow
+                Action: [s3:CreateAccessPoint, s3:GetAccessPoint, s3:PutAccessPointPolicy, s3:DeleteAccessPoint]
+                Resource: !Sub "arn:${AWS::Partition}:s3:${AWS::Region}:${AWS::AccountId}:accesspoint/${AccessPointNamePrefix}*"
+              - Sid: StartCleanup
+                Effect: Allow
+                Action: states:StartExecution
+                Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-cleanup"
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogDelivery, logs:GetLogDelivery, logs:UpdateLogDelivery, logs:DeleteLogDelivery, logs:ListLogDeliveries, logs:PutResourcePolicy, logs:DescribeResourcePolicies, logs:DescribeLogGroups]
+                Resource: "*"
+      Tags:
+        - { Key: UseCase, Value: fsx-native-data-management }
+        - { Key: Phase, Value: "2026-11" }
+
+  CleanupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: states.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { "aws:SourceAccount": !Ref "AWS::AccountId" }
+      Policies:
+        - PolicyName: cleanup
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: DeleteOnlyVolumesCreatedByThisStack
+                Effect: Allow
+                Action: [fsx:DeleteVolume, fsx:DetachAndDeleteS3AccessPoint]
+                Resource: !Sub "arn:${AWS::Partition}:fsx:${AWS::Region}:${AWS::AccountId}:volume/${FileSystemId}/*"
+                Condition:
+                  StringEquals: { "aws:ResourceTag/ManagedByStack": !Ref "AWS::StackName" }
+              - Sid: Describe
+                Effect: Allow
+                Action: [fsx:DescribeVolumes, fsx:DescribeS3AccessPointAttachments]
+                Resource: "*"
+              - Sid: S3AccessPointDelete
+                Effect: Allow
+                Action: [s3:GetAccessPoint, s3:DeleteAccessPoint]
+                Resource: !Sub "arn:${AWS::Partition}:s3:${AWS::Region}:${AWS::AccountId}:accesspoint/${AccessPointNamePrefix}*"
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogDelivery, logs:GetLogDelivery, logs:UpdateLogDelivery, logs:DeleteLogDelivery, logs:ListLogDeliveries, logs:PutResourcePolicy, logs:DescribeResourcePolicies, logs:DescribeLogGroups]
+                Resource: "*"
+      Tags:
+        - { Key: UseCase, Value: fsx-native-data-management }
+        - { Key: Phase, Value: "2026-11" }
+
+  CleanupStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: !Sub "${AWS::StackName}-cleanup"
+      RoleArn: !GetAtt CleanupRole.Arn
+      LoggingConfiguration:
+        Level: ERROR
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup: { LogGroupArn: !GetAtt LogGroup.Arn }
+      DefinitionString: !Sub |
+        {
+          "Comment": "Wait for the TTL, detach the S3 Access Point, delete the clone. Input: volumeId, accessPointName, ttlSeconds",
+          "StartAt": "WaitTtl",
+          "States": {
+            "WaitTtl": { "Type": "Wait", "SecondsPath": "$.ttlSeconds", "Next": "DetachAccessPoint" },
+            "DetachAccessPoint": {
+              "Type": "Task",
+              "Resource": "arn:${AWS::Partition}:states:::aws-sdk:fsx:detachAndDeleteS3AccessPoint",
+              "Parameters": { "Name.$": "$.accessPointName" },
+              "ResultPath": null,
+              "Catch": [ { "ErrorEquals": ["FSx.S3AccessPointAttachmentNotFoundException"], "ResultPath": null, "Next": "DeleteVolume" } ],
+              "Next": "WaitDetached"
+            },
+            "WaitDetached": { "Type": "Wait", "Seconds": 15, "Next": "DescribeAttachment" },
+            "DescribeAttachment": {
+              "Type": "Task",
+              "Resource": "arn:${AWS::Partition}:states:::aws-sdk:fsx:describeS3AccessPointAttachments",
+              "Parameters": { "Names.$": "States.Array($.accessPointName)" },
+              "ResultSelector": { "count.$": "States.ArrayLength($.S3AccessPointAttachments)" },
+              "ResultPath": "$.attachment",
+              "Catch": [ { "ErrorEquals": ["FSx.S3AccessPointAttachmentNotFoundException"], "ResultPath": null, "Next": "DeleteVolume" } ],
+              "Next": "IsDetached"
+            },
+            "IsDetached": {
+              "Type": "Choice",
+              "Choices": [ { "Variable": "$.attachment.count", "NumericEquals": 0, "Next": "DeleteVolume" } ],
+              "Default": "WaitDetached"
+            },
+            "DeleteVolume": {
+              "Type": "Task",
+              "Resource": "arn:${AWS::Partition}:states:::aws-sdk:fsx:deleteVolume",
+              "Parameters": { "VolumeId.$": "$.volumeId", "OntapConfiguration": { "SkipFinalBackup": true } },
+              "ResultPath": null,
+              "Next": "Done"
+            },
+            "Done": { "Type": "Succeed" }
+          }
+        }
+      Tags:
+        - { Key: UseCase, Value: fsx-native-data-management }
+        - { Key: Phase, Value: "2026-11" }
+
+  ProvisionStateMachine:
+    Type: AWS::StepFunctions::StateMachine
+    Properties:
+      StateMachineName: !Sub "${AWS::StackName}-provision"
+      RoleArn: !GetAtt ProvisionRole.Arn
+      LoggingConfiguration:
+        Level: ERROR
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup: { LogGroupArn: !GetAtt LogGroup.Arn }
+      DefinitionString: !Sub |
+        {
+          "Comment": "Clone a volume (or snapshot) and attach an S3 Access Point. Input: parentVolumeId, svmId, cloneName, accessPointName, fileSystemIdentity, optional snapshotId, ttlSeconds",
+          "StartAt": "ApplyDefaults",
+          "States": {
+            "ApplyDefaults": {
+              "Type": "Pass",
+              "Parameters": { "req.$": "States.JsonMerge(States.StringToJson('{\"ttlSeconds\": ${DefaultTtlSeconds}}'), $, false)" },
+              "OutputPath": "$.req",
+              "Next": "CreateClone"
+            },
+            "CreateClone": {
+              "Type": "Task",
+              "Resource": "arn:${AWS::Partition}:states:::lambda:invoke",
+              "Parameters": { "FunctionName": "${CloneCreatorFunction.Arn}", "Payload.$": "$" },
+              "ResultSelector": { "volumeId.$": "$.Payload.volumeId" },
+              "ResultPath": "$.clone",
+              "Next": "WaitVolume"
+            },
+            "WaitVolume": { "Type": "Wait", "Seconds": 10, "Next": "DescribeVolume" },
+            "DescribeVolume": {
+              "Type": "Task",
+              "Resource": "arn:${AWS::Partition}:states:::aws-sdk:fsx:describeVolumes",
+              "Parameters": { "VolumeIds.$": "States.Array($.clone.volumeId)" },
+              "ResultSelector": { "lifecycle.$": "$.Volumes[0].Lifecycle" },
+              "ResultPath": "$.volume",
+              "Next": "VolumeReady?"
+            },
+            "VolumeReady?": {
+              "Type": "Choice",
+              "Choices": [
+                { "Variable": "$.volume.lifecycle", "StringEquals": "CREATED", "Next": "AttachAccessPoint" },
+                { "Variable": "$.volume.lifecycle", "StringEquals": "CREATING", "Next": "WaitVolume" },
+                { "Variable": "$.volume.lifecycle", "StringEquals": "PENDING", "Next": "WaitVolume" }
+              ],
+              "Default": "CloneFailed"
+            },
+            "CloneFailed": { "Type": "Fail", "Error": "CloneNotCreated", "Cause": "The clone volume left CREATING in a state other than CREATED. Read the volume's LifecycleTransitionReason." },
+            "AttachAccessPoint": {
+              "Type": "Task",
+              "Resource": "arn:${AWS::Partition}:states:::aws-sdk:fsx:createAndAttachS3AccessPoint",
+              "Parameters": {
+                "ClientRequestToken.$": "States.UUID()",
+                "Name.$": "$.accessPointName",
+                "Type": "ONTAP",
+                "OntapConfiguration": { "VolumeId.$": "$.clone.volumeId", "FileSystemIdentity.$": "$.fileSystemIdentity" }
+              },
+              "ResultPath": null,
+              "Next": "WaitAccessPoint"
+            },
+            "WaitAccessPoint": { "Type": "Wait", "Seconds": 10, "Next": "DescribeAccessPoint" },
+            "DescribeAccessPoint": {
+              "Type": "Task",
+              "Resource": "arn:${AWS::Partition}:states:::aws-sdk:fsx:describeS3AccessPointAttachments",
+              "Parameters": { "Names.$": "States.Array($.accessPointName)" },
+              "ResultSelector": { "lifecycle.$": "$.S3AccessPointAttachments[0].Lifecycle", "alias.$": "$.S3AccessPointAttachments[0].S3AccessPoint.Alias" },
+              "ResultPath": "$.accessPoint",
+              "Next": "AccessPointReady?"
+            },
+            "AccessPointReady?": {
+              "Type": "Choice",
+              "Choices": [
+                { "Variable": "$.accessPoint.lifecycle", "StringEquals": "AVAILABLE", "Next": "StartCleanup" },
+                { "Variable": "$.accessPoint.lifecycle", "StringEquals": "CREATING", "Next": "WaitAccessPoint" },
+                { "Variable": "$.accessPoint.lifecycle", "StringEquals": "PENDING", "Next": "WaitAccessPoint" }
+              ],
+              "Default": "AccessPointFailed"
+            },
+            "AccessPointFailed": { "Type": "Fail", "Error": "AccessPointNotAvailable", "Cause": "The S3 Access Point left CREATING in a state other than AVAILABLE. Read LifecycleTransitionReason from DescribeS3AccessPointAttachments." },
+            "StartCleanup": {
+              "Type": "Task",
+              "Resource": "arn:${AWS::Partition}:states:::states:startExecution",
+              "Parameters": {
+                "StateMachineArn": "${CleanupStateMachine}",
+                "Input": { "volumeId.$": "$.clone.volumeId", "accessPointName.$": "$.accessPointName", "ttlSeconds.$": "$.ttlSeconds" }
+              },
+              "ResultSelector": { "cleanupExecutionArn.$": "$.ExecutionArn" },
+              "ResultPath": "$.cleanup",
+              "Next": "Result"
+            },
+            "Result": {
+              "Type": "Pass",
+              "Parameters": {
+                "volumeId.$": "$.clone.volumeId",
+                "accessPointName.$": "$.accessPointName",
+                "alias.$": "$.accessPoint.alias",
+                "ttlSeconds.$": "$.ttlSeconds",
+                "cleanupExecutionArn.$": "$.cleanup.cleanupExecutionArn"
+              },
+              "End": true
+            }
+          }
+        }
+      Tags:
+        - { Key: UseCase, Value: fsx-native-data-management }
+        - { Key: Phase, Value: "2026-11" }
+
+Outputs:
+  ProvisionStateMachineArn:
+    Value: !Ref ProvisionStateMachine
+  CleanupStateMachineArn:
+    Value: !Ref CleanupStateMachine

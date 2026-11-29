@@ -1,0 +1,124 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  FSx for ONTAP protection baseline as CloudFormation: a snapshot policy, a SnapMirror policy
+  and, optionally, a SnapMirror relationship to an existing destination volume.
+  No ONTAP credentials, no Lambda. Requires the 2026-11-23 FSx resource types.
+
+Parameters:
+  FileSystemId:
+    Type: String
+    AllowedPattern: "^fs-[0-9a-f]{8,}$"
+    Description: File system that owns the policies. This is the destination file system when you create a relationship.
+  PolicyNamePrefix:
+    Type: String
+    Default: baseline
+    AllowedPattern: "^[A-Za-z][A-Za-z0-9_]{0,40}$"
+    Description: Prefix of both policy names (ONTAP names allow letters, digits and underscore).
+  HourlyCount:
+    Type: Number
+    Default: 6
+    MinValue: 1
+    MaxValue: 1023
+  DailyCount:
+    Type: Number
+    Default: 7
+    MinValue: 1
+    MaxValue: 1023
+  SnapmirrorTransferSchedule:
+    Type: String
+    Default: hourly
+    Description: Name of an ONTAP schedule on the destination (for example hourly or daily).
+  DestinationRetentionDaily:
+    Type: Number
+    Default: 14
+    MinValue: 1
+    MaxValue: 1023
+    Description: Daily snapshots kept on the destination volume.
+  SourceVolumePath:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional. SnapMirror source as "svm:volume". Leave empty to create the policies only.
+      With a value, DestinationVolumeId is required and a relationship is created.
+  DestinationVolumeId:
+    Type: String
+    Default: ""
+    AllowedPattern: "^(fsvol-[0-9a-f]{17})?$"
+    Description: Existing data protection (DP) volume on FileSystemId that receives the data.
+
+Conditions:
+  CreateRelationship: !Not [!Equals [!Ref SourceVolumePath, ""]]
+
+Resources:
+  SnapshotPolicy:
+    Type: AWS::FSx::SnapshotPolicy
+    Metadata:
+      # cfn-lint 1.56 does not yet ship the schema for the 2026-11-23 FSx resource types.
+      # The resource type is deployed and checked live; drop this when cfn-lint knows it.
+      cfn-lint:
+        config:
+          ignore_checks: [E3006]
+    Properties:
+      Name: !Sub "${PolicyNamePrefix}_snapshots"
+      FileSystemId: !Ref FileSystemId
+      Enabled: true
+      # RetentionPeriod is left unset on purpose. Setting it locks snapshots and cannot be shortened.
+      Schedules:
+        - Name: hourly
+          Count: !Ref HourlyCount
+          SnapmirrorLabel: hourly
+        - Name: daily
+          Count: !Ref DailyCount
+          SnapmirrorLabel: daily
+      Tags:
+        - { Key: UseCase, Value: fsx-native-data-management }
+        - { Key: Phase, Value: "2026-11" }
+
+  SnapmirrorPolicy:
+    Type: AWS::FSx::SnapmirrorPolicy
+    Metadata:
+      # cfn-lint 1.56 does not yet ship the schema for the 2026-11-23 FSx resource types.
+      # The resource type is deployed and checked live; drop this when cfn-lint knows it.
+      cfn-lint:
+        config:
+          ignore_checks: [E3006]
+    Properties:
+      Name: !Sub "${PolicyNamePrefix}_mirror"
+      FileSystemId: !Ref FileSystemId
+      SnapshotCopyMode: NO_CREATE_SNAPSHOT_ON_SOURCE
+      TransferSchedule: !Ref SnapmirrorTransferSchedule
+      NetworkCompressionEnabled: true
+      RetentionRules:
+        - { Label: hourly, Count: !Ref HourlyCount }
+        - { Label: daily, Count: !Ref DestinationRetentionDaily }
+      Tags:
+        - { Key: UseCase, Value: fsx-native-data-management }
+        - { Key: Phase, Value: "2026-11" }
+
+  Relationship:
+    Type: AWS::FSx::SnapmirrorRelationship
+    Condition: CreateRelationship
+    Metadata:
+      # cfn-lint 1.56 does not yet ship the schema for the 2026-11-23 FSx resource types.
+      # The resource type is deployed and checked live; drop this when cfn-lint knows it.
+      cfn-lint:
+        config:
+          ignore_checks: [E3006]
+    Properties:
+      Source:
+        Path: !Ref SourceVolumePath
+      Destination:
+        VolumeId: !Ref DestinationVolumeId
+      PolicyId: !GetAtt SnapmirrorPolicy.SnapmirrorPolicyId
+      Tags:
+        - { Key: UseCase, Value: fsx-native-data-management }
+        - { Key: Phase, Value: "2026-11" }
+
+Outputs:
+  SnapshotPolicyId:
+    Value: !GetAtt SnapshotPolicy.SnapshotPolicyId
+  SnapmirrorPolicyId:
+    Value: !GetAtt SnapmirrorPolicy.SnapmirrorPolicyId
+  RelationshipId:
+    Condition: CreateRelationship
+    Value: !GetAtt Relationship.SnapmirrorRelationshipId
