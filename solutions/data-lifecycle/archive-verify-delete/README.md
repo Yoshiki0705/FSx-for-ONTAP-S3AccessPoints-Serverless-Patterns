@@ -22,6 +22,7 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある
 | 除外と承認を確かめる通しで 1 回ずつ確認した（2026-11-26、上と同じ環境、`GLACIER`、2 つ目の写しあり。dry run は `selection=ATIME`、本番は `selection=MTIME` と ONTAP REST での属性取得。64 B から 1 MiB のファイルと 51 GiB の疎ファイル） | 5.5 GiB を含む 7 ファイルの通しにない項目の確認。`maxFiles=50` の選択で、64 B の 3 ファイルと 131,071 B の 1 ファイルが最小サイズで外れ、131,073 B は残った。`*.vmdk` と保全用のプレフィックスの除外。51 GiB の疎ファイルが `SKIPPED_TOO_LARGE` として台帳に載り、写されなかった。使用済みの `runId` と、`requestedBy` のない本番の入力が入力エラーで止まった。起動した主体と同じ ARN での承認が `APPROVAL_REFUSED` になり、何も消えなかった。`delete` 関数を承認なしで直接呼ぶと `NOT_APPROVED` で消えなかった。別の主体の承認では 3 ファイルが消え、承認待ちに書き換えた 1 ファイルが `CHANGED` で残った。戻しの後の照合で 3 ファイルが `RESTORE_VERIFIED`。アラームが KMS で暗号化したトピックへ発行できた |
 | 直接呼び出しを確かめる確認で 1 回ずつ確認した（2026-11-26、同じアカウントと Access Point、`selection=MTIME`、`GLACIER`、Fargate なし、256 KiB のファイル 8 つ、`MapConcurrency=1`） | 承認の直後に実行を止めると、`APPROVED` の項目が残った。その項目への `delete` 関数の直接呼び出しは、別の実行の `claim` では `NOT_APPROVED`（`approval not current`）、止めた実行自身の ARN の `claim` でも `NOT_APPROVED`（`claiming execution is not running`）で、どちらも消えなかった。`reconcile` は残った項目を `VERIFIED` に戻した。実行中の実行の通常の削除では、承認した項目がすべて `DELETED` になった。承認の後と拒否の後に、タスクトークンのパラメーターが消えていた。トークンは、スタックの KMS キーで暗号化されていた |
 | 承認と戻しの経路を確かめる確認で 1 回ずつ確認した（2026-11-28、同じ環境、`GLACIER`、2 つ目の写しあり、Fargate あり、`ApprovalTimeoutHours=1`、`ApprovalValidityHours=1`、`ApprovalAlarmHours=1`） | 承認専用の一時の IAM ロールで承認すると、3 ファイル（5.5 GiB を含む）が `DELETED` になった。起動した主体と同じ主体の承認は `APPROVAL_REFUSED` だった。CloudTrail では、`SendTaskSuccess`（管理イベント）の `userIdentity` が、受理した承認では承認用のロール、拒否した承認では起動した主体だった。`DeleteObject`（`resources.type` が `AWS::S3::AccessPoint` のデータイベントのトレイル）は 11 件とも `delete` 関数のロールで、`resources` に `AWS::FSx::Volume`、`AWS::S3::AccessPoint`、`AWS::S3::Object` が入った。5.5 GiB のファイルの戻しは、Fargate のタスクがコピーと戻した後の照合を行い、`RESTORE_VERIFIED` になった（SHA-256 は事前に NFS で記録した値と一致）。実行中の実行の `claim` での削除の再試行は、既に消えたファイルを `DELETED`（`already gone on retry`）にした。`COMPLETED_WITH_ERRORS` で終わった実行を `"resume": true` で起動すると、`reconcile` が消えていた 1 件を `DELETED`、残っていた 1 件を `VERIFIED` にし、承認の後にその 1 件が消えた。承認から 1 時間を過ぎた `APPROVED` の項目は、実行中の実行の `claim` でも `NOT_APPROVED`（`approval not current`）で、承認時刻を直前にした対照は `DELETED` だった。承認待ちが約 69 分続くと `ApprovalPendingAlarm` が `ALARM` になり、通知が届いた。消えたパスに NFS で別のファイルを置いてから戻すと `EXISTS` で、NFS のファイルの SHA-256 は変わらなかった。アーカイブ用バケットの写しを別の内容の版に差し替えて戻すと `RESTORE_MISMATCH` になり、`RestoreMismatchAlarm` が `ALARM` になった。元の版を最新に戻して `"retryMismatched": true` で戻すと `RESTORE_VERIFIED` になった。`touch -d` で atime を 2020 年にした 12 秒後と約 5 分後の `selection=ATIME` の dry run は、どちらも 2 ファイルを選んだ |
+| 承認の署名を確かめる確認で 1 回ずつ確認した（2026-11-29、同じ環境、`selection=MTIME`、`GLACIER`、2 つ目の写しなし、Fargate なし、256 KiB のファイル、`ApprovalSigning=true`） | 署名した承認の記録、削除前の検証、監査ツール、CloudTrail との突き合わせ。詳細は「[AWS での確認結果](#aws-での確認結果)」 |
 ### 通しの環境と手順ごとの結果
 環境は ap-northeast-1、FSx for ONTAP の第 1 世代 `SINGLE_AZ_1`、ONTAP 9.19.1P4D1、UNIX セキュリティスタイルのボリューム、Access Point のファイルシステムユーザーは UNIX root です。実行日は 2026-11-26（時刻は日本時間）、各手順は 1 回だけ実行しました。構成は `selection=ATIME`、`GLACIER`、2 つ目の写しあり、Fargate は arm64 の 2 vCPU と 8 GiB です。データは小さい 6 ファイル（64 B が 3 つ、8 MiB が 3 つ。所有者 1234:5678、モード 640、mtime と atime は 2020-01-02）と、5,905,580,032 B のファイル 1 つです。
 | 手順 | 結果 | 所要 |
@@ -190,7 +191,7 @@ aws stepfunctions send-task-failure --task-token "$TOKEN" --error Rejected --cau
 | `kms:Verify`、`kms:GetPublicKey` | `delete` 関数のロール、設定した場合は `AuditPrincipalArn` | キーポリシーと、ロールの IAM ポリシーの同じ権限 |
 | キーの管理 | アカウントのルート（キーポリシーの変更、削除の予約） | CloudTrail が `PutKeyPolicy` と `ScheduleKeyDeletion` を記録します |
 `delete` 関数は、`DeleteObject` の前（claim と有効期間の確認の後）に、項目が指す記録を読み、`payload` からダイジェストを再計算し、スタックのキー ID で `kms:Verify` を呼び（ファイル内の `keyId` は書き換えられるので使いません）、台帳の項目と署名された項目を突き合わせます。見るのは `approvedBy`、`approvedAt`、実行の ARN、`requestedBy`、size、ETag、チェックサムです。記録がない、`kms:Verify` が失敗する（または届かない）、どれかが違う、のいずれでも、`NOT_APPROVED`（status は `approval signature invalid`）を返し、何も消しません。`ApprovalSigning=false` ではキーを作らず、2 つの関数は従来どおりに動きます。
-費用: 非対称の KMS キー 1 つ、承認 1 回につき `Sign` 1 回、`delete` 関数が消すよう求められたファイル 1 つにつき `Verify` 1 回です（検証済みの記録は 1 回の呼び出しの中でキャッシュし、1 回の呼び出しは 1 ファイルを扱います）。単価はここに書きません。リージョンと日付を確かめて、[AWS KMS の料金](https://aws.amazon.com/kms/pricing/)から取ってください。実際の AWS KMS での通しはまだ行っておらず、テストは moto を使っています。
+費用: 非対称の KMS キー 1 つ、承認 1 回につき `Sign` 1 回、`delete` 関数が消すよう求められたファイル 1 つにつき `Verify` 1 回です（検証済みの記録は 1 回の呼び出しの中でキャッシュし、1 回の呼び出しは 1 ファイルを扱います）。単価はここに書きません。リージョンと日付を確かめて、[AWS KMS の料金](https://aws.amazon.com/kms/pricing/)から取ってください。AWS 上で確かめた内容は「[AWS での確認結果](#aws-での確認結果)」にあります。
 ### 監査ツールの実行
 `tools/verify_approval_chain.py` は、`*-approval-signed.json` をすべて列挙して `approvedAt` の順に並べ、各署名を検証し、各 `prevSignature` が直前の記録の署名と等しいこと、最後の署名が台帳の連鎖の先頭と等しいことを確かめ、今保存されているマニフェストから `manifestSha256` を再計算します。記録ごとに `OK` か `BREAK` の 1 行を出し、1 つでも壊れていれば終了コード 1 で終わります。アーカイブ用バケットの `s3:GetObject` と `s3:ListBucket`、台帳の `dynamodb:GetItem`、`kms:Verify`（`--offline-public-key` を付けると不要）が要ります。
 ```bash
@@ -212,6 +213,18 @@ python3 tools/verify_approval_chain.py \
 - アカウントごと消されると、記録、台帳、キーが一緒に消えます。
 - 変更が見つかるのは、そのファイルの次の `delete` 呼び出しか次の監査のときで、変更の時点ではありません。
 - `approver` と `requestedBy` は呼び出す側が申告した値です。署名はその値を固定しますが、正しいことは証明しません。
+### AWS での確認結果
+環境: ap-northeast-1、2026-11-29（日本時間では 11-30）、`ApprovalSigning=true` のスタック 1 つ、1 回の実行あたり 256 KiB のファイル 2 つか 3 つ、アーカイブのストレージクラスは S3 Glacier Flexible Retrieval、NFS ボリュームの FSx for ONTAP S3 Access Points。拒否を確かめたケースでは、承認した実行がまだ動いている間に `delete` 関数を直接呼び出しました。
+| 確認した内容 | 結果 |
+|---|---|
+| 通常の実行 | 署名した記録が書かれました。その `payloadSha256` に対する `aws kms verify --message-type DIGEST` は `SignatureValid: true` を返し、すべて 0 のダイジェストでは `KMSInvalidSignatureException` を返しました |
+| 承認の後に台帳の `approvedBy` を書き換えた場合 | `NOT_APPROVED`（`approval signature invalid`）。ファイルはボリュームに残りました |
+| 署名した記録の中で 1 項目の size を 1 増やした場合 | 同じく拒否。ファイルは残りました |
+| 署名した記録を削除した場合 | 同じく拒否。記録を戻した後は、同じファイルが削除されました |
+| 監査ツール（`--key-id` と `--offline-public-key` の両方） | 6 件の記録の連鎖で `OK`。中央の記録を書き換えると `BREAK`（`payloadSha256 does not match the payload`）を出して終了コード 1。前後の記録は `OK` |
+| CloudTrail | `SendTaskSuccess` イベント 6 件はすべて承認者によるもので、`approvedBy` と一致しました。`approval` 関数のロールによる `kms:Sign` イベント 6 件は、署名した記録 6 件に対応しました。`delete` 関数のロールによる `DeleteObject` データイベント 8 件は `DELETED` の 8 項目に対応し、拒否したファイルへのイベントはありませんでした。`validate-logs` は、データイベントの証跡のダイジェストファイルとログファイルを有効と報告しました |
+`kms:Sign` と `SendTaskSuccess` のイベントは CloudTrail のイベント履歴から読みました。そのアカウントで管理イベントを記録する証跡は、ログファイルの整合性検証が無効だったためです。突き合わせの手順 1 には、この検証の有効化が必要です。
+単体テスト（moto）だけで確かめた内容: 台帳の `approvedAt`、size、ETag、チェックサムの書き換え、別のキーで作った署名、`kms:Verify` の失敗と到達不能、`ApprovalSigning=false`、同時の承認、中央または最後の記録の削除。確かめていない内容: バケットのバージョニングが有効なときに署名した記録の古いバージョンを戻す操作、`#CHAIN` 項目の削除、`kms:Verify` のスロットリング、4 ファイル以上の実行。
 ## 属性の付け直し
 戻しの最後に、`manifests/<runId>-reapply.sh` が書かれます。NFS でボリュームをマウントしたホストで、root として実行します。
 ```bash

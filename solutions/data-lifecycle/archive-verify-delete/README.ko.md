@@ -22,6 +22,7 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 | 제외와 승인을 확인한 실행에서 1회씩 확인함(2026-11-26, 같은 환경, `GLACIER`, 두 번째 복사 있음. `selection=ATIME`으로 dry run, `selection=MTIME`과 ONTAP REST에서 가져온 속성으로 실제 실행. 64 B에서 1 MiB까지의 파일과 51 GiB 스파스 파일 1개) | 5.5 GiB를 포함한 7개 파일 실행에 없던 항목의 확인. `maxFiles=50`일 때 64 B 파일 3개와 131,071 B 파일 1개는 최소 크기 미만이어서 제외되었고, 131,073 B 파일은 남았다. `*.vmdk`와 법적 보존용 prefix는 제외되었다. 51 GiB 스파스 파일은 `SKIPPED_TOO_LARGE`로 기록되고 복사되지 않았다. 이미 사용한 `runId`와 `requestedBy`가 없는 실제 실행 입력은 입력 오류로 멈췄다. 시작한 주체와 같은 ARN의 승인은 `APPROVAL_REFUSED`로 끝났고 아무것도 삭제되지 않았다. 승인 없이 `delete` 함수를 직접 호출하면 `NOT_APPROVED`를 반환하고 아무것도 삭제하지 않았다. 다른 승인자로 파일 3개가 삭제되었고, 승인 대기 중에 덮어쓴 1개는 `CHANGED`로 남았다. 복원 후 3개 파일이 `RESTORE_VERIFIED`가 되었다. 알람이 KMS로 암호화된 토픽에 게시되었다 |
 | 직접 호출을 확인한 점검에서 1회씩 확인함(2026-11-26, 같은 계정과 Access Point, `selection=MTIME`, `GLACIER`, Fargate 없음, 256 KiB 파일 8개, `MapConcurrency=1`) | 승인 직후에 실행을 중지하자 `APPROVED` 항목이 남았다. 이 항목에 `delete` 함수를 직접 호출하면, 다른 실행의 `claim`(`approval not current`)을 지정해도 중지된 실행 자신의 ARN을 `claim`으로 지정해도(`claiming execution is not running`) `NOT_APPROVED`가 반환되었고 아무것도 삭제되지 않았다. `reconcile`이 남은 항목을 `VERIFIED`로 되돌렸다. 실행 중인 실행에서의 일반 삭제는 승인된 항목 모두를 `DELETED`로 만들었다. 승인 후와 거부 후에 태스크 토큰 파라미터가 삭제되어 있었다. 토큰은 스택의 KMS 키로 암호화되어 있었다 |
 | 승인과 복원 경로를 확인한 점검에서 1회씩 확인함(2026-11-28, 같은 환경, `GLACIER`, 두 번째 복사 있음, Fargate 있음, `ApprovalTimeoutHours=1`, `ApprovalValidityHours=1`, `ApprovalAlarmHours=1`) | 승인 전용 임시 IAM 역할로 승인하자 3개 파일(5.5 GiB 포함)이 `DELETED`가 되었다. 시작한 주체와 같은 주체의 승인은 `APPROVAL_REFUSED`였다. CloudTrail에서 `SendTaskSuccess`(관리 이벤트)의 `userIdentity`는 수락된 승인에서는 승인용 역할, 거부된 승인에서는 시작한 주체였다. `DeleteObject`(`resources.type`이 `AWS::S3::AccessPoint`인 데이터 이벤트 트레일) 11건은 모두 `delete` 함수의 역할에서 발생했고, `resources`에 `AWS::FSx::Volume`, `AWS::S3::AccessPoint`, `AWS::S3::Object`가 들어 있었다. 5.5 GiB 파일의 복원은 Fargate 태스크가 복사와 복원 후 검증을 수행하여 `RESTORE_VERIFIED`가 되었다(SHA-256은 사전에 NFS에서 기록한 값과 일치). 실행 중인 실행의 `claim`으로 삭제를 재시도하자 이미 없어진 파일이 `DELETED`(`already gone on retry`)가 되었다. `COMPLETED_WITH_ERRORS`로 끝난 실행을 `"resume": true`로 시작하자 `reconcile`이 없어진 항목을 `DELETED`, 남아 있던 항목을 `VERIFIED`로 만들었고, 그 항목은 승인 후에 삭제되었다. 승인 후 1시간이 지난 `APPROVED` 항목은 실행 중인 실행의 `claim`으로도 `NOT_APPROVED`(`approval not current`)였고, 승인 시각을 직전으로 한 대조는 `DELETED`였다. 승인 대기가 약 69분 이어지자 `ApprovalPendingAlarm`이 `ALARM`이 되었고 알림이 도착했다. 삭제된 경로에 NFS로 다른 파일을 둔 뒤 복원하면 `EXISTS`였고, NFS 파일의 SHA-256은 변하지 않았다. 아카이브 버킷의 복사본을 내용이 다른 버전으로 교체한 뒤 복원하면 `RESTORE_MISMATCH`가 되었고 `RestoreMismatchAlarm`이 `ALARM`이 되었다. 원래 버전을 다시 최신으로 되돌리고 `"retryMismatched": true`로 복원하자 `RESTORE_VERIFIED`가 되었다. `touch -d`로 atime을 2020년으로 만든 12초 뒤와 약 5분 뒤의 `selection=ATIME` dry run은 모두 2개 파일을 선택했다 |
+| 승인 서명을 확인한 점검에서 1회씩 확인함(2026-11-29, 같은 환경, `selection=MTIME`, `GLACIER`, 두 번째 복사 없음, Fargate 없음, 256 KiB 파일, `ApprovalSigning=true`) | 서명한 승인 기록, 삭제 전 검증, 감사 도구, CloudTrail과의 대조. 자세한 내용은 「[AWS에서의 확인 결과](#aws에서의-확인-결과)」 |
 ### 환경과 단계별 결과
 환경은 ap-northeast-1, FSx for ONTAP 1세대 `SINGLE_AZ_1`, ONTAP 9.19.1P4D1, UNIX 보안 스타일 볼륨이며, Access Point의 파일 시스템 사용자는 UNIX root입니다. 실행일은 2026-11-26(시각은 일본 표준시)이고 각 단계는 1회만 실행했습니다. 구성은 `selection=ATIME`, `GLACIER`, 두 번째 복사 있음, Fargate는 arm64의 2 vCPU와 8 GiB입니다. 데이터는 작은 파일 6개(64 B 3개, 8 MiB 3개. 소유자 1234:5678, 모드 640, mtime과 atime은 2020-01-02)와 5,905,580,032 B 파일 1개입니다.
 | 단계 | 결과 | 소요 시간 |
@@ -190,7 +191,7 @@ aws stepfunctions send-task-failure --task-token "$TOKEN" --error Rejected --cau
 | `kms:Verify`, `kms:GetPublicKey` | `delete` 함수의 역할, 설정한 경우 `AuditPrincipalArn` | 키 정책, 그리고 역할의 IAM 정책에 있는 같은 권한 |
 | 키 관리 | 계정 루트(키 정책 변경, 삭제 예약) | CloudTrail이 `PutKeyPolicy`와 `ScheduleKeyDeletion`을 기록합니다 |
 `delete` 함수는 `DeleteObject` 전에(claim과 유효 기간 확인 후) 항목이 가리키는 기록을 읽고, `payload`에서 다이제스트를 다시 계산하고, 스택의 키 ID로 `kms:Verify`를 호출하며(파일 안의 `keyId`는 수정할 수 있으므로 쓰지 않습니다), 원장 항목과 서명된 항목을 비교합니다. 비교 대상은 `approvedBy`, `approvedAt`, 실행 ARN, `requestedBy`, 크기, ETag, 체크섬입니다. 기록이 없거나, `kms:Verify`가 실패하거나(또는 닿지 않거나), 하나라도 다르면 `NOT_APPROVED`(status는 `approval signature invalid`)를 반환하고 아무것도 삭제하지 않습니다. `ApprovalSigning=false`이면 키를 만들지 않으며 두 함수는 이전과 같게 동작합니다.
-비용: 비대칭 KMS 키 1개, 승인 1회당 `Sign` 요청 1회, `delete` 함수가 삭제하도록 요청받은 파일 1개당 `Verify` 요청 1회입니다(검증한 기록은 한 번의 호출 안에서 캐시하며, 한 번의 호출은 파일 1개를 처리합니다). 단가는 여기에 적지 않습니다. 리전과 날짜를 확인하여 [AWS KMS 요금](https://aws.amazon.com/kms/pricing/)에서 가져오십시오. 실제 AWS KMS로 처음부터 끝까지 실행해 본 적은 아직 없고, 테스트는 moto를 사용합니다.
+비용: 비대칭 KMS 키 1개, 승인 1회당 `Sign` 요청 1회, `delete` 함수가 삭제하도록 요청받은 파일 1개당 `Verify` 요청 1회입니다(검증한 기록은 한 번의 호출 안에서 캐시하며, 한 번의 호출은 파일 1개를 처리합니다). 단가는 여기에 적지 않습니다. 리전과 날짜를 확인하여 [AWS KMS 요금](https://aws.amazon.com/kms/pricing/)에서 가져오십시오. AWS에서 확인한 내용은 「[AWS에서의 확인 결과](#aws에서의-확인-결과)」에 있습니다.
 ### 감사 도구 실행
 `tools/verify_approval_chain.py`는 `*-approval-signed.json`을 모두 나열해 `approvedAt` 순으로 정렬하고, 각 서명을 검증하며, 각 `prevSignature`가 직전 기록의 서명과 같은지, 마지막 서명이 원장의 체인 선두와 같은지 확인하고, 현재 저장된 매니페스트에서 `manifestSha256`을 다시 계산합니다. 기록마다 `OK` 또는 `BREAK` 한 줄을 출력하고, 하나라도 끊어져 있으면 종료 코드 1로 끝납니다. 아카이브 버킷의 `s3:GetObject`와 `s3:ListBucket`, 원장의 `dynamodb:GetItem`, `kms:Verify`가 필요합니다(`--offline-public-key`를 쓰면 `kms:Verify`는 필요 없습니다).
 ```bash
@@ -212,6 +213,18 @@ python3 tools/verify_approval_chain.py \
 - 계정 전체가 삭제되면 기록, 원장, 키가 함께 사라집니다.
 - 변경은 그 파일에 대한 다음 `delete` 호출이나 다음 감사 때 발견되며, 변경 시점에는 발견되지 않습니다.
 - `approver`와 `requestedBy`는 호출하는 쪽이 신고한 값입니다. 서명은 그 값을 고정하지만 올바르다는 것을 증명하지는 않습니다.
+### AWS에서의 확인 결과
+환경: ap-northeast-1, 2026-11-29, `ApprovalSigning=true`인 스택 1개, 실행 1회당 256 KiB 파일 2개 또는 3개, 아카이브 스토리지 클래스는 S3 Glacier Flexible Retrieval, NFS 볼륨의 FSx for ONTAP S3 Access Points. 거부를 확인한 경우에는 승인한 실행이 아직 동작하는 동안 `delete` 함수를 직접 호출했습니다.
+| 확인한 내용 | 결과 |
+|---|---|
+| 일반 실행 | 서명한 기록이 기록되었습니다. 그 `payloadSha256`에 대한 `aws kms verify --message-type DIGEST`는 `SignatureValid: true`를 반환했고, 모두 0인 다이제스트에서는 `KMSInvalidSignatureException`을 반환했습니다 |
+| 승인 후 원장의 `approvedBy`를 변경한 경우 | `NOT_APPROVED`(`approval signature invalid`). 파일은 볼륨에 남았습니다 |
+| 서명한 기록에서 항목 1개의 size를 1 늘린 경우 | 같은 거부. 파일은 남았습니다 |
+| 서명한 기록을 삭제한 경우 | 같은 거부. 기록을 되돌린 뒤에는 같은 파일이 삭제되었습니다 |
+| 감사 도구(`--key-id`와 `--offline-public-key` 모두) | 기록 6개의 체인에서 `OK`. 가운데 기록을 변경하면 `BREAK`(`payloadSha256 does not match the payload`)를 출력하고 종료 코드 1. 앞뒤 기록은 `OK` |
+| CloudTrail | `SendTaskSuccess` 이벤트 6건은 모두 승인자에 의한 것으로 `approvedBy`와 일치했습니다. `approval` 함수 역할의 `kms:Sign` 이벤트 6건은 서명한 기록 6개에 대응했습니다. `delete` 함수 역할의 `DeleteObject` 데이터 이벤트 8건은 `DELETED` 항목 8개에 대응했고, 거부한 파일에 대한 이벤트는 없었습니다. `validate-logs`는 데이터 이벤트 추적의 다이제스트 파일과 로그 파일을 유효하다고 보고했습니다 |
+`kms:Sign`과 `SendTaskSuccess` 이벤트는 CloudTrail 이벤트 기록에서 읽었습니다. 해당 계정에서 관리 이벤트를 기록하는 추적은 로그 파일 무결성 검증이 꺼져 있었기 때문입니다. 대조의 1단계에는 이 검증의 활성화가 필요합니다.
+단위 테스트(moto)로만 확인한 내용: 원장의 `approvedAt`, size, ETag, 체크섬 변경, 다른 키로 만든 서명, `kms:Verify`의 실패와 도달 불가, `ApprovalSigning=false`, 동시 승인, 가운데 또는 마지막 기록의 삭제. 확인하지 않은 내용: 버킷 버전 관리가 켜져 있을 때 서명한 기록의 이전 버전을 되돌리는 작업, `#CHAIN` 항목의 삭제, `kms:Verify`의 스로틀링, 파일 4개 이상의 실행.
 ## 속성 재설정
 복원의 마지막에 `manifests/<runId>-reapply.sh`가 작성됩니다. NFS로 볼륨을 마운트한 호스트에서 root로 실행합니다.
 ```bash
