@@ -138,7 +138,7 @@
 恢復後的檔案，擁有者為 0:1，模式為 644，修改時間為恢復的時刻（上述環境中的確認）。原來的值無法透過 `CopyObject` 恢復。
 `RESTORE_MISMATCH` 的檔案預設不會被選為恢復對象：Access Point 上的副本與帳本不一致，若直接選中會作為 `EXISTS` 保留。要重做時，在恢復輸入中加上 `"retryMismatched": true`（JSON 布林值）。只有此時，該 `runId` 的帳本目前為 `RESTORE_MISMATCH` 的項目才會被選中，並用儲存桶中的副本覆寫 Access Point 上不一致的副本。其他狀態的項目即使指定了該旗標，也不會覆寫既有檔案。覆寫之後，同樣的回讀會得到 `RESTORE_VERIFIED` 或 `RESTORE_MISMATCH`。
 
-各階層的恢復等待（S3 Glacier Flexible Retrieval，每次執行 2 個 256 KiB 的檔案，`MapConcurrency=1`）：`Standard` 的第一個檔案在請求 3 小時 10 分後恢復，第二個在 6 小時 17 分後恢復。`Bulk` 的第一個檔案在請求 5 小時 28 分後恢復，第二個在超過 9 小時後仍未恢復。恢復狀態機在 Map 內以 `MaxConcurrency` = `MapConcurrency` 對每個檔案發出恢復請求並等待完成。預設值 1 時，第二個檔案的恢復請求要等第一個檔案恢復後才送出，所以 N 個檔案的執行大約需要恢復時間的 N 倍。在這一行為改變之前，恢復等待較長的階層時請調高 `MapConcurrency`。該值也決定封存時的複製並行度。
+各階層的恢復等待（S3 Glacier Flexible Retrieval，每次執行 2 個 256 KiB 的檔案，`MapConcurrency=1`）：`Standard` 的第一個檔案在請求 3 小時 10 分後恢復，第二個在 6 小時 17 分後恢復。`Bulk` 的第一個檔案在請求 5 小時 28 分後恢復，第二個在 10 小時 54 分後恢復。恢復狀態機在 Map 內以 `MaxConcurrency` = `MapConcurrency` 對每個檔案發出恢復請求並等待完成。預設值 1 時，第二個檔案的恢復請求要等第一個檔案恢復後才送出，所以 N 個檔案的執行大約需要恢復時間的 N 倍。在這一行為改變之前，恢復等待較長的階層時請調高 `MapConcurrency`。該值也決定封存時的複製並行度。
 ### 從中斷的刪除中恢復
 Lambda 在刪除途中停止，或重試次數用盡，可能使帳本中的項目停留在 `DELETING` 或 `APPROVED`。結果中會以 `COMPLETED_WITH_ERRORS`、`stuckDeleting` 和 `notDeleted` 顯示，並觸發 `FilesStuckDeletingAlarm`。用相同的 `runId` 和 `"resume": true` 啟動歸檔狀態機，會執行 `reconcile`，按下表處理這些項目，然後對剩下的檔案請求新的批准。
 | 帳本 | Access Point | 結果 |

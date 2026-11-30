@@ -138,7 +138,7 @@ Iceberg、Delta 或 Hive 表的数据文件、运行中的数据库的文件、�
 恢复后的文件，所有者为 0:1，模式为 644，修改时间为恢复的时刻（上述环境中的确认）。原来的值无法通过 `CopyObject` 恢复。
 `RESTORE_MISMATCH` 的文件默认不会被选为恢复对象：Access Point 上的副本与台账不一致，若直接选中会作为 `EXISTS` 保留。要重做时，在恢复输入中加上 `"retryMismatched": true`（JSON 布尔值）。只有此时，该 `runId` 的台账当前为 `RESTORE_MISMATCH` 的条目才会被选中，并用存储桶中的副本覆盖 Access Point 上不一致的副本。其他状态的条目即使指定了该标志，也不会覆盖已有文件。覆盖之后，同样的回读会得到 `RESTORE_VERIFIED` 或 `RESTORE_MISMATCH`。
 
-各层级的恢复等待（S3 Glacier Flexible Retrieval，每次运行 2 个 256 KiB 的文件，`MapConcurrency=1`）：`Standard` 的第一个文件在请求 3 小时 10 分后恢复，第二个在 6 小时 17 分后恢复。`Bulk` 的第一个文件在请求 5 小时 28 分后恢复，第二个在超过 9 小时后仍未恢复。恢复状态机在 Map 内以 `MaxConcurrency` = `MapConcurrency` 对每个文件发出恢复请求并等待完成。默认值 1 时，第二个文件的恢复请求要等第一个文件恢复后才发送，所以 N 个文件的运行大约需要恢复时间的 N 倍。在这一行为改变之前，恢复等待较长的层级时请调高 `MapConcurrency`。该值也决定归档时的复制并行度。
+各层级的恢复等待（S3 Glacier Flexible Retrieval，每次运行 2 个 256 KiB 的文件，`MapConcurrency=1`）：`Standard` 的第一个文件在请求 3 小时 10 分后恢复，第二个在 6 小时 17 分后恢复。`Bulk` 的第一个文件在请求 5 小时 28 分后恢复，第二个在 10 小时 54 分后恢复。恢复状态机在 Map 内以 `MaxConcurrency` = `MapConcurrency` 对每个文件发出恢复请求并等待完成。默认值 1 时，第二个文件的恢复请求要等第一个文件恢复后才发送，所以 N 个文件的运行大约需要恢复时间的 N 倍。在这一行为改变之前，恢复等待较长的层级时请调高 `MapConcurrency`。该值也决定归档时的复制并行度。
 ### 从中断的删除中恢复
 Lambda 在删除中途停止，或重试次数用尽，可能使台账中的条目留在 `DELETING` 或 `APPROVED`。结果中会显示为 `COMPLETED_WITH_ERRORS`、`stuckDeleting` 和 `notDeleted`，并且 `FilesStuckDeletingAlarm` 会触发。用相同的 `runId` 和 `"resume": true` 启动归档状态机，会运行 `reconcile`，按下表处理这些条目，然后对剩下的文件重新请求批准。
 | 台账 | Access Point | 结果 |

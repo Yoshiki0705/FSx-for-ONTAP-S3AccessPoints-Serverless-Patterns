@@ -138,7 +138,7 @@ Iceberg, Delta, Hive 테이블의 데이터 파일, 가동 중인 데이터베�
 복원된 파일의 소유자는 0:1, 모드는 644, 수정 시각은 복원한 시각이었습니다(위 환경에서 확인). 원래 값은 `CopyObject`로는 복원되지 않습니다.
 `RESTORE_MISMATCH` 파일은 기본적으로 복원 대상으로 선택하지 않습니다. Access Point에 있는 사본이 원장과 일치하지 않은 항목이며, 그대로 선택하면 `EXISTS`로 남기 때문입니다. 다시 하려면 복원 입력에 `"retryMismatched": true`(JSON 불리언)를 지정합니다. 이 경우에만 해당 `runId`의 원장이 지금 `RESTORE_MISMATCH`인 항목만 대상이 되며, Access Point에 있는 불일치 사본을 버킷의 사본으로 덮어씁니다. 다른 상태의 항목은 이 지정을 해도 기존 파일을 덮어쓰지 않습니다. 덮어쓴 뒤에는 기존과 같은 다시 읽기로 `RESTORE_VERIFIED` 또는 `RESTORE_MISMATCH`가 됩니다.
 
-티어별 복원 대기(S3 Glacier Flexible Retrieval, 1회에 256 KiB 파일 2개, `MapConcurrency=1`): `Standard`는 첫 번째 파일이 요청 3시간 10분 뒤, 두 번째 파일이 6시간 17분 뒤에 복원되었습니다. `Bulk`는 첫 번째 파일이 요청 5시간 28분 뒤에 복원되었고, 두 번째 파일은 9시간이 지나도 복원되지 않았습니다. 복원 스테이트 머신은 Map 안에서 `MaxConcurrency` = `MapConcurrency`로 파일마다 복원 요청과 완료 대기를 합니다. 기본값 1에서는 두 번째 파일의 복원 요청이 첫 번째 파일이 복원된 뒤에 전송되므로, N개 파일의 실행은 복원 시간의 약 N배가 걸립니다. 이 동작이 바뀔 때까지는 대기가 긴 티어로 복원할 때 `MapConcurrency`를 올리세요. 이 값은 아카이브할 때의 복사 병렬도도 정합니다.
+티어별 복원 대기(S3 Glacier Flexible Retrieval, 1회에 256 KiB 파일 2개, `MapConcurrency=1`): `Standard`는 첫 번째 파일이 요청 3시간 10분 뒤, 두 번째 파일이 6시간 17분 뒤에 복원되었습니다. `Bulk`는 첫 번째 파일이 요청 5시간 28분 뒤에 복원되었고, 두 번째 파일은 10시간 54분 뒤에 복원되었습니다. 복원 스테이트 머신은 Map 안에서 `MaxConcurrency` = `MapConcurrency`로 파일마다 복원 요청과 완료 대기를 합니다. 기본값 1에서는 두 번째 파일의 복원 요청이 첫 번째 파일이 복원된 뒤에 전송되므로, N개 파일의 실행은 복원 시간의 약 N배가 걸립니다. 이 동작이 바뀔 때까지는 대기가 긴 티어로 복원할 때 `MapConcurrency`를 올리세요. 이 값은 아카이브할 때의 복사 병렬도도 정합니다.
 ### 중단된 삭제로부터의 복구
 삭제 도중에 Lambda가 멈추거나 재시도를 다 써 버리면, 원장에 `DELETING` 또는 `APPROVED` 항목이 남을 수 있습니다. 결과에는 `COMPLETED_WITH_ERRORS`, `stuckDeleting`, `notDeleted`로 표시되고 `FilesStuckDeletingAlarm`이 울립니다. 같은 `runId`와 `"resume": true`로 아카이브 스테이트 머신을 시작하면 `reconcile`이 실행되어 아래와 같이 항목을 정리하고, 남은 파일에 대해 새로운 승인을 요청합니다.
 | 원장 | Access Point | 결과 |
