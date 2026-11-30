@@ -86,11 +86,11 @@ SnapMirror 関係は、同じファイルシステム内の 1 GiB の RW ボリ�
 |---|---|---|---|---|
 | スナップショット一覧・作成・削除 | ONTAP REST（VPC 内 Lambda） | `DescribeSnapshots` / `CreateSnapshot` / `DeleteSnapshot` | 一覧が即時に AWS 側と一致。VPC 外で動く | ロック（Tamperproof）は ONTAP REST のまま |
 | クローン作成（+ S3 Access Points） | ONTAP REST で作成。AWS に現れてから付与 | `CreateVolume` + `CreateAndAttachS3AccessPoint` | 待ち時間が約 30 分から数十秒に。付与まで 1 つの画面で完結 | 親と同じ SVM に作られる。クローンがある間は親を消せない |
-| SnapMirror の状態と作成 | ONTAP REST | `DescribeSnapmirrorRelationships`（`Healthy`、`LagTimeInMinutes`、`TransferState`） | 資格情報が不要。ONTAP で作った関係も一覧に出る | `Healthy` だけでは遅れを判断できない。遅れの閾値は別に決める |
+| SnapMirror の状態と作成 | ONTAP REST | `DescribeSnapmirrorRelationships`（`Healthy`、`LagTimeInMinutes`、`TransferState`） | 資格情報が不要。ONTAP で作った関係も一覧に出る | 遅れは `LagTimeInMinutes` で読み、閾値を別に決める |
 | クラスターピア・SVM ピア | ONTAP REST | `CreateClusterPeer` / `CreateStorageVirtualMachinePeer` ほか | 管理機能マップの「コンソールに操作面なし」が成り立たなくなった | `CreateClusterPeer` は AWS の外の ONTAP につながる入口。許可する範囲を絞る |
 | バケットとのコピー | 画面なし | ポータルの IAM ロールが `CopyObject` / `UploadPartCopy` を実行する | ブラウザを経由しないコピー | 5 GiB 超は `UploadPartCopy`。50 GiB 超は Access Points へ書けない。所有者と権限は引き継がれない |
 
-**認可の置き場所が変わります。** ONTAP REST ではストレージ側の権限が最後の砦でしたが、FSx API では呼び出す IAM ロールの権限がすべてです。Cognito のグループから許可する操作を決め、操作ごとに別のロールに分ける設計が要ります。この表は設計案で、実装していません。実装は画面ごとの別 PR にします。
+**認可の置き場所が変わります。** ONTAP REST ではストレージ側の権限が最後の砦でしたが、FSx API では呼び出す IAM ロールの権限がすべてです。Cognito のグループから許可する操作を決め、操作ごとに別のロールに分ける設計が要ります。この表は設計案で、まだ画面にはありません。実装は画面ごとの別 PR にします。
 
 ## バケットとのサーバー側コピーの実測（出典）
 このリポジトリでは再測定していません。次の値は Playbook のノートにある実測で、条件は出典側に書かれています。

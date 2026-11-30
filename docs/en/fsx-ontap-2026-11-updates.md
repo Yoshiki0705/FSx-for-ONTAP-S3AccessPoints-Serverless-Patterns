@@ -85,7 +85,7 @@ The file portal currently drives snapshots, clones, SnapMirror and peers through
 | Screen | Now | With the FSx API | Gain | Note |
 |---|---|---|---|---|
 | Snapshot list, create, delete | ONTAP REST (Lambda in the VPC) | `DescribeSnapshots` / `CreateSnapshot` / `DeleteSnapshot` | The list matches the AWS side at once; runs outside the VPC | Locking (Tamperproof) stays on ONTAP REST |
-| Clone (with S3 Access Points) | Created over ONTAP REST; attached after AWS sees it | `CreateVolume` + `CreateAndAttachS3AccessPoint` | Wait drops from about 30 minutes to tens of seconds; one screen end to end | Created in the parent's SVM. The parent cannot be deleted while a clone exists |
+| Clone (with S3 Access Points) | Created over ONTAP REST; attached after AWS sees it | `CreateVolume` + `CreateAndAttachS3AccessPoint` | Wait drops from about 30 minutes to tens of seconds; one screen end to end | Created in the parent's SVM. Delete the clones before the parent |
 | SnapMirror status and creation | ONTAP REST | `DescribeSnapmirrorRelationships` (`Healthy`, `LagTimeInMinutes`, `TransferState`) | No credentials; relationships created in ONTAP also appear | `Healthy` alone does not show lag. Decide the lag threshold separately |
 | Cluster peer and SVM peer | ONTAP REST | `CreateClusterPeer` / `CreateStorageVirtualMachinePeer` and others | The capability map's "no console operation" no longer holds | `CreateClusterPeer` is an entry to an ONTAP outside AWS. Limit who may call it |
 | Copy to and from buckets | No screen | The portal's IAM role runs `CopyObject` / `UploadPartCopy` | A copy that does not pass through the browser | Over 5 GiB needs `UploadPartCopy`; over 50 GiB cannot be written through an access point. Owner and permissions are not carried over |
