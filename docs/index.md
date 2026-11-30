@@ -15,6 +15,7 @@
 | 本番に出す前に読む | 各パターン README 末尾の「本番に出す前に読むもの」 |
 | 運用でコストと容量を下げる | [operations/](../operations/) の OPS1-7 |
 | 利用者にブラウザから使わせる | [ファイルポータル](../solutions/amplify-portal/) |
+| **2026-11 のアップデート（サーバー側コピー、スナップショット・クローン・SnapMirror の AWS 管理）を設計に反映する** | [アップデートと反映案](ja/fsx-ontap-2026-11-updates.md) / [EN](en/fsx-ontap-2026-11-updates.md)、テンプレートは [fsx-native-data-management](../infrastructure/fsx-native-data-management/) |
 | 実際に踏んだ罠を引く | [作業別のノート](#作業別のノートdocsagent) |
 
 ## 関連プロジェクト

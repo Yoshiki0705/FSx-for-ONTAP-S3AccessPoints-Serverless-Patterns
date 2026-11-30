@@ -110,6 +110,7 @@ sam deploy \
 - NetworkOrigin 設定により Lambda の VPC 配置要件が変わる（詳細は steering 参照）
 - FlexClone split を実行すると独立ボリュームになる（スペース効率を失う）
 - **FSx API 反映遅延（SM-VAL-009）**: FlexClone は ONTAP REST API で作成されるため、FSx API（`describe-volumes`）に反映されるまで ~30 分かかる。S3 AP アタッチ（`create-and-attach-s3-access-point`）は FSx API にボリュームが表示された後にのみ可能。自動化する場合は `describe-volumes` で `fsvol-*` が返されるまでポーリングするロジックを実装すること
+- **ONTAP の資格情報なしで同じ流れを作るテンプレート**: クローンの作成、S3 Access Points の付与、TTL 後の削除を FSx API だけで行う [`infrastructure/fsx-native-data-management/clone-with-s3ap.yaml`](../../../infrastructure/fsx-native-data-management/README.md) がある（東京、1 GiB のクローンで 79〜110 秒、2 回の観測。[背景と実測](../../../docs/ja/fsx-ontap-2026-11-updates.md)）。このパターンの VPC 内 Lambda と ONTAP REST API の経路は、そのまま残る
 - **AWS 側でクローンを作る経路**: Amazon FSx コンソールのボリューム作成画面でクローンを作ると、ボリュームはクリックの約 7 秒後に `describe-volumes` に現れ、S3 Access Points は約 93 秒で `AVAILABLE` になった（東京、第 1 世代、1 回の観測。[Hub のノート](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/a-console-clone-attaches-s3-access-points-in-minutes.md)）。この経路が呼ぶ `CreateVolume` のクローンの指定（`CloneConfiguration`）は、2026-11-23 に公開され（[What's New](https://aws.amazon.com/about-aws/whats-new/2026/11/amazon-fsx-for-netapp-ontap-additional-resources/)）、botocore 1.44.10 と AWS CLI v2 2.42.2 以降、および CloudFormation の `AWS::FSx::Volume` から指定できる。クローンへの S3 Access Points のアタッチは、2026-11-24 時点のユーザーガイドと API リファレンスに記載がない。ONTAP REST API でクローンを作る自動化では、上のポーリングが引き続き必要
 
 ---

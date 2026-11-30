@@ -28,9 +28,11 @@ Against those two, it differs in two respects.
   cluster-administrator SSH.
 - **Record**: who ran which operation and when is retained against a Cognito principal.
 
-**Cluster peering and SVM peering** matter in particular: the AWS Management Console
-for FSx for ONTAP has no surface for them, so until now they required the ONTAP CLI or
+**Cluster peering and SVM peering** matter in particular: until 2026-11-23 the AWS Management Console
+for FSx for ONTAP had no surface for them, so they required the ONTAP CLI or
 hand-written REST calls. This portal makes that area available from the UI.
+
+> **Update of 2026-11-23**: snapshots, clones and SnapMirror (including policies, relationships, cluster peers and SVM peers) can now also be managed from the Amazon FSx console, API and CloudFormation. This portal still implements them with the ONTAP REST API; read the "means without the portal" column below with the FSx API added to those rows. A per-screen proposal for moving to the FSx API is in [the 2026-11 updates note](../../../docs/en/fsx-ontap-2026-11-updates.md#proposed-changes-for-the-file-portal).
 
 The ONTAP version, the nodes and the disks and shelves are **operated by AWS**. They do
 not exist as customer operations, so they appear neither in this portal nor in any other
@@ -51,10 +53,10 @@ Rows marked "ONTAP CLI / REST API" name how the operation is performed without t
 | Identity mapping (Windows ↔ UNIX), SMB local users | ONTAP CLI / REST API | Implemented |
 | Snapshots, SnapLock, tamperproof snapshots | ONTAP CLI / REST API | Implemented |
 | Ransomware detection (ARP/AI) review and response | ONTAP CLI / REST API | Implemented |
-| FlexCache, FlexClone | ONTAP CLI / REST API | Implemented |
-| Replication (SnapMirror) status and operations | ONTAP CLI / REST API | Implemented |
+| FlexCache, FlexClone | ONTAP CLI / REST API (FlexClone also through the FSx API since 2026-11-23) | Implemented |
+| Replication (SnapMirror) status and operations | ONTAP CLI / REST API (also the FSx console, API and CloudFormation since 2026-11-23) | Implemented |
 | Virus scanning (Vscan) and FPolicy configuration | ONTAP CLI / REST API | Implemented |
-| Cluster peers, SVM peers | ONTAP CLI / REST API | Implemented (no Management Console surface) |
+| Cluster peers, SVM peers | ONTAP CLI / REST API (also the FSx console and API since 2026-11-23) | Implemented |
 | Nodes, licences, LIFs, protocol services, DNS, jobs | ONTAP CLI / REST API | Implemented (read) |
 | Long-term metric retention, capacity trend analysis | Amazon CloudWatch / ONTAP REST API | The `operations/` patterns in this repository |
 | File access audit aggregation and anomaly detection | FPolicy → EventBridge → patterns in this repository | `solutions/event-driven/fpolicy/` |

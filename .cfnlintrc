@@ -18,6 +18,8 @@ templates:
   # added to the unlinted ratchet in scripts/tests/test_cfn_template_coverage.py.
   - "solutions/amplify-portal/infrastructure/video-output-bucket.yaml"
 
+  # Amazon FSx API driven data management (clone with S3 Access Point, protection baseline).
+  - "infrastructure/fsx-native-data-management/*.yaml"
 ignore_templates:
   - "shared/cfn/*.yaml"
   - "security/**"
