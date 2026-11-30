@@ -23,6 +23,7 @@
 | 在確認直接呼叫的檢查中各確認 1 次（2026-11-26，相同帳戶和 Access Point，`selection=MTIME`，`GLACIER`，無 Fargate，8 個 256 KiB 的檔案，`MapConcurrency=1`） | 批准之後立即停止執行，留下了 `APPROVED` 項目。對這些項目直接呼叫 `delete` 函數，無論是用其他執行的 `claim`（`approval not current`），還是把已停止執行本身的 ARN 作為 `claim`（`claiming execution is not running`），都返回 `NOT_APPROVED`，沒有刪除任何檔案。`reconcile` 把剩餘的項目恢復為 `VERIFIED`。在執行中的執行裡正常刪除，所有已批准的項目都變為 `DELETED`。批准之後和拒絕之後，任務權杖的參數都已被刪除。權杖使用堆疊的 KMS 金鑰加密 |
 | 在確認批准與恢復路徑的檢查中各確認 1 次（2026-11-28，相同環境，`GLACIER`，開啟第二份副本，開啟 Fargate，`ApprovalTimeoutHours=1`，`ApprovalValidityHours=1`，`ApprovalAlarmHours=1`） | 使用僅供批准的臨時 IAM 角色批准後，3 個檔案（包含 5.5 GiB）變為 `DELETED`。與啟動者相同主體的批准為 `APPROVAL_REFUSED`。在 CloudTrail 中，`SendTaskSuccess`（管理事件）的 `userIdentity`，在被接受的批准中是批准用的角色，在被拒絕的批准中是啟動者。全部 11 筆 `DeleteObject` 事件（`resources.type` 為 `AWS::S3::AccessPoint` 的資料事件追蹤）均來自 `delete` 函數的角色，`resources` 中包含 `AWS::FSx::Volume`、`AWS::S3::AccessPoint` 和 `AWS::S3::Object`。恢復 5.5 GiB 的檔案時，複製和恢復後的驗證在 Fargate 任務中執行，結果為 `RESTORE_VERIFIED`（SHA-256 與事先在 NFS 上記錄的值一致）。用執行中的執行的 `claim` 重試刪除，已經不存在的檔案變為 `DELETED`（`already gone on retry`）。用 `"resume": true` 啟動以 `COMPLETED_WITH_ERRORS` 結束的執行後，`reconcile` 把已不存在的項目設為 `DELETED`，仍然存在的項目設為 `VERIFIED`，該項目在批准後被刪除。批准超過 1 小時的 `APPROVED` 項目，即使使用執行中的執行的 `claim`，也是 `NOT_APPROVED`（`approval not current`）；把批准時間設為剛剛之前的對照則為 `DELETED`。批准等待持續約 69 分鐘後，`ApprovalPendingAlarm` 變為 `ALARM`，通知已送達。在已刪除的路徑上透過 NFS 放置另一個檔案後再恢復，結果為 `EXISTS`，NFS 檔案的 SHA-256 沒有變化。把歸檔儲存貯體中的副本替換為內容不同的版本後再恢復，結果為 `RESTORE_MISMATCH`，`RestoreMismatchAlarm` 變為 `ALARM`。把原來的版本重新設為目前版本後，用 `"retryMismatched": true` 恢復，結果為 `RESTORE_VERIFIED`。用 `touch -d` 把 atime 設為 2020 年後，12 秒後和約 5 分鐘後的 `selection=ATIME` dry run 都選中了 2 個檔案 |
 | 在確認核准簽章的檢查中各確認 1 次（2026-11-29，相同環境，`selection=MTIME`，`GLACIER`，無第二份副本，無 Fargate，256 KiB 的檔案，`ApprovalSigning=true`） | 已簽章的核准紀錄、刪除前的驗證、稽核工具，以及與 CloudTrail 的核對。詳見「[在 AWS 上的確認結果](#在-aws-上的確認結果)」 |
+| 在補充檢查中各確認 1 次（2026-11-29 至 2026-11-30 UTC，除另有說明外為相同環境，`GLACIER`，`ApprovalSigning=true`，`ApprovalTimeoutHours=1`，除另有說明外 `MapConcurrency=1`） | 核准等待以 `States.Timeout` 結束，以及看門狗刪除殘留的任務權杖。`Standard` 和 `Bulk` 恢復。256 KiB 的 1,000 個檔案，`MapConcurrency` 為 1 和 10。從磁碟區快照讀取已刪除的檔案，以及刪除後歸還的容量。`touch -a` 約 10 秒後執行 10 次 `selection=ATIME`。替換、還原和刪除已簽章紀錄與帳本鏈頭項目。第 2 代 Multi-AZ、非 root 的 UNIX 使用者、使用本機 Windows 使用者的 NTFS 風格磁碟區。從 Access Point 到儲存貯體的 51 GiB 複製。詳見以下各節和「[在 AWS 上的確認結果](#在-aws-上的確認結果)」 |
 ### 環境與各步驟的結果
 環境為 ap-northeast-1、FSx for ONTAP 第 1 代 `SINGLE_AZ_1`、ONTAP 9.19.1P4D1、UNIX 安全樣式的磁碟區，Access Point 的檔案系統使用者為 UNIX root。執行日期為 2026-11-26（時間為日本標準時間），每個步驟只執行了 1 次。設定為 `selection=ATIME`、`GLACIER`、有第二份副本，Fargate 為 arm64 的 2 vCPU 和 8 GiB。資料為 6 個小檔案（3 個 64 B、3 個 8 MiB，所有者 1234:5678，模式 640，mtime 和 atime 為 2020-01-02）和 1 個 5,905,580,032 B 的檔案。
 | 步驟 | 結果 | 耗時 |
@@ -45,7 +46,7 @@
 | 拒絕 | 3 | 16 秒 | 10 + 45 = 55 | 0 次 |
 - Lambda 執行時間合計（CloudWatch。含失敗的呼叫，不含 4.94 GiB 的執行）：`select` 13 次 5.9 秒，`ontap_rest` 11 次 13.4 秒（失敗 2 次），`record` 17 次 11.7 秒，`ledger` 34 次 9.1 秒，`approval` 6 次 4.3 秒，`delete` 7 次 5.6 秒，`summarize` 5 次 5.1 秒，`restore` 26 次 9.2 秒
 - Fargate 共 5 個任務，合計約 416 秒（2 vCPU、8 GiB、arm64）。DynamoDB（按需）讀取 68.5 RCU、寫入 74 WCU（全部執行合計）。本表中恢復的 Fargate 秒數（156 秒）與步驟表中 5.5 GiB 複製的用時（2 分 38 秒）相差 2 秒。各值的取得方式未作記錄，因此無法確定哪個正確
-- 未測量 S3 請求數（未啟用請求指標）
+- 只在下面 1,000 個檔案的 2 次執行中測量了 S3 請求數。其他執行未測量（未啟用請求指標）
 確認排除與批准的執行（2026-11-26，小檔案，開啟第二份副本，`MapConcurrency=2`）的狀態轉換，各執行 1 次；會隨檔案大小和路徑而變化。
 
 | 執行 | 檔案數 | 耗時 | 狀態轉換（父 + 子 Map 執行） | 每個檔案 |
@@ -53,6 +54,15 @@
 | dry run | 4 | 66 秒（含等待批准約 20 秒） | 12 + 60 = 72 | 18 |
 | 正式執行（3 個已刪除，1 個 `CHANGED`） | 4 | 45 秒（含等待批准） | 14 + 64 = 78 | 19.5 |
 | 恢復（Expedited，含核對，1 個 `EXISTS`） | 4 | 192 秒 | 4 + 52 = 56 | 14 |
+
+256 KiB 的 1,000 個檔案，含核准的正式執行（2026-11-29 至 2026-11-30 UTC，`selection=MTIME`，`GLACIER`），每種設定執行 1 次。
+
+| `MapConcurrency` | 從開始到核准請求 | 總耗時 |
+|---|---|---|
+| 1 | 36 分鐘 | 69 分 10 秒 |
+| 10 | 3 分 37 秒 | 7 分 7 秒 |
+
+每次執行中，`record`、`ledger`、`delete` 的 Lambda 呼叫各為 1,000 次。Access Point 的 CloudTrail 資料事件為 `GetObject` 2,000、`HeadObject` 3,000（`MapConcurrency` 為 10 的執行為 2,997，因為統計時有些記錄檔尚未送達）、`DeleteObject` 1,000、`CopyObject` 1,000（作為複製來源）、`ListObjects` 2。封存儲存貯體的請求指標為 PUT 約 1,012、HEAD 1,010 至 1,142、GET 1,007。未讀取帳單。`MapConcurrency` 10 只用 256 KiB 的檔案測量過，用大檔案在更高並行設定下的讀取吞吐量未測量。
 ### 部署與運作的前提條件
 範本和產生策略的指令碼是按滿足這些條件來編寫的。修改範本，或把設計遷移到其他機制時，請逐項確認。
 | # | 條件 | 不滿足時的現象 | 本模式的處理 |
@@ -66,20 +76,24 @@
 | 7 | 狀態機的角色具有 `ecs:runTask.sync` 狀態所需的 `events:PutRule` 等權限。不使用 Fargate（`FargateImageUri` 為空）時，定義中仍含有這些狀態，因此在建立時會被檢查 | 部署因 `is not authorized to create managed-rule` 失敗 | 這些權限位於 `UseFargate` 條件之外 |
 ### 端到端執行中確認的行為
 本模式的設計依賴這些行為。
-- 在 `selection=ATIME` 下，本模式自身的讀取會更新 `accessed_time`。用 `dryRun=true` 執行一次後，計算雜湊的讀取使每個檔案的 atime 變為執行時間，因此用相同輸入執行 `dryRun=false` 可能不會選中任何檔案。以 0 個檔案結束的只有一次。在另一次 7 個檔案的執行中，dry run 之後沒有還原 atime 的記錄，緊接著的正式執行卻選中了 7 個檔案。原因尚未查明。若要在 dry run 之後立即對相同的候選正式執行，請使用 `selection=MTIME`（`LastModified` 不會因讀取而改變）
+- 在 `selection=ATIME` 下，本模式自身的讀取會更新 `accessed_time`。用 `dryRun=true` 執行一次後，計算雜湊的讀取使每個檔案的 atime 變為執行時間，因此用相同輸入執行 `dryRun=false` 可能不會選中任何檔案。以 0 個檔案結束的只有一次。在另一次 7 個檔案的執行中，dry run 之後沒有還原 atime 的記錄，緊接著的正式執行卻選中了 7 個檔案。原因尚未查明。若要在 dry run 之後立即對相同的候選正式執行，請使用 `selection=MTIME`（`LastModified` 不會因讀取而改變）。在 `touch -a` 約 10 秒後執行 `selection=ATIME` 的檢查，10 次中有 10 次都選中了 2 個檔案（候選為 0 的那 1 次沒有再現）。dry run 中的複製也會讀取檔案，因此 atime 會變成複製的時刻
 - 關於 ETag，官方的說明和本環境的測量如下。官方頁面（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)，2026-11-26 閱讀）寫道 "The ETag reflects changes only to the contents of an object, not its metadata"。在本環境的 1 次測量中，大小和 mtime 相同、內容不同的 3 個檔案返回了相同的 ETag。因此本模式認為，刪除前對 ETag 和大小的確認，無法發現大小和 mtime 都不變的內容變更。在等待批准期間，大小相同但 mtime 更新的改寫被檢測到了(包含 5.5 GiB 的 7 個檔案的執行的步驟 3，以及確認排除與批准的執行中的正式執行) [E-023]
 - 透過 Access Point 刪除目錄中的最後一個檔案時，變空的上級目錄也會一併消失（在確認排除與批准的執行中確認）。恢復時的 `CopyObject` 會重新建立該目錄
 - 恢復後的檔案擁有者為 0:1，模式為 644，修改時間為恢復的時間。在以 NFS 掛載了磁碟區的主機上，以 root 執行生成的 `reapply.sh` 後，恢復為原來的 uid、gid、mode、mtime（1234:5678、640、2020-01-02 03:04:05），內容的 SHA-256 沒有變化
 - 當歸檔儲存桶中有 `CHANGED` 檔案的副本時，恢復狀態機也會選擇該檔案。如果 Access Point 上已有相同的鍵，則保留為 `EXISTS`，不覆蓋（在確認排除與批准的執行的恢復中確認過 1 次）
 - 5.5 GiB 檔案的 `Expedited` 恢復請求被接受，並在約 4 分鐘內完成
+- 未獲核准的執行在 `ApprovalTimeoutHours=1` 下，核准等待在 1 小時 0 分 11 秒後以 `States.Timeout` 結束，進入拒絕路徑的 `summarize`，以 `SUCCEEDED` 結束。項目保持 `VERIFIED`，檔案仍在磁碟區上，任務權杖參數已被 `summarize` 刪除
+- 在核准等待期間被停止的執行留下了任務權杖。`watchdog` 函式在儲存 2 小時 14 分後（核准逾時 1 小時加 1 小時，排程每 15 分鐘一次）將其刪除。已由 CloudTrail 的 `DeleteParameter` 事件（由 `watchdog` 函式的角色執行）確認
+- 在 `DeleteObject` 之前對磁碟區做快照，已刪除的檔案在 NFS 上可透過 `.snapshot/<name>/<path>` 讀取，在 Access Point 上可透過索引鍵 `.snapshot/<name>/<path>` 讀取。透過 NFS 用 `cp -p` 還原，擁有者、模式和 mtime 保持不變。透過 Access Point 從 `.snapshot/...` 索引鍵用 `CopyObject` 還原，擁有者為 Access Point 使用者（0:1、644），mtime 為複製的時刻。兩種方式的 SHA-256 都一致。未確認 SnapMirror 目的端
+- 如果沒有在寫入檔案之後建立的快照，刪除 1 GiB 的檔案後，容量在 10 秒內歸還。有該快照時，快照用量為 1,253 MiB，超過了 1,024 MiB 的快照保留，約 229 MiB 溢出到磁碟區的已用空間。這與殘留約 240 MiB 已用空間相符
+- 當 Access Point 的檔案系統使用者是非 root 的 UNIX 使用者（`pcuser`，uid 65534）時，該使用者所擁有目錄中的檔案被刪除。在 root 所有的 755 目錄中，複製成功，但 `DeleteObject` 回傳 `AccessDenied`，項目保持 `DELETING`，執行以 `SUCCEEDED` 結束，彙總結果為 `COMPLETED_WITH_ERRORS`，檔案仍在
+- 在第 2 代 Multi-AZ（`MULTI_AZ_2`，1 個 HA 對，384 MBps，ONTAP 9.19.1P4D1）上，3 個檔案的封存、核准、刪除和 `Expedited` 恢復都成功，結果為 `RESTORE_VERIFIED`。在 NTFS 風格的磁碟區上（使用未加入 Active Directory 的工作群組 CIFS 伺服器的本機 Windows 使用者的 Access Point），3 個檔案的封存、刪除和 `Expedited` 恢復成功，SHA-256 與原檔案一致。未確認加入 Active Directory 的 SVM
+- 一個 51 GiB（54,760,833,024 B）的檔案用 `aws s3 cp` 從 Access Point 複製到一般用途儲存貯體（8 MiB 的 `UploadPartCopy` 共 6,528 個分段的分段複製），用時 3 分 9 秒，經過用戶端網卡的資料為 25 MB，副本的 SHA-256 一致。這不是透過該模式完成的；除非設定 `allowOversize`，該模式會排除超過 50 GiB 的檔案
 ### 未確認的事項
-- 大量檔案時的耗時和費用。其他並行設定下檔案系統的吞吐量和用戶端延遲
-- `Standard` 和 `Bulk` 恢復的完成等待（只執行了 `Expedited`）
+- 用大檔案在 `MapConcurrency` 大於 1 時的讀取吞吐量、任何一次執行的帳單，以及執行期間用戶端的延遲
 - 收到 S3 的 HTTP 503 `SlowDown` 時的重試（執行中未發生）。S3 服務模型中沒有 `SlowDown` 錯誤類型，實際執行中見到的 2 個未建模錯誤（重複還原請求的 409 與前提條件不符的 412）都以 `S3.S3Exception` 傳回。因此 S3 SDK 整合的任務在 `S3.SlowDownException` 之外也重試 `S3.S3Exception`（412 也會最多重試 3 次，之後檔案變為 `CHANGED`）
-- 複製和恢復超過 50 GiB 的檔案（只用稀疏檔案確認了它們被排除在選擇之外）
-- NTFS 磁碟區、非 root 使用者、第 2 代、Multi-AZ
-- 有 1 次，在用 `touch -d` 重設 atime 約 10 秒後的執行中沒有候選。2026-11-28 在重設 12 秒後和約 5 分鐘後分別執行，都選中了檔案，因此沒有再次出現。原因不明
-- 批准等待超過 `ApprovalTimeoutHours` 後執行結束，以及看門狗在批准逾時一小時後刪除殘留的任務權杖（只有單元測試）
+- 透過該模式複製和恢復超過 50 GiB 的檔案（只確認了用稀疏檔案將其排除在選擇之外，以及從 Access Point 到儲存貯體用 `aws s3 cp` 複製 1 次）
+- 加入 Active Directory 的 SVM，以及從 SnapMirror 目的端的快照還原
 ### 刪除前確認中殘留的寫入視窗
 刪除前的確認中仍殘留一個寫入視窗。Access Point 的 `DeleteObject` 不支持條件刪除，因此在用 `HeadObject` 確認之後到刪除之前被改寫的情況無法檢測。該視窗相當於一次 API 呼叫往返。
 ## 處理流程
@@ -123,6 +137,8 @@
 
 恢復後的檔案，擁有者為 0:1，模式為 644，修改時間為恢復的時刻（上述環境中的確認）。原來的值無法透過 `CopyObject` 恢復。
 `RESTORE_MISMATCH` 的檔案預設不會被選為恢復對象：Access Point 上的副本與帳本不一致，若直接選中會作為 `EXISTS` 保留。要重做時，在恢復輸入中加上 `"retryMismatched": true`（JSON 布林值）。只有此時，該 `runId` 的帳本目前為 `RESTORE_MISMATCH` 的項目才會被選中，並用儲存桶中的副本覆寫 Access Point 上不一致的副本。其他狀態的項目即使指定了該旗標，也不會覆寫既有檔案。覆寫之後，同樣的回讀會得到 `RESTORE_VERIFIED` 或 `RESTORE_MISMATCH`。
+
+各階層的恢復等待（S3 Glacier Flexible Retrieval，每次執行 2 個 256 KiB 的檔案，`MapConcurrency=1`）：`Standard` 的第一個檔案在請求 3 小時 10 分後恢復，第二個在 6 小時 17 分後恢復。`Bulk` 的第一個檔案在請求 5 小時 28 分後恢復，第二個在超過 9 小時後仍未恢復。恢復狀態機在 Map 內以 `MaxConcurrency` = `MapConcurrency` 對每個檔案發出恢復請求並等待完成。預設值 1 時，第二個檔案的恢復請求要等第一個檔案恢復後才送出，所以 N 個檔案的執行大約需要恢復時間的 N 倍。在這一行為改變之前，恢復等待較長的階層時請調高 `MapConcurrency`。該值也決定封存時的複製並行度。
 ### 從中斷的刪除中恢復
 Lambda 在刪除途中停止，或重試次數用盡，可能使帳本中的項目停留在 `DELETING` 或 `APPROVED`。結果中會以 `COMPLETED_WITH_ERRORS`、`stuckDeleting` 和 `notDeleted` 顯示，並觸發 `FilesStuckDeletingAlarm`。用相同的 `runId` 和 `"resume": true` 啟動歸檔狀態機，會執行 `reconcile`，按下表處理這些項目，然後對剩下的檔案請求新的批准。
 | 帳本 | Access Point | 結果 |
@@ -213,6 +229,7 @@ python3 tools/verify_approval_chain.py \
 - 整個帳戶被刪除時，紀錄、帳本與金鑰會一起消失。
 - 變更是在該檔案下一次 `delete` 呼叫或下一次稽核時發現的，而不是變更發生的那一刻。
 - `approver` 與 `requestedBy` 是呼叫方宣告的值；簽章固定了這些值，但不證明其真實。
+- 帳本的鏈頭項目被刪除後，下一次核准會被受理，其檔案會被刪除，因為 `delete` 函式不檢查鏈是否連續。該紀錄的 `prevSignature` 為空，只有稽核工具會回報 `BREAK`
 ### 在 AWS 上的確認結果
 環境：ap-northeast-1，2026-11-29，一個 `ApprovalSigning=true` 的堆疊，每次執行 2 或 3 個各 256 KiB 的檔案，封存儲存類別為 S3 Glacier Flexible Retrieval，NFS 磁碟區上的 FSx for ONTAP S3 Access Points。在確認拒絕的情形中，趁核准的執行仍在運作時直接呼叫了 `delete` 函式。
 | 確認內容 | 結果 |
@@ -223,8 +240,11 @@ python3 tools/verify_approval_chain.py \
 | 刪除已簽章的紀錄 | 同樣被拒絕。放回紀錄後，同一檔案被刪除 |
 | 稽核工具（`--key-id` 與 `--offline-public-key` 兩種方式） | 6 筆紀錄的鏈為 `OK`。修改中間的紀錄後輸出 `BREAK`（`payloadSha256 does not match the payload`），結束代碼為 1；前後紀錄為 `OK` |
 | CloudTrail | 6 個 `SendTaskSuccess` 事件全部來自核准者，與 `approvedBy` 一致。`approval` 函式角色的 6 個 `kms:Sign` 事件對應 6 筆已簽章紀錄。`delete` 函式角色的 8 個 `DeleteObject` 資料事件對應 8 個 `DELETED` 項目，被拒絕的檔案沒有事件。`validate-logs` 回報資料事件追蹤的摘要檔案與日誌檔案有效 |
+| 將一次執行的已簽章紀錄替換為另一次執行的有效紀錄的副本 | 稽核工具回報 `BREAK`（`prevSignature` 不是上一筆紀錄的簽章；鏈頭不同），結束碼 1。還原為較早的物件版本後回到 `OK` |
+| 刪除帳本的鏈頭項目 | 稽核工具回報 `BREAK`（沒有鏈頭項目），結束碼 1 |
+| 該刪除之後的下一次核准 | 被受理，其檔案被刪除（`delete` 函式不檢查鏈是否連續）。該紀錄的 `prevSignature` 為空，稽核工具對該紀錄回報了 `BREAK` |
 `kms:Sign` 和 `SendTaskSuccess` 事件是從 CloudTrail 事件歷史記錄中讀取的，因為該帳戶中記錄管理事件的追蹤關閉了日誌檔案完整性驗證。核對的第 1 步需要開啟該驗證。
-僅由單元測試（moto）涵蓋：修改帳本中的 `approvedAt`、size、ETag 或檢查碼，以另一把金鑰做出的簽章，`kms:Verify` 失敗或無法連線，`ApprovalSigning=false`，同時核准，以及移除中間或最後一筆紀錄。未測試：在儲存貯體開啟版本控制時還原已簽章紀錄的舊版本、刪除 `#CHAIN` 項目、`kms:Verify` 的節流，以及 4 個檔案以上的執行。
+僅由單元測試（moto）涵蓋：修改帳本中的 `approvedAt`、size、ETag 或檢查碼，以另一把金鑰做出的簽章，`kms:Verify` 失敗或無法連線，`ApprovalSigning=false`，同時核准，以及移除中間或最後一筆紀錄。未測試：`kms:Verify` 的節流，以及 4 個檔案以上的執行。上表的最後 3 列於 2026-11-29 至 2026-11-30（UTC）在相同環境中確認。
 ## 重新設定屬性
 恢復的最後會寫出 `manifests/<runId>-reapply.sh`。在透過 NFS 掛載了該磁碟區的主機上，以 root 身份執行。
 ```bash
@@ -318,11 +338,11 @@ Step Functions 的執行歷史和日誌（`/aws/vendedlogs/states/<stack>-archiv
 ## Performance Considerations
 預設的並行度依據下面的 1 次測量。其餘是設計上的因素，沒有測量。
 - 原始檔會被讀取 2 次。第 1 次是為計算雜湊而透過 Access Point 讀取，第 2 次是 `CopyObject` 在伺服器端讀取。會產生讀取請求費用，位於容量池中的資料還會產生容量池的讀取費用
-- 並行度為 `MapConcurrency`（歸檔和恢復都預設為 1）。在 1 次測量中，1 個 Lambda 函數透過 Access Point 在 69.8 秒內讀取了 5.3 GB（約 4.94 GiB），單一串流約 76 MB/s，約為本環境 128 MBps 吞吐量容量的 60%。2 個串流約為 152 MB/s，超過該容量。每個檔案被讀取 2 次，而且同一個磁碟區還在為使用者提供服務，因此預設值為 1。沒有測量並行讀取。提高之前，請在執行期間觀察檔案系統的 `DataReadBytes` 和用戶端延遲
+- 並行度為 `MapConcurrency`（歸檔和恢復都預設為 1）。在 1 次測量中，1 個 Lambda 函數透過 Access Point 在 69.8 秒內讀取了 5.3 GB（約 4.94 GiB），單一串流約 76 MB/s，約為本環境 128 MBps 吞吐量容量的 60%。2 個串流約為 152 MB/s，超過該容量。每個檔案被讀取 2 次，而且同一個磁碟區還在為使用者提供服務，因此預設值為 1。大檔案的並行讀取未測量。256 KiB 的 1,000 個檔案，`MapConcurrency` 為 10 時總耗時 7 分 7 秒，短於 1 時的 69 分 10 秒。提高之前，請在執行期間觀察檔案系統的 `DataReadBytes` 和用戶端延遲
 - `LargeFileThresholdBytes` 的預設值 5 GiB 來自單次請求 `CopyObject` 的上限。以上述速度計算，Lambda 的 15 分鐘大約可以處理 63 GiB，但這只是 1 個資料點
 - 清單會把 `ListObjectsV2` 的全部結果載入一個 Lambda 的記憶體。超過數百萬件時，請用 `prefix` 分開處理
 - `selection=ATIME` 以深度優先遍歷目錄。掃描上限為 200,000 個項目（`ONTAP_SCAN_LIMIT`），超出時返回到中途為止的結果
-- 恢復的等待時間由類別和 `tier` 決定。AWS 記載 S3 Glacier Deep Archive 在 Standard 下 12 小時以內，在 Bulk 下 48 小時以內。`RestoreMaxWaitHours` 的預設值為 72。對於等待時間長的類別，把 `RestorePollMinutes` 設大可以減少輪詢產生的狀態轉換
+- 恢復的等待時間由類別和 `tier` 決定。AWS 記載 S3 Glacier Deep Archive 在 Standard 下 12 小時以內，在 Bulk 下 48 小時以內。`RestoreMaxWaitHours` 的預設值為 72。對於等待時間長的類別，把 `RestorePollMinutes` 設大可以減少輪詢產生的狀態轉換。在實測的 `Standard` 和 `Bulk` 恢復中，第一個檔案分別用了 3 小時 10 分和 5 小時 28 分，預設的 `MapConcurrency` 為 1 時每個檔案的等待會累加（見恢復一節）
 - Fargate 任務受 `FargateTimeoutSeconds`（預設 7200 秒）限制。每個 Task 都有 `TimeoutSeconds`，逾時會重試
 ## 成本估算
 沒有測量帳單。以下是實測的使用量，以及用於估算的公開的每物件條件。
@@ -334,6 +354,7 @@ Step Functions 的執行歷史和日誌（`/aws/vendedlogs/states/<stack>-archiv
 | 歸檔正式執行（含刪除） | 18（127 ÷ 7），19.5（78 ÷ 4） | 同上 |
 | 恢復（`Expedited`；確認排除與批准的執行含核對） | 18（107 ÷ 6），14（56 ÷ 4） | 同上 |
 等待時間長的類別，每次輪詢都會增加狀態轉換。
+1,000 個檔案的執行的請求數見上面的用量一節。未讀取帳單。
 每個物件的儲存條件（[Comparing the Amazon S3 storage classes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare)，2026-11-26 閱讀）：
 
 | 類別 | 最短儲存期限 | 每個物件的額外開銷、最小計費大小 |
