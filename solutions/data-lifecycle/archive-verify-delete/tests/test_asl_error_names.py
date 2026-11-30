@@ -96,7 +96,9 @@ def test_every_s3_sdk_task_retries_the_unmodelled_error_name(definition):
     SlowDown is one of them, so a retrier that lists only S3.SlowDownException never matches a
     throttling answer and the file fails on the first 503.
     """
-    s3_tasks = [(n, s) for n, s in _tasks(definition) if s.get("Resource", "").startswith("arn:aws:states:::aws-sdk:s3:")]
+    s3_tasks = [
+        (n, s) for n, s in _tasks(definition) if s.get("Resource", "").startswith("arn:aws:states:::aws-sdk:s3:")
+    ]
     assert s3_tasks
     for name, state in s3_tasks:
         assert any("S3.S3Exception" in r["ErrorEquals"] for r in state.get("Retry", [])), name

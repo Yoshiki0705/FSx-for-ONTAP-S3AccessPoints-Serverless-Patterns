@@ -211,7 +211,8 @@ def audit(
     last = records[-1][2].get("signature", "") if records else None
     if head != last:
         ok = False
-        lines.append(f"BREAK chain head: ledger head {'is empty' if head is None else 'differs'} from the last record")
+        reason = "the ledger has no chain head item" if head is None else "ledger head differs from the last record"
+        lines.append(f"BREAK chain head: {reason}")
     else:
         lines.append(f"OK    chain head matches the last record ({len(records)} records)")
     return ok, lines
