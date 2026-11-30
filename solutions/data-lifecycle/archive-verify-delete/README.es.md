@@ -75,7 +75,7 @@ El diseño del patrón se apoya en estos comportamientos.
 ### Puntos no comprobados
 - Duración y coste con muchos archivos. Rendimiento del sistema de archivos y latencia de los clientes con otros ajustes de concurrencia
 - Finalización de las restauraciones `Standard` y `Bulk` (solo se ejecutó `Expedited`)
-- Reintento ante `S3.SlowDownException` (no se observó el nombre que devuelve la integración SDK; puede darse una discrepancia del mismo tipo que el requisito previo 3)
+- Reintento ante un HTTP 503 `SlowDown` de S3 (no ocurrió en las ejecuciones). `SlowDown` no es un tipo de error del modelo de servicio de S3, y los dos errores no modelados vistos en ejecuciones reales (409 de una solicitud de restauración repetida y 412 de una condición previa no cumplida) llegaron ambos como `S3.S3Exception`. Por eso las tareas SDK de S3 reintentan `S3.S3Exception` junto a `S3.SlowDownException` (un 412 también se reintenta hasta 3 veces antes de que el archivo pase a `CHANGED`)
 - Copia y restauración de archivos de más de 50 GiB (solo se comprobó que quedan fuera de la selección, con un archivo disperso)
 - Volúmenes NTFS, usuarios distintos de root, segunda generación, Multi-AZ
 - Una vez, una ejecución unos 10 segundos después de restablecer el atime con `touch -d` no encontró candidatos. El 2026-11-28, ejecuciones 12 segundos y unos 5 minutos después del restablecimiento seleccionaron ambas los archivos, así que no se repitió. Se desconoce la causa

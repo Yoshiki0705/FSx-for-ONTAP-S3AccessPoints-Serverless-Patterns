@@ -438,7 +438,8 @@ class TestAccessDeniedDiagnosis:
         msg = access_denied_message("ListObjectsV2", "my-ap-ext-s3alias")
 
         lowered = msg.lower()
-        assert "two possible layers" in lowered
+        assert "three possible layers" in lowered
+        assert "file system user" in lowered and "parent directory" in lowered
         # 断定的な言い回しを禁止する
         for forbidden in (
             "this is an ad",

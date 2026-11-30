@@ -75,7 +75,7 @@ Der Entwurf des Musters stützt sich auf dieses Verhalten.
 ### Nicht geprüft
 - Dauer und Kosten bei vielen Dateien. Durchsatz des Dateisystems und Latenz der Clients bei anderen Nebenläufigkeitseinstellungen
 - Wartezeit bei `Standard`- und `Bulk`-Wiederherstellungen (nur `Expedited` wurde ausgeführt)
-- Wiederholung bei `S3.SlowDownException` (der von der SDK-Integration zurückgegebene Name wurde nicht beobachtet; eine Abweichung derselben Art wie bei Voraussetzung 3 ist möglich)
+- Wiederholung bei einem HTTP-503 `SlowDown` von S3 (in den Läufen nicht aufgetreten). `SlowDown` ist im S3-Dienstmodell kein Fehlertyp, und die beiden nicht modellierten Fehler aus echten Läufen (409 bei einer wiederholten Wiederherstellungsanfrage, 412 bei einer nicht erfüllten Vorbedingung) kamen beide als `S3.S3Exception` an. Die S3-SDK-Tasks wiederholen deshalb `S3.S3Exception` neben `S3.SlowDownException` (auch ein 412 wird bis zu 3-mal wiederholt, bevor die Datei `CHANGED` wird)
 - Kopieren und Wiederherstellen von Dateien über 50 GiB (geprüft wurde nur, dass sie mit einer Sparse-Datei aus der Auswahl ausgenommen werden)
 - NTFS-Volumes, Nicht-root-Benutzer, zweite Generation, Multi-AZ
 - Einmal lieferte ein Lauf rund 10 Sekunden nach dem Zurücksetzen der atime mit `touch -d` keine Kandidaten. Am 2026-11-28 wählten Läufe 12 Sekunden und etwa 5 Minuten nach dem Zurücksetzen beide die Dateien aus, der Fall trat also nicht erneut auf. Die Ursache ist nicht bekannt

@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 # docs/s3ap-authorization-model.md）。原因になるのは AP ポリシー側の明示的な拒否で、
 # その場合はエラー本文に with an explicit deny in a resource-based policy が入る。
 _ACCESS_DENIED_LAYERS = (
-    "AccessDenied has two possible layers here.\n"
+    "AccessDenied has three possible layers here.\n"
     "  1. AWS side — the IAM identity policy, or an explicit Deny in the Access Point "
     "policy. Note that the Resource ARN must be the Access Point form "
     "(arn:aws:s3:<region>:<account>:accesspoint/<name>[/object/*]); a bucket-style "
@@ -61,9 +61,16 @@ _ACCESS_DENIED_LAYERS = (
     "operation needs the SVM to reach its AD domain controllers. When they are "
     "unreachable, this call fails while IAM, the AP policy and the network are all "
     "correct.\n"
+    "  3. ONTAP file-system permissions — the Access Point acts as its file system "
+    "user (UNIX user or Windows user). That user needs the permission over the "
+    "file or directory itself: DeleteObject and PutObject need write access to the "
+    "parent directory, GetObject read access to the file. A non-root UNIX user "
+    "cannot delete a file in a root-owned directory with mode 755.\n"
     "To tell them apart, call HeadBucket on the same Access Point. HeadBucket only "
-    "checks the S3 metadata layer, so it succeeds in case 2 — a HeadBucket that "
-    "works alongside a failing data operation points at the file system, not IAM.\n"
+    "checks the S3 metadata layer, so it succeeds in cases 2 and 3 — a HeadBucket "
+    "that works alongside a failing data operation points at the file system, not "
+    "IAM. Then compare the owner and mode of the path with the Access Point's file "
+    "system user (case 3) before checking the domain controllers (case 2).\n"
     "For case 2, check DC reachability with shared.ad_health_check."
     "check_ad_dc_reachability(), or:\n"
     "  GET /api/protocols/cifs/domains?svm.name=<svm>&fields=discovered_servers\n"
