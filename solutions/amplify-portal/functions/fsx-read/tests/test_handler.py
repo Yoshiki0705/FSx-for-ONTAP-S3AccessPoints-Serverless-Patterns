@@ -288,3 +288,152 @@ def test_snapshot_listing_reports_the_aws_error_code(configured, monkeypatch) ->
 
     _use(monkeypatch, _Boom())
     assert mod.handler({"action": "listSnapshots"}, None)["error"] == "AccessDeniedException"
+
+
+OTHER_FS = "fs-0aaaaaaaaaaaaaaaa"
+CLUSTER_PEER_ARN = f"arn:aws:fsx:ap-northeast-1:123456789012:cluster-peer/{FS}/clusterpeer-0123456789abcdef0"
+SVM_PEER_ARN = f"arn:aws:fsx:ap-northeast-1:123456789012:svm-peer/{FS}/svm-0123456789abcdef0/svmpeer-0123456789abcdef0"
+
+
+class _FakePeers:
+    """Records Describe calls for both peer kinds; ``tagged`` lists ARNs with ManagedBy=portal."""
+
+    def __init__(self, cluster: list[dict], svm: list[dict], tagged: tuple[str, ...] = ()) -> None:
+        self.cluster = cluster
+        self.svm = svm
+        self.tagged = tagged
+        self.cluster_calls: list[dict] = []
+        self.svm_calls: list[dict] = []
+        self.tag_calls: list[str] = []
+
+    def describe_cluster_peers(self, **kwargs: object) -> dict:
+        self.cluster_calls.append(kwargs)
+        return {"ClusterPeers": self.cluster}
+
+    def describe_storage_virtual_machine_peers(self, **kwargs: object) -> dict:
+        self.svm_calls.append(kwargs)
+        return {"StorageVirtualMachinePeers": self.svm}
+
+    def list_tags_for_resource(self, ResourceARN: str) -> dict:  # noqa: N803 - boto3 name
+        self.tag_calls.append(ResourceARN)
+        if ResourceARN in self.tagged:
+            return {"Tags": [{"Key": "ManagedBy", "Value": "portal"}]}
+        return {"Tags": []}
+
+
+def _cluster_peer(file_system_id: str = FS, **extra: object) -> dict:
+    base = {
+        "ClusterPeerId": "clusterpeer-0123456789abcdef0",
+        "ResourceARN": CLUSTER_PEER_ARN,
+        "FileSystemId": file_system_id,
+        "Lifecycle": "FAILED",
+        "LifecycleTransitionReason": {
+            "Message": "peer failed",
+            "OntapError": {"Code": "1234567", "Message": "not reachable"},
+        },
+        "PeerClusterName": "onprem",
+        "PeerAddresses": ["198.51.100.10"],
+        "AllowedSvmMode": "SPECIFIED",
+        "AllowedSvmIds": ["svm-0123456789abcdef0"],
+        "PassphraseSecretArn": "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:fsx-peer-passphrase/x-AbCdEf",
+        "AuthenticationStatus": {"State": "ok", "InUse": "yes"},
+    }
+    base.update(extra)
+    return base
+
+
+def _svm_peer(file_system_id: str = FS, **extra: object) -> dict:
+    base = {
+        "StorageVirtualMachinePeerId": "svmpeer-0123456789abcdef0",
+        "ResourceARN": SVM_PEER_ARN,
+        "StorageVirtualMachineId": "svm-0123456789abcdef0",
+        "FileSystemId": file_system_id,
+        "Lifecycle": "FAILED",
+        "LifecycleTransitionReason": {"OntapError": {"Code": "9895996", "Message": "application refused"}},
+        "State": "PENDING",
+        "PeerSvmName": "svm_remote",
+        "PeerClusterName": "onprem",
+        "Applications": ["FILE_COPY"],
+    }
+    base.update(extra)
+    return base
+
+
+def test_cluster_peers_use_one_file_system_filter_and_drop_other_file_systems(configured, monkeypatch) -> None:
+    fake = _FakePeers([_cluster_peer(), _cluster_peer(OTHER_FS, ClusterPeerId="clusterpeer-0bbbbbbbbbbbbbbbb")], [])
+    _use(monkeypatch, fake)
+    out = mod.handler({"action": "listClusterPeers"}, None)
+    # One filter, never two: combined filters did not narrow DescribeSnapshots (measured).
+    assert fake.cluster_calls == [{"Filters": [{"Name": "file-system-id", "Values": [FS]}]}]
+    assert [p["id"] for p in out["clusterPeers"]] == ["clusterpeer-0123456789abcdef0"]
+    assert fake.tag_calls == [CLUSTER_PEER_ARN]
+
+
+def test_cluster_peer_rows_keep_the_ontap_error_as_returned(configured, monkeypatch) -> None:
+    _use(monkeypatch, _FakePeers([_cluster_peer()], [], tagged=(CLUSTER_PEER_ARN,)))
+    peer = mod.handler({"action": "listClusterPeers"}, None)["clusterPeers"][0]
+    assert peer["reason"] == {"message": "peer failed", "ontapCode": "1234567", "ontapMessage": "not reachable"}
+    assert peer["managedByPortal"] is True
+    assert peer["allowedSvmMode"] == "SPECIFIED"
+    assert peer["peerAddresses"] == ["198.51.100.10"]
+    assert peer["passphraseSecretArn"].endswith("-AbCdEf")
+
+
+def test_svm_peers_use_one_file_system_filter_and_drop_other_file_systems(configured, monkeypatch) -> None:
+    fake = _FakePeers([], [_svm_peer(), _svm_peer(OTHER_FS, StorageVirtualMachinePeerId="svmpeer-0bbbbbbbbbbbbbbbb")])
+    _use(monkeypatch, fake)
+    out = mod.handler({"action": "listSvmPeers"}, None)
+    assert fake.svm_calls == [{"Filters": [{"Name": "file-system-id", "Values": [FS]}]}]
+    assert [p["id"] for p in out["svmPeers"]] == ["svmpeer-0123456789abcdef0"]
+    assert out["svmPeers"][0]["managedByPortal"] is False
+    assert out["svmPeers"][0]["reason"]["ontapCode"] == "9895996"
+    assert out["svmPeers"][0]["applications"] == ["FILE_COPY"]
+
+
+def test_peer_lists_ignore_a_caller_supplied_file_system(configured, monkeypatch) -> None:
+    fake = _FakePeers([_cluster_peer()], [_svm_peer()])
+    _use(monkeypatch, fake)
+    mod.handler({"action": "listClusterPeers", "fileSystemId": OTHER_FS}, None)
+    mod.handler({"action": "listSvmPeers", "fileSystemId": OTHER_FS}, None)
+    assert fake.cluster_calls[0]["Filters"][0]["Values"] == [FS]
+    assert fake.svm_calls[0]["Filters"][0]["Values"] == [FS]
+
+
+def test_peer_lists_read_nothing_when_no_file_system_is_configured(monkeypatch) -> None:
+    monkeypatch.setattr(mod, "FILE_SYSTEM_ID", "")
+    fake = _FakePeers([_cluster_peer()], [_svm_peer()])
+    _use(monkeypatch, fake)
+    assert mod.handler({"action": "listClusterPeers"}, None) == {
+        "configured": False,
+        "reason": "FSX_FILE_SYSTEM_ID is not set; set fsxFileSystemId in portal-config.ts",
+        "clusterPeers": [],
+    }
+    assert mod.handler({"action": "listSvmPeers"}, None)["configured"] is False
+    assert fake.cluster_calls == [] and fake.svm_calls == []
+
+
+def test_a_failed_tag_read_leaves_the_row_with_an_unknown_owner(configured, monkeypatch) -> None:
+    class _NoTags(_FakePeers):
+        def list_tags_for_resource(self, ResourceARN: str) -> dict:  # noqa: N803 - boto3 name
+            raise RuntimeError("denied")
+
+    _use(monkeypatch, _NoTags([_cluster_peer()], []))
+    out = mod.handler({"action": "listClusterPeers"}, None)
+    assert out["clusterPeers"][0]["managedByPortal"] is None
+
+
+def test_peer_list_errors_and_an_old_sdk_are_named(configured, monkeypatch) -> None:
+    class _Boom:
+        def describe_cluster_peers(self, **_: object) -> dict:
+            err = RuntimeError("denied")
+            err.response = {"Error": {"Code": "AccessDeniedException"}}  # type: ignore[attr-defined]
+            raise err
+
+    _use(monkeypatch, _Boom())
+    assert mod.handler({"action": "listClusterPeers"}, None)["error"] == "AccessDeniedException"
+
+    class _OldSdk:
+        pass
+
+    _use(monkeypatch, _OldSdk())
+    assert mod.handler({"action": "listSvmPeers"}, None)["error"] == "SdkTooOld"

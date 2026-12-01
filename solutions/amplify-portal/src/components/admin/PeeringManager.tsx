@@ -4,6 +4,7 @@ import { useTranslation } from "../../i18n";
 import { errorMessage } from "../../lib/portalQuery";
 import { adminMutate, adminQuery, type DispatchCall } from "../../lib/dispatch";
 import { Icon } from "../Icon";
+import { FsxPeerManager } from "./FsxPeerManager";
 
 interface InterclusterLif {
   name: string;
@@ -547,6 +548,7 @@ export function PeeringManager() {
           )}
         </>
       )}
+      <FsxPeerManager />
     </div>
   );
 }

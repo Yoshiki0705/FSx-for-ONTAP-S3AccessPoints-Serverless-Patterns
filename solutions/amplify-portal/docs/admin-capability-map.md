@@ -44,7 +44,7 @@ ONTAP のバージョン管理、ノード、ディスク・シェルフは **AW
 | FlexCache・FlexClone | ONTAP CLI / REST API（FlexClone は 2026-11-23 以降 FSx API でも可） | 実装済み。S3 Access Points 付きのクローンは、`clone-with-s3ap.yaml` の Provision ステートマシンを呼ぶ形でも作成できる（`storage-admin` のみ。`fsxCloneProvisionStateMachineArn` と root 以外の `fsxCloneFileSystemUser` が必要） |
 | レプリケーション（SnapMirror）の状態確認と運用操作 | ONTAP CLI / REST API（2026-11-23 以降は FSx コンソール・API・CloudFormation でも可） | 実装済み。状態は FSx API の読み取り表示も併記（`fsxFileSystemId` を設定したとき。操作は ONTAP REST のまま） |
 | ウイルススキャン（Vscan）・FPolicy の設定 | ONTAP CLI / REST API | 実装済み |
-| クラスターピア・SVM ピア | ONTAP CLI / REST API（2026-11-23 以降は FSx コンソール・API でも可） | 実装済み |
+| クラスターピア・SVM ピア | ONTAP CLI / REST API（2026-11-23 以降は FSx コンソール・API でも可） | 実装済み。FSx API 版は `peering-admin` グループだけが作成・削除でき、`fsxPeerAllowedCidrs` と `fsxPeerPassphraseKmsKeyArn` が要る（`storage-admin` は一覧のみ） |
 | ノード・ライセンス・LIF・プロトコルサービス・DNS・ジョブ | ONTAP CLI / REST API | 実装済み（参照） |
 | 長期のメトリクス蓄積・容量トレンド分析 | Amazon CloudWatch / ONTAP REST API | 本リポジトリの `operations/` パターン |
 | ファイルアクセス監査の集約・異常検知 | FPolicy → EventBridge → 本リポジトリのパターン | `solutions/event-driven/fpolicy/` |

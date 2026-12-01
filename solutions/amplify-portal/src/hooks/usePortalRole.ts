@@ -32,6 +32,7 @@ import {
   PORTAL_ROLES,
   ROLE_AUDITOR,
   ROLE_CONTRIBUTOR,
+  ROLE_PEERING_ADMIN,
   ROLE_STORAGE_ADMIN,
   SCOPE_EXTERNAL,
   type PortalRole,
@@ -55,6 +56,14 @@ export type PortalCapabilities = {
   isExternal: boolean;
   /** True when the account is a `storage-admin`. */
   isAdmin: boolean;
+  /**
+   * Create, change and delete cluster peers and SVM peers through the FSx API.
+   *
+   * Only `peering-admin`; `storage-admin` is deliberately not enough, because a cluster
+   * peer is an entry to an ONTAP cluster outside this AWS account. Not tied to
+   * `enforceRoles`: `fsxPeerMutation` names the group unconditionally.
+   */
+  canManagePeers: boolean;
   /**
    * Upload, rename, move, trash, folder creation -- and folder download, because
    * `folderMutation` assembles a ZIP and carries the same rule as the other writes.
@@ -120,6 +129,7 @@ export function capabilitiesFromGroups(groups: string[]): PortalCapabilities {
     roles: [...roles],
     isExternal,
     isAdmin: groups.includes(ROLE_STORAGE_ADMIN),
+    canManagePeers: groups.includes(ROLE_PEERING_ADMIN),
     canWrite: !enforceRoles || holdsAny(WRITE_ROLES),
     canAudit: !enforceRoles || holdsAny(AUDIT_ROLES),
     canShareLinks: !isExternal || roleAllowsShareLinks,

@@ -56,7 +56,7 @@ Rows marked "ONTAP CLI / REST API" name how the operation is performed without t
 | FlexCache, FlexClone | ONTAP CLI / REST API (FlexClone also through the FSx API since 2026-11-23) | Implemented. A clone with S3 Access Points can also be created by calling the Provision state machine of `clone-with-s3ap.yaml` (`storage-admin` only; needs `fsxCloneProvisionStateMachineArn` and a non-root `fsxCloneFileSystemUser`) |
 | Replication (SnapMirror) status and operations | ONTAP CLI / REST API (also the FSx console, API and CloudFormation since 2026-11-23) | Implemented. Status is also shown read-only through the FSx API (when `fsxFileSystemId` is set; operations stay on ONTAP REST) |
 | Virus scanning (Vscan) and FPolicy configuration | ONTAP CLI / REST API | Implemented |
-| Cluster peers, SVM peers | ONTAP CLI / REST API (also the FSx console and API since 2026-11-23) | Implemented |
+| Cluster peers, SVM peers | ONTAP CLI / REST API (also the FSx console and API since 2026-11-23) | Implemented. The FSx API version can be created and deleted only by the `peering-admin` group and needs `fsxPeerAllowedCidrs` and `fsxPeerPassphraseKmsKeyArn` (`storage-admin` can only list) |
 | Nodes, licences, LIFs, protocol services, DNS, jobs | ONTAP CLI / REST API | Implemented (read) |
 | Long-term metric retention, capacity trend analysis | Amazon CloudWatch / ONTAP REST API | The `operations/` patterns in this repository |
 | File access audit aggregation and anomaly detection | FPolicy → EventBridge → patterns in this repository | `solutions/event-driven/fpolicy/` |

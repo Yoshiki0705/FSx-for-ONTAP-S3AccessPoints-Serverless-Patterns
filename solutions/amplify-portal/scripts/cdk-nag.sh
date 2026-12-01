@@ -94,6 +94,17 @@ else
   NAG_CLONE_STATE_MACHINE_ARN="arn:aws:states:ap-northeast-1:123456789012:stateMachine:example-provision"
   NAG_CLONE_FILE_SYSTEM_USER="portal-clone"
 fi
+# The peer write function's role only has its create statements (peer, secret, key) when both
+# an allow list and a key ARN are configured. Fixed placeholders (a documentation range and a
+# placeholder key) put the role in the baseline the same way on every machine. With
+# CDK_NAG_KEEP_CONFIG=1 the operator's own values are used, or these when theirs are unset.
+if [ "${CDK_NAG_KEEP_CONFIG:-0}" = "1" ]; then
+  NAG_PEER_ALLOWED_CIDRS="${FSX_PEER_ALLOWED_CIDRS:-198.51.100.0/24}"
+  NAG_PEER_KMS_KEY_ARN="${FSX_PEER_PASSPHRASE_KMS_KEY_ARN:-arn:aws:kms:ap-northeast-1:123456789012:key/00000000-0000-0000-0000-000000000000}"
+else
+  NAG_PEER_ALLOWED_CIDRS="198.51.100.0/24"
+  NAG_PEER_KMS_KEY_ARN="arn:aws:kms:ap-northeast-1:123456789012:key/00000000-0000-0000-0000-000000000000"
+fi
 rm -rf "$OUTDIR"
 mkdir -p "$OUTDIR"
 
@@ -103,6 +114,8 @@ CDK_NAG=1 \
 FSX_FILE_SYSTEM_ID="$NAG_FSX_FILE_SYSTEM_ID" \
 FSX_CLONE_PROVISION_STATE_MACHINE_ARN="$NAG_CLONE_STATE_MACHINE_ARN" \
 FSX_CLONE_FILE_SYSTEM_USER="$NAG_CLONE_FILE_SYSTEM_USER" \
+FSX_PEER_ALLOWED_CIDRS="$NAG_PEER_ALLOWED_CIDRS" \
+FSX_PEER_PASSPHRASE_KMS_KEY_ARN="$NAG_PEER_KMS_KEY_ARN" \
 CDK_OUTDIR="$OUTDIR" \
 CDK_CONTEXT_JSON="{\"amplify-backend-name\":\"$BACKEND_NAME\",\"amplify-backend-namespace\":\"$BACKEND_NAMESPACE\",\"amplify-backend-type\":\"sandbox\"}" \
   npx tsx amplify/backend.ts > "$OUTDIR/synth.log" 2>&1

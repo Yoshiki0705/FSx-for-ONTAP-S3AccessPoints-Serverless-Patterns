@@ -562,8 +562,8 @@ COUNT_PHRASINGS = {
         "**7 operations optimization patterns (OPS1-OPS7)**",
         "├── operations/             # Operational optimization patterns (7, all built)",
     ),
-    "pytest-files": (360, "~5,000 Python tests across 360 files", None),
-    "vitest-files": (45, "~550 vitest tests across 45 files", None),
+    "pytest-files": (361, "~5,000 Python tests across 361 files", None),
+    "vitest-files": (46, "~550 vitest tests across 46 files", None),
 }
 
 _COUNT_CASES = [

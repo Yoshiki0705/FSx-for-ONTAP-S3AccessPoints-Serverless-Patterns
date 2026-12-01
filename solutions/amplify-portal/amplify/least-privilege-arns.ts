@@ -35,6 +35,8 @@
  *   `s3:ListAllMyBuckets` is an account-level operation.
  */
 
+import { isIP } from "node:net";
+
 /** The deployment an ARN is built for. Pass the CDK pseudo-parameters. */
 export interface Deployment {
   partition: string;
@@ -182,14 +184,78 @@ export function fsxSnapmirrorRelationshipArns(
 ): string[] {
   return [`${fsxArnPrefix(deployment)}:snapmirror-relationship/${fileSystemId}/*/*`];
 }
+/** Cluster peers of the file system. */
+export function fsxClusterPeerArns(fileSystemId: string, deployment: Deployment): string[] {
+  return [`${fsxArnPrefix(deployment)}:cluster-peer/${fileSystemId}/*`];
+}
+/** SVM peers of the file system (the ARN carries the local SVM and the peer ID). */
+export function fsxSvmPeerArns(fileSystemId: string, deployment: Deployment): string[] {
+  return [`${fsxArnPrefix(deployment)}:svm-peer/${fileSystemId}/*/*`];
+}
 /** Cluster peers and SVM peers of the file system, with the file system's own ARN. */
 export function fsxPeerArns(fileSystemId: string, deployment: Deployment): string[] {
-  const prefix = fsxArnPrefix(deployment);
   return [
     fsxFileSystemArn(fileSystemId, deployment),
-    `${prefix}:cluster-peer/${fileSystemId}/*`,
-    `${prefix}:svm-peer/${fileSystemId}/*/*`,
+    ...fsxClusterPeerArns(fileSystemId, deployment),
+    ...fsxSvmPeerArns(fileSystemId, deployment),
   ];
+}
+/** The prefix every passphrase secret the portal creates starts with. Mirrored in `functions/fsx-peer-write`. */
+export const FSX_PEER_SECRET_PREFIX = "fsx-peer-passphrase/";
+/**
+ * The passphrase secrets the portal may create and delete: the fixed name prefix and nothing else.
+ *
+ * Secrets Manager appends six characters to the name, but the portal's names end in a
+ * random part of their own, so the wildcard after the prefix covers both.
+ */
+export function fsxPeerPassphraseSecretArns(deployment: Deployment): string[] {
+  const { partition, region, account } = deployment;
+  return [`arn:${partition}:secretsmanager:${region}:${account}:secret:${FSX_PEER_SECRET_PREFIX}*`];
+}
+/** The configuration of the peering screen (screen 4). Both may be empty. */
+export interface FsxPeerConfig {
+  allowedCidrs: string[];
+  passphraseKmsKeyArn: string;
+}
+const KMS_KEY_ARN =
+  /^arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})$/;
+/**
+ * Whether the peering screen's configuration has a shape the handler accepts.
+ *
+ * Unset is not a problem: with an empty allow list or no key the screen reports "not
+ * configured", the function refuses every create, and the role gets no create permission, so
+ * the other FSx screens keep working. What is refused is a value that would widen the
+ * allow list or point at the wrong kind of key: a `/0` network, a CIDR that does not parse,
+ * or a key given as an alias or an ID (an IAM `Resource` cannot name an alias).
+ *
+ * @param config The configured `fsxPeer*` values.
+ * @returns The reason, or `undefined` when the configuration is acceptable.
+ */
+export function fsxPeerConfigProblem(config: FsxPeerConfig): string | undefined {
+  for (const raw of config.allowedCidrs) {
+    const cidr = raw.trim();
+    const [address, length, ...rest] = cidr.split("/");
+    const family = isIP(address ?? "");
+    const max = family === 4 ? 32 : 128;
+    const bits = Number(length);
+    if (
+      family === 0 ||
+      rest.length > 0 ||
+      !/^\d{1,3}$/.test(length ?? "") ||
+      bits > max ||
+      (address ?? "").includes("%")
+    ) {
+      return `fsxPeerAllowedCidrs entry "${cidr}" is not a CIDR such as 198.51.100.0/24`;
+    }
+    if (bits === 0) {
+      return `fsxPeerAllowedCidrs entry "${cidr}" allows every address; name the peer cluster's intercluster LIF range`;
+    }
+  }
+  const key = config.passphraseKmsKeyArn.trim();
+  if (key && !KMS_KEY_ARN.test(key)) {
+    return `fsxPeerPassphraseKmsKeyArn "${key}" is not a KMS key ARN (arn:aws:kms:<region>:<account>:key/<id>); an alias cannot be used`;
+  }
+  return undefined;
 }
 /**
  * The Athena workgroup this deployment queries through.

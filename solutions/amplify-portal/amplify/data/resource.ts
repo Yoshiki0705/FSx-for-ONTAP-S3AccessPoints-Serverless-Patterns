@@ -302,6 +302,21 @@ const schema = a.schema({
         entry: "./resolvers/fsx-clone-dispatch.js",
       })
     ),
+  // Cluster peers and SVM peers (screen 4). A cluster peer is an entry to an ONTAP cluster
+  // outside this AWS account, so creating, changing and deleting peers is `peering-admin` only
+  // and `storage-admin` is NOT named here. Listing is fsxReadQuery, which names both groups.
+  // Actions: createClusterPeer, createSvmPeer, updateSvmPeer, deleteClusterPeer, deleteSvmPeer
+  fsxPeerMutation: a
+    .mutation()
+    .arguments({ action: a.string().required(), params: a.json() })
+    .returns(a.json())
+    .authorization((allow) => [allow.groups(["peering-admin"])])
+    .handler(
+      a.handler.custom({
+        dataSource: "FsxPeerWriteLambdaDataSource",
+        entry: "./resolvers/fsx-peer-dispatch.js",
+      })
+    ),
   arpQuery: a
     .query()
     .arguments({ action: a.string().required(), params: a.json() })
