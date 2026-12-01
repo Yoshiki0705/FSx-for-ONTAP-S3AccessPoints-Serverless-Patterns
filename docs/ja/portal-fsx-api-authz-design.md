@@ -151,7 +151,7 @@ FSx API を呼ぶ Lambda は VPC に入れません。管理エンドポイン�
 - 作成の権限（`CreateClusterPeer`、`CreateStorageVirtualMachinePeer`、`TagResource`、Secrets Manager と KMS）は、`fsxPeerAllowedCidrs` と `fsxPeerPassphraseKmsKeyArn` の両方が設定されたときだけロールに付きます。どちらかが未設定なら、作成の応答は `configured: false` で、ほかの画面は影響を受けません。
 - SVM ピアのアプリケーションは `SNAPMIRROR` と `FLEXCACHE` だけを受けます。`FILE_COPY` と `LUN_COPY` は、別のクラスターとのピアで ONTAP がエラー 9895996 で拒否した実測（[Playbook のノート](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-protection/notes/console-snapmirror-and-snapshot-policies-use-unpublished-api-operations.md)）に合わせて外しています。SVM ピアは宛先側のファイルシステムからも作る必要があった実測（[同 Playbook のノート](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-protection/notes/console-snapmirror-needs-the-svm-peer-on-the-destination-side.md)）を、画面の説明に書いています。
 - ONTAP のエラーコードは、`LifecycleTransitionReason` の値をそのまま一覧に出します。
-- UI は、既存の ONTAP REST の画面（`PeeringManager`）の下に並べました。`usePortalRole` の `canManagePeers`（`peering-admin` グループ）が真のときだけ、作成と削除の操作が出ます。ポータルの「リソース管理」の節は `storage-admin` にだけ見えるため、`peering-admin` だけのアカウントはこの画面を開けません（`storage-admin` との兼任が前提。未解決）。 <!-- allow:not-a-claim: describes what this app permits, not a vendor limit -->
+- UI は、既存の ONTAP REST の画面（`PeeringManager`）の下に並べました。`usePortalRole` の `canManagePeers`（`peering-admin` グループ）が真のときだけ、作成と削除の操作が出ます。ポータルの「リソース管理」の節は `storage-admin` にだけ見えるため、`peering-admin` だけのアカウントはこの画面を開けません（当面は `storage-admin` との兼任が前提。表示条件の修正は別の PR で行う、2026-12-01 の決定）。 <!-- allow:not-a-claim: describes what this app permits, not a vendor limit -->
 
 ### 画面 5: バケットとのコピー
 | 項目 | 内容 |
@@ -250,7 +250,7 @@ VPC 内の Lambda と `fsxadmin` 相当のシークレットは、これらの�
 - `fsx:ParentVolumeId` と `fsx:StorageVirtualMachineId` が ONTAP のクローン作成で評価されるか
 - `CreateClusterPeer` の `PassphraseSecretArn` のシークレットに、呼び出し元のロールと FSx の側それぞれが何の権限を要するか
   - 実装では、呼び出し元のロールに `kms:GenerateDataKey`、`kms:Encrypt`、`kms:Decrypt`、`kms:DescribeKey` を、設定したキーに限り、`kms:ViaService` を Secrets Manager に絞って付けました。この 4 つが `CreateSecret` に過不足ないかは、実機で確かめていません（Secrets Manager のキーポリシーの例を根拠にした仮定）。
-  - FSx の側は、Playbook の実測でコンソール経由では、キーポリシーに `fsx.amazonaws.com` の `kms:Decrypt` と `kms:DescribeKey`、シークレットのリソースポリシーに `fsx.amazonaws.com` の `secretsmanager:GetSecretValue` と `DescribeSecret` を足した構成が通りました。ポータルはこのどちらも作りません（`PutResourcePolicy` を持たず、キーポリシーはポータルの外の持ち物）。ポータルが作るシークレットでこの構成が要るかは未確認です。要る場合は、キーポリシーとシークレットのリソースポリシーを運用側で用意します。
+  - FSx の側は、Playbook の実測でコンソール経由では、キーポリシーに `fsx.amazonaws.com` の `kms:Decrypt` と `kms:DescribeKey`、シークレットのリソースポリシーに `fsx.amazonaws.com` の `secretsmanager:GetSecretValue` と `DescribeSecret` を足した構成が通りました。ポータルはこのどちらも作りません（`PutResourcePolicy` を持たず、キーポリシーはポータルの外の持ち物）。ポータルが作るシークレットでこの構成が要るかは未確認です。**決定（2026-12-01、プロジェクトの持ち主）: 実機で `PassphraseSecretArn is not accessible` が出た場合は、ポータルのロールに、`fsx-peer-passphrase/` で始まるシークレットに限った `secretsmanager:PutResourcePolicy` を足し、作成したシークレットに FSx の読み取りを許すリソースポリシーを付けます。** キーポリシーはキーの持ち主が用意します。
 - `ManagedBy=portal` のタグを `CreateClusterPeer` と `CreateStorageVirtualMachinePeer` の `Tags` で付けたときに、`fsx:TagResource` の `aws:RequestTag` 条件が評価されるか、同じくシークレットの作成で評価されるか（スナップショットの設計と同じ前提で、ピアでは未測定）
 - `DescribeClusterPeers` と `DescribeStorageVirtualMachinePeers` が `Tags` を返すか（ポータルは `ListTagsForResource` で読む）
 - 各 API の CloudTrail の eventName と、`ClientRequestToken` に相当する項目があるかどうか
