@@ -16,6 +16,7 @@
 | 運用でコストと容量を下げる | [operations/](../operations/) の OPS1-7 |
 | 利用者にブラウザから使わせる | [ファイルポータル](../solutions/amplify-portal/) |
 | **2026-11 のアップデート（サーバー側コピー、スナップショット・クローン・SnapMirror の AWS 管理）を設計に反映する** | [アップデートと反映案](ja/fsx-ontap-2026-11-updates.md) / [EN](en/fsx-ontap-2026-11-updates.md)、テンプレートは [fsx-native-data-management](../infrastructure/fsx-native-data-management/) |
+| **ファイルポータルの画面を ONTAP REST から FSx API へ移す設計（認可、IAM、監査、PR 分割）を読む** | [設計案](ja/portal-fsx-api-authz-design.md) / [EN](en/portal-fsx-api-authz-design.md) |
 | 実際に踏んだ罠を引く | [作業別のノート](#作業別のノートdocsagent) |
 
 ## 関連プロジェクト
