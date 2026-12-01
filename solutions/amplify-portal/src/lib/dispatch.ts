@@ -132,6 +132,9 @@ export const adminMutate = <T,>(call: DispatchCall<"adminMutation">) =>
 /** Read-only views through the Amazon FSx API (`functions/fsx-read`). */
 export const fsxReadQuery = <T,>(call: DispatchCall<"fsxReadQuery">) =>
   dispatchFor<T, "fsxReadQuery">("fsxReadQuery", call);
+/** Snapshot create and delete through the Amazon FSx API (`functions/fsx-snapshot-write`). */
+export const fsxSnapshotMutate = <T,>(call: DispatchCall<"fsxSnapshotMutation">) =>
+  dispatchFor<T, "fsxSnapshotMutation">("fsxSnapshotMutation", call);
 export const arpQuery = <T,>(call: DispatchCall<"arpQuery">) => dispatchFor<T, "arpQuery">("arpQuery", call);
 export const arpMutate = <T,>(call: DispatchCall<"arpMutation">) => dispatchFor<T, "arpMutation">("arpMutation", call);
 export const protectionQuery = <T,>(call: DispatchCall<"protectionQuery">) =>

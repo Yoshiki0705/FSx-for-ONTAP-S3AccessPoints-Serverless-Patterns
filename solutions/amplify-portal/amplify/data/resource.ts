@@ -249,7 +249,7 @@ const schema = a.schema({
   // Its own endpoint and function rather than another action on `adminQuery`: that one
   // reaches the ONTAP credential, and this one must stay unable to. Same group as the
   // SnapMirror panel it sits beside.
-  // Actions: listSnapmirrorRelationships
+  // Actions: listSnapmirrorRelationships, listSnapshots
   // =========================================================================
   fsxReadQuery: a
     .query()
@@ -260,6 +260,20 @@ const schema = a.schema({
       a.handler.custom({
         dataSource: "FsxReadLambdaDataSource",
         entry: "./resolvers/fsx-read-dispatch.js",
+      })
+    ),
+  // Snapshot writes through the FSx API (screen 2). Its own endpoint, function and role,
+  // apart from fsxReadQuery: reading must not be able to change state. Only storage-admin.
+  // Actions: createSnapshot, deleteSnapshot
+  fsxSnapshotMutation: a
+    .mutation()
+    .arguments({ action: a.string().required(), params: a.json() })
+    .returns(a.json())
+    .authorization((allow) => [allow.groups(["storage-admin"])])
+    .handler(
+      a.handler.custom({
+        dataSource: "FsxSnapshotWriteLambdaDataSource",
+        entry: "./resolvers/fsx-snapshot-dispatch.js",
       })
     ),
   arpQuery: a

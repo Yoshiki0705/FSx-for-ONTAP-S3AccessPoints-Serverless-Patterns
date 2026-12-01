@@ -58,6 +58,7 @@ HANDLER_MAPS = {
     "thumbnails": "ThumbnailsActionParams",
     "platform-discovery": "PlatformDiscoveryActionParams",
     "fsx-read": "FsxReadActionParams",
+    "fsx-snapshot-write": "FsxSnapshotWriteActionParams",
 }
 
 # Parameter name -> branded type. A branded type is a string or number that plain

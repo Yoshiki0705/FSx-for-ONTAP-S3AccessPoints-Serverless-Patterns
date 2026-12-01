@@ -14,6 +14,7 @@ import { useStorageAdmin } from "../hooks/useStorageAdmin";
 import { OntapFailureNotice } from "./OntapFailureNotice";
 import { SnaplockConfirmDialog } from "./SnaplockConfirmDialog";
 import { VolumeScopeBadge } from "./VolumeScopeBadge";
+import { FsxSnapshotManager } from "./admin/FsxSnapshotManager";
 import { SvmSelector } from "./admin/SvmSelector";
 import { PlatformSelector } from "./admin/PlatformSelector";
 import { VolumeSelector } from "./admin/VolumeSelector";
@@ -476,6 +477,10 @@ export function VersionHistory({ mode = "browse" }: { mode?: "browse" | "diff" }
           </div>
         </div>
       )}
+
+      {/* Listing, creating and deleting through the FSx API. storage-admin only: both of its
+          endpoints refuse everyone else, so the section would only show errors. */}
+      {mode === "browse" && isStorageAdmin === true && <FsxSnapshotManager />}
 
       <div className="version-history-footer">
         <small>{t("snapshotsFooterNote")}</small>

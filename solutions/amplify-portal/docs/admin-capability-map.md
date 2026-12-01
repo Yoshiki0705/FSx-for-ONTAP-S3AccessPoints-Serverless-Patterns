@@ -39,7 +39,7 @@ ONTAP のバージョン管理、ノード、ディスク・シェルフは **AW
 | ボリューム・Qtree・クォータの日常運用 | ONTAP CLI / REST API | 実装済み |
 | NAS アクセス制御（エクスポートポリシー、SMB 共有） | ONTAP CLI / REST API | 実装済み |
 | ID マッピング（Windows ↔ UNIX）、SMB ローカルユーザー | ONTAP CLI / REST API | 実装済み |
-| スナップショット・SnapLock・改ざん防止 | ONTAP CLI / REST API | 実装済み |
+| スナップショット・SnapLock・改ざん防止 | ONTAP CLI / REST API | 実装済み。スナップショットの一覧・作成・削除は FSx API でも可（`fsxFileSystemId` が必須。削除はポータルが作成したものだけ。ロックは ONTAP REST のまま） |
 | ランサムウェア検知（ARP/AI）の確認と対処 | ONTAP CLI / REST API | 実装済み |
 | FlexCache・FlexClone | ONTAP CLI / REST API（FlexClone は 2026-11-23 以降 FSx API でも可） | 実装済み |
 | レプリケーション（SnapMirror）の状態確認と運用操作 | ONTAP CLI / REST API（2026-11-23 以降は FSx コンソール・API・CloudFormation でも可） | 実装済み。状態は FSx API の読み取り表示も併記（`fsxFileSystemId` を設定したとき。操作は ONTAP REST のまま） |

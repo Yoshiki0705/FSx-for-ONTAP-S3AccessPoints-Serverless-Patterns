@@ -8,6 +8,9 @@ function with its own role (docs/ja/portal-fsx-api-authz-design.md).
 Actions:
     listSnapmirrorRelationships - SnapMirror relationships whose destination is on the
         configured file system, from ``DescribeSnapmirrorRelationships``.
+    listSnapshots - Snapshots of the configured file system (optionally one volume), from
+        ``DescribeSnapshots``. Each row says whether the portal created it (``ManagedBy``
+        tag) and whether it is locked, so the screen can show why a delete is refused.
 
 Environment:
     FSX_FILE_SYSTEM_ID: The file system (fs-...) the screens operate on. Unset makes
@@ -18,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from typing import Any
 
 import boto3
@@ -37,6 +41,11 @@ _FSX_TIMEOUTS = BotoConfig(
 )
 
 _MAX_PAGES = 20
+
+# The tag the write function puts on every snapshot it creates, and the only ones it deletes.
+MANAGED_BY_TAG = "ManagedBy"
+MANAGED_BY_VALUE = "portal"
+_VOLUME_ID = re.compile(r"^fsvol-[0-9a-f]{17}$")
 
 
 def _client() -> Any:
@@ -114,6 +123,117 @@ def _list_snapmirror_relationships() -> dict[str, Any]:
     }
 
 
+def _snapshot_filters(file_system_id: str, volume_id: str) -> list[dict[str, Any]]:
+    """Build the DescribeSnapshots filter: one filter, never two.
+
+    Measured 2026-12-01 against FSx for ONTAP: ``file-system-id`` together with
+    ``volume-id`` returned the file system's snapshots on every volume, not the
+    intersection. So a volume is listed by ``volume-id`` alone, after the caller has
+    checked that the volume belongs to the configured file system, and the result is
+    filtered again by ``VolumeId``. Without a volume, ``file-system-id`` alone keeps the
+    call to one file system; ``DescribeSnapshots`` defines no resource type, so IAM cannot.
+    """
+    if volume_id:
+        return [{"Name": "volume-id", "Values": [volume_id]}]
+    return [{"Name": "file-system-id", "Values": [file_system_id]}]
+
+
+def _volume_in_file_system(client: Any, volume_id: str, file_system_id: str) -> bool:
+    """True when the volume exists and belongs to the configured file system."""
+    volumes = client.describe_volumes(VolumeIds=[volume_id]).get("Volumes", [])
+    return bool(volumes) and volumes[0].get("FileSystemId") == file_system_id
+
+
+def _describe_snapshots(client: Any, file_system_id: str, volume_id: str) -> list[dict[str, Any]]:
+    """Return the snapshots of the file system, or of one of its volumes, following pages."""
+    snapshots: list[dict[str, Any]] = []
+    token: str | None = None
+    for _ in range(_MAX_PAGES):
+        request: dict[str, Any] = {"Filters": _snapshot_filters(file_system_id, volume_id)}
+        if token:
+            request["NextToken"] = token
+        response = client.describe_snapshots(**request)
+        snapshots.extend(response.get("Snapshots", []))
+        token = response.get("NextToken")
+        if not token:
+            break
+    else:
+        logger.warning("Snapshot listing stopped after %d pages", _MAX_PAGES)
+    if volume_id:
+        snapshots = [s for s in snapshots if s.get("VolumeId") == volume_id]
+    return snapshots
+
+
+def _portal_tag(client: Any, resource_arn: str) -> bool:
+    """Whether the resource carries ``ManagedBy=portal``.
+
+    Read with ``ListTagsForResource`` because ``DescribeSnapshots`` did not return the
+    ``Tags`` of FSx for ONTAP snapshots (measured 2026-12-01: ``Tags`` absent on a
+    snapshot that ``ListTagsForResource`` showed as tagged).
+    """
+    tags = client.list_tags_for_resource(ResourceARN=resource_arn).get("Tags", [])
+    return any(t.get("Key") == MANAGED_BY_TAG and t.get("Value") == MANAGED_BY_VALUE for t in tags)
+
+
+def _iso(value: Any) -> str:
+    """Render a boto3 datetime (or nothing) as an ISO 8601 string."""
+    return value.isoformat() if hasattr(value, "isoformat") else str(value or "")
+
+
+def _shape_snapshot(item: dict[str, Any], managed_by_portal: bool | None) -> dict[str, Any]:
+    """Reduce one snapshot to the fields the screen shows.
+
+    ``locked`` is true when ONTAP reports an expiry or a snapshot-lock expiry. The FSx
+    response carries no separate lock flag, so this is the closest signal it offers; the
+    write function refuses on the same signal.
+    """
+    ontap = item.get("OntapConfiguration") or {}
+    expiry = _iso(ontap.get("ExpiryTime"))
+    lock_expiry = _iso(ontap.get("SnaplockExpiryTime"))
+    return {
+        "id": item.get("SnapshotId", ""),
+        "name": item.get("Name", ""),
+        "volumeId": item.get("VolumeId", ""),
+        "lifecycle": item.get("Lifecycle", ""),
+        "creationTime": _iso(item.get("CreationTime")),
+        # None when tags were not read (listing without a volume): one call per snapshot
+        # across the whole file system is not worth it for a column.
+        "managedByPortal": managed_by_portal,
+        "locked": bool(expiry or lock_expiry),
+        "expiryTime": expiry,
+        "snaplockExpiryTime": lock_expiry,
+    }
+
+
+def _list_snapshots(event: dict[str, Any]) -> dict[str, Any]:
+    if not FILE_SYSTEM_ID:
+        return {
+            "configured": False,
+            "reason": "FSX_FILE_SYSTEM_ID is not set; set fsxFileSystemId in portal-config.ts",
+            "snapshots": [],
+        }
+    volume_id = str(event.get("volumeId") or "").strip()
+    if volume_id and not _VOLUME_ID.match(volume_id):
+        return {"configured": True, "error": "InvalidVolumeId", "snapshots": []}
+    client = _client()
+    try:
+        if volume_id and not _volume_in_file_system(client, volume_id, FILE_SYSTEM_ID):
+            return {"configured": True, "error": "VolumeNotInFileSystem", "snapshots": []}
+        items = _describe_snapshots(client, FILE_SYSTEM_ID, volume_id)
+        shaped = [
+            _shape_snapshot(
+                item,
+                _portal_tag(client, item["ResourceARN"]) if volume_id and item.get("ResourceARN") else None,
+            )
+            for item in items
+        ]
+    except Exception as exc:  # noqa: BLE001 - report the AWS error to the admin, not a stack trace
+        code = getattr(exc, "response", {}).get("Error", {}).get("Code", type(exc).__name__)
+        logger.error("Snapshot listing failed: %s: %s", code, exc)
+        return {"configured": True, "error": code, "snapshots": []}
+    return {"configured": True, "fileSystemId": FILE_SYSTEM_ID, "snapshots": shaped}
+
+
 def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
     """Route a dispatch call.
 
@@ -127,4 +247,6 @@ def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
     action = event.get("action", "")
     if action == "listSnapmirrorRelationships":
         return _list_snapmirror_relationships()
+    if action == "listSnapshots":
+        return _list_snapshots(event)
     return {"error": f"Unknown action: {action}"}

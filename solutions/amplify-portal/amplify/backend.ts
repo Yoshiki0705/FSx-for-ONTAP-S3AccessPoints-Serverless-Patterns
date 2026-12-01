@@ -9,6 +9,8 @@ import {
   glueAnyDatabaseArns,
   glueReadArns,
   fsxFileSystemIdProblem,
+  fsxSnapshotArns,
+  fsxVolumeArns,
   ontapSecretArn,
   s3UriBucketArns,
 } from "./least-privilege-arns";
@@ -1862,7 +1864,7 @@ if (config.discoveryRoleName && config.discoveryAccounts.length > 0) {
 api.addLambdaDataSource("PlatformDiscoveryLambdaDataSource", platformDiscoveryFunction);
 // --- Read-only FSx API views -------------------------------------------------
 //
-// Provides: fsxReadQuery (listSnapmirrorRelationships)
+// Provides: fsxReadQuery (listSnapmirrorRelationships, listSnapshots)
 //
 // Outside the VPC and holding no ONTAP credential, for the reason the inventory above
 // gives. A separate function from the inventory: that one is open to every signed-in
@@ -1890,11 +1892,110 @@ const fsxReadFunction = new lambda.Function(dataStack, "FsxReadFunction", {
 fsxReadFunction.addToRolePolicy(
   new iam.PolicyStatement({
     effect: iam.Effect.ALLOW,
-    actions: ["fsx:DescribeSnapmirrorRelationships"],
+    actions: ["fsx:DescribeSnapmirrorRelationships", "fsx:DescribeSnapshots", "fsx:DescribeVolumes"],
     resources: ["*"],
   })
 );
+// Ownership of a snapshot: DescribeSnapshots did not return the Tags of FSx for ONTAP
+// snapshots (measured 2026-12-01), so the listing reads them per snapshot when a volume is
+// given. Snapshot ARNs carry the volume ID, so this cannot be narrowed to the file system.
+fsxReadFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:ListTagsForResource"],
+    resources: fsxSnapshotArns("*", DEPLOYMENT),
+  })
+);
 api.addLambdaDataSource("FsxReadLambdaDataSource", fsxReadFunction);
+
+// --- FSx API snapshot writes (screen 2) -----------------------------------------
+//
+// Provides: fsxSnapshotMutation (createSnapshot, deleteSnapshot)
+//
+// Its own function and role, apart from the read function above, so a fault in a read path
+// cannot become a state change. Outside the VPC, no ONTAP credential. Locking a snapshot
+// (Tamperproof) stays on the ONTAP REST path.
+//
+// Unlike the read function, an unset file system ID stops synth: the create statement is
+// scoped to `volume/<file system>/*`, and falling back to `*` would let the role snapshot
+// the volumes of every file system in the account.
+if (!fsxFileSystemId) {
+  throw new Error(
+    "FSx API configuration: fsxFileSystemId (env FSX_FILE_SYSTEM_ID) is required. " +
+      "The snapshot write function is scoped to one file system and will not fall back to '*'."
+  );
+}
+const fsxSnapshotWriteFunction = new lambda.Function(dataStack, "FsxSnapshotWriteFunction", {
+  runtime: lambda.Runtime.PYTHON_3_13,
+  architecture: lambda.Architecture.ARM_64,
+  handler: "handler.handler",
+  code: functionCode("functions/fsx-snapshot-write"),
+  // The runtime's bundled boto3 predates the FSx for ONTAP snapshot operations; see `fsxSdkLayer`.
+  layers: [fsxSdkLayer],
+  environment: {
+    FSX_FILE_SYSTEM_ID: fsxFileSystemId,
+  },
+  memorySize: 256,
+  timeout: Duration.seconds(30),
+  description: "Creates and deletes FSx for ONTAP snapshots through the FSx API (portal-owned only)",
+});
+// The IAM below follows docs/ja/portal-fsx-api-authz-design.md, screen 2. What it does and
+// does not establish:
+//  - The create statement names the volumes of the configured file system and the snapshot
+//    ARN shape `snapshot/<volume id>/*`, which carries no file system ID, so the snapshot
+//    resource is `snapshot/*/*`. The volume resource is what keeps creates to one file system.
+//  - `fsx:TagResource` is allowed only when the request carries `ManagedBy=portal`. That
+//    CreateSnapshot with `Tags` is authorized through fsx:TagResource, and that
+//    `aws:RequestTag` is evaluated on that path, follows the design and is NOT verified in
+//    a real account. An untagged CreateSnapshot is not blocked by this policy; the handler
+//    always sends the tag.
+//  - `fsx:DeleteSnapshot` is allowed only on resources tagged `ManagedBy=portal`, so
+//    snapshots made by FSx policies or by hand are refused. How DeleteSnapshot treats a
+//    locked snapshot is unmeasured; the handler refuses a locked one before calling it.
+//  - `fsx:DescribeSnapshots` defines no resource type, so it stays `*`. The handler reads
+//    with a `file-system-id` filter, and a unit test fails without it; IAM cannot enforce it.
+const fsxFileSystemArns = fsxVolumeArns(fsxFileSystemId, DEPLOYMENT);
+const fsxAnySnapshotArns = fsxSnapshotArns("*", DEPLOYMENT);
+fsxSnapshotWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:CreateSnapshot"],
+    resources: [...fsxFileSystemArns, ...fsxAnySnapshotArns],
+  })
+);
+fsxSnapshotWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:TagResource"],
+    resources: fsxAnySnapshotArns,
+    conditions: { StringEquals: { "aws:RequestTag/ManagedBy": "portal" } },
+  })
+);
+fsxSnapshotWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:DeleteSnapshot"],
+    resources: fsxAnySnapshotArns,
+    conditions: { StringEquals: { "aws:ResourceTag/ManagedBy": "portal" } },
+  })
+);
+fsxSnapshotWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    // The volume read is what keeps a delete or create inside the configured file system:
+    // a `file-system-id` filter combined with another selector did not narrow the result.
+    actions: ["fsx:DescribeSnapshots", "fsx:DescribeVolumes"],
+    resources: ["*"],
+  })
+);
+fsxSnapshotWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:ListTagsForResource"],
+    resources: fsxAnySnapshotArns,
+  })
+);
+api.addLambdaDataSource("FsxSnapshotWriteLambdaDataSource", fsxSnapshotWriteFunction);
 
 // Provides: Volume CRUD, Export Policy, QoS Policy, SnapLock, Quota, Qtree,
 // CIFS share, ARP admin, snapshot policy, SMB local users/groups, name mapping,

@@ -76,9 +76,9 @@ export function ontapSecretArn(secretName: string, deployment: Deployment): stri
 /**
  * Whether a configured file system ID has the shape the FSx API accepts.
  *
- * Returns the reason when it does not, and `undefined` when it does or when it is unset:
- * nothing in the portal uses the ID yet, so an operator who has not set it has not broken
- * anything. The change that makes a screen need it makes an unset ID stop synth.
+ * Returns the reason when it does not, and `undefined` when it does or when it is unset.
+ * Whether an unset ID is acceptable is the caller's decision: the read function degrades to
+ * `configured: false`, and the write function in `backend.ts` stops synth.
  *
  * @param fileSystemId The configured `fsxFileSystemId`.
  */

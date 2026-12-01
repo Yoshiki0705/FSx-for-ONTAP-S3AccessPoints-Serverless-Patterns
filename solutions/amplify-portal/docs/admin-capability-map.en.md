@@ -51,7 +51,7 @@ Rows marked "ONTAP CLI / REST API" name how the operation is performed without t
 | Day-to-day volume, qtree and quota operations | ONTAP CLI / REST API | Implemented |
 | NAS access control (export policies, SMB shares) | ONTAP CLI / REST API | Implemented |
 | Identity mapping (Windows ↔ UNIX), SMB local users | ONTAP CLI / REST API | Implemented |
-| Snapshots, SnapLock, tamperproof snapshots | ONTAP CLI / REST API | Implemented |
+| Snapshots, SnapLock, tamperproof snapshots | ONTAP CLI / REST API | Implemented. Snapshot list, create and delete are also available through the FSx API (`fsxFileSystemId` required; delete only for snapshots the portal created; locking stays on ONTAP REST) |
 | Ransomware detection (ARP/AI) review and response | ONTAP CLI / REST API | Implemented |
 | FlexCache, FlexClone | ONTAP CLI / REST API (FlexClone also through the FSx API since 2026-11-23) | Implemented |
 | Replication (SnapMirror) status and operations | ONTAP CLI / REST API (also the FSx console, API and CloudFormation since 2026-11-23) | Implemented. Status is also shown read-only through the FSx API (when `fsxFileSystemId` is set; operations stay on ONTAP REST) |
