@@ -782,6 +782,23 @@ const sharedPythonLayer = new lambda.LayerVersion(dataStack, `SharedPythonLayer$
  * The version comes from the function's `requirements.txt`. Naming it here as well
  * would put it in two places, and the copy that drifts is the one nothing imports.
  */
+/**
+ * The asset hash of a layer staged by pip from a pin file.
+ *
+ * Not `AssetHashType.OUTPUT`. CDK fingerprints the bundled output with the same `exclude`
+ * as the source, and these layers exclude everything but `requirements.txt` -- which the
+ * output does not contain. Every such layer therefore hashed to the same value, the first
+ * one staged was reused for all of them, and a pin bump changed nothing. Observed
+ * 2026-12-01: the deployed Pillow layer carried Pillow 12.2.0 under a 13.0.0 pin, and the
+ * new FSx SDK layer shipped Pillow instead of boto3. Hashing the name and the pins makes
+ * each layer distinct and makes a bump a new asset.
+ *
+ * @param name Which layer, so two layers with equal pin text still differ.
+ * @param pins The exact requirements the layer is built from.
+ */
+function layerAssetHash(name: string, pins: string): string {
+  return crypto.createHash("sha256").update(`${name}\n${pins}`).digest("hex");
+}
 const thumbnailRequirements = path.resolve(process.cwd(), "functions/thumbnails/requirements.txt");
 const pillowPin = (() => {
   const source = fs.readFileSync(thumbnailRequirements, "utf-8");
@@ -806,9 +823,9 @@ const pillowLayer = new lambda.LayerVersion(dataStack, `PillowLayer${pillowPin.r
     // Only the pin decides the contents, so exclude the handler and its tests: an
     // edit to the Python would otherwise republish an identical layer.
     exclude: ["*", "!requirements.txt"],
-    // Hash the staged tree. With a source hash, fixing the bundler would not change
-    // the asset key and CDK would reuse the object it already uploaded.
-    assetHashType: AssetHashType.OUTPUT,
+    // The hash is the pin, not the output. See `layerAssetHash`.
+    assetHashType: AssetHashType.CUSTOM,
+    assetHash: layerAssetHash("pillow", `Pillow==${pillowPin}`),
     bundling: {
       image: lambda.Runtime.PYTHON_3_13.bundlingImage,
       command: [],
@@ -870,6 +887,65 @@ const pillowLayer = new lambda.LayerVersion(dataStack, `PillowLayer${pillowPin.r
   }),
 });
 
+/**
+ * Layer carrying a boto3 recent enough for the FSx operations added on 2026-11-23.
+ *
+ * The python3.13 runtime's bundled SDK predates them, so a function calling
+ * `describe_snapmirror_relationships` failed with an AttributeError once deployed. Unit
+ * tests cannot see this: they replace the client. Pure-Python wheels only, so the host's
+ * pip stages them without Docker and without platform tags. The pins come from
+ * `functions/fsx-read/requirements.txt`, for the reason given for Pillow above, and sit in
+ * the logical ID so a bump is a create plus a delete rather than a replacement.
+ */
+const fsxSdkRequirements = path.resolve(process.cwd(), "functions/fsx-read/requirements.txt");
+const fsxSdkPin = (() => {
+  const source = fs.readFileSync(fsxSdkRequirements, "utf-8");
+  const boto3Pin = source.match(/^boto3==(\d+\.\d+\.\d+)$/m);
+  const botocorePin = source.match(/^botocore==(\d+\.\d+\.\d+)$/m);
+  if (!boto3Pin || !botocorePin || boto3Pin[1] !== botocorePin[1]) {
+    throw new Error(
+      `${fsxSdkRequirements} must pin boto3 and botocore to the same exact version. ` +
+        "They are released together, and a range would make the layer depend on the build date."
+    );
+  }
+  return boto3Pin[1];
+})();
+const fsxSdkLayer = new lambda.LayerVersion(dataStack, `FsxSdkLayer${fsxSdkPin.replace(/\./g, "")}`, {
+  description: `boto3 and botocore ${fsxSdkPin} (FSx API functions), at /opt/python`,
+  compatibleRuntimes: [lambda.Runtime.PYTHON_3_13],
+  compatibleArchitectures: [lambda.Architecture.ARM_64],
+  code: lambda.Code.fromAsset(path.dirname(fsxSdkRequirements), {
+    exclude: ["*", "!requirements.txt"],
+    // The hash is the pins, not the output. See `layerAssetHash` for why OUTPUT is wrong here.
+    assetHashType: AssetHashType.CUSTOM,
+    assetHash: layerAssetHash("fsx-sdk", `boto3==${fsxSdkPin} botocore==${fsxSdkPin}`),
+    bundling: {
+      image: lambda.Runtime.PYTHON_3_13.bundlingImage,
+      command: [],
+      local: {
+        tryBundle(outputDir: string) {
+          const target = path.join(outputDir, "python");
+          fs.mkdirSync(target, { recursive: true });
+          const result = spawnSync(
+            "python3",
+            ["-m", "pip", "install", "--target", target, "--only-binary=:all:", "--no-compile", "--quiet", "-r", fsxSdkRequirements],
+            { stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" }
+          );
+          if (result.status !== 0) {
+            throw new Error(
+              `Staging boto3 ${fsxSdkPin} failed. This needs python3 with pip and network access.\n` +
+                `${result.stderr || result.stdout || result.error}`
+            );
+          }
+          if (!fs.existsSync(path.join(target, "botocore", "data", "fsx"))) {
+            throw new Error(`boto3 ${fsxSdkPin} staged no botocore FSx model into ${target}; the layer would deploy without it.`);
+          }
+          return true;
+        },
+      },
+    },
+  }),
+});
 // Amplify's BucketDeployments create AwsCliLayers whose logical ID comes from the construct path.
 // A new @aws-cdk/asset-awscli-v1 then changes Content.S3Key under the same ID, a replacement that
 // a DisableRollback sandbox refuses. Put the asset hash in the ID, as above: create + delete instead.
@@ -1797,6 +1873,8 @@ const fsxReadFunction = new lambda.Function(dataStack, "FsxReadFunction", {
   architecture: lambda.Architecture.ARM_64,
   handler: "handler.handler",
   code: functionCode("functions/fsx-read"),
+  // Newer boto3 than the runtime bundles; see `fsxSdkLayer`.
+  layers: [fsxSdkLayer],
   environment: {
     // Read through the same cast as the synth-time check: a deployed portal-config.ts may
     // predate the field. Empty makes the function answer `configured: false`.

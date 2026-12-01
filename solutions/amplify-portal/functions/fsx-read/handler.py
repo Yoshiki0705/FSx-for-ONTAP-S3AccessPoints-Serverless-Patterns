@@ -98,6 +98,11 @@ def _list_snapmirror_relationships() -> dict[str, Any]:
         }
     try:
         items = _describe_all(_client(), FILE_SYSTEM_ID)
+    except AttributeError as exc:
+        # The runtime's bundled boto3 predates the operation. The layer in backend.ts
+        # prevents it; naming it here keeps a missing layer from reading as "AttributeError".
+        logger.error("The SDK in this function does not know DescribeSnapmirrorRelationships: %s", exc)
+        return {"configured": True, "error": "SdkTooOld", "relationships": []}
     except Exception as exc:  # noqa: BLE001 - report the AWS error to the admin, not a stack trace
         code = getattr(exc, "response", {}).get("Error", {}).get("Code", type(exc).__name__)
         logger.error("DescribeSnapmirrorRelationships failed: %s: %s", code, exc)

@@ -118,3 +118,28 @@ def test_an_aws_error_is_reported_as_its_code(configured, monkeypatch) -> None:
 
 def test_an_unknown_action_is_refused() -> None:
     assert "Unknown action" in mod.handler({"action": "deleteSnapmirror"}, None)["error"]
+
+
+def test_an_sdk_without_the_operation_is_named_not_reported_as_attribute_error(
+    configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # What the deployed function did on 2026-12-01: the runtime's bundled boto3 had no
+    # describe_snapmirror_relationships, and the screen showed a bare "AttributeError".
+    class _OldSdk:
+        pass
+
+    _use(monkeypatch, _OldSdk())
+    out = mod.handler({"action": "listSnapmirrorRelationships"}, None)
+    assert out["error"] == "SdkTooOld"
+
+
+def test_the_layer_pins_are_exact_equal_and_new_enough() -> None:
+    # The layer built from requirements.txt is what makes the new operations exist at
+    # runtime. 1.44.10 is the first release that has them.
+    from pathlib import Path
+
+    text = (Path(__file__).parent.parent / "requirements.txt").read_text()
+    pins = dict(line.split("==") for line in text.splitlines() if "==" in line and not line.startswith("#"))
+    assert set(pins) == {"boto3", "botocore"}
+    assert pins["boto3"] == pins["botocore"]
+    assert tuple(int(p) for p in pins["boto3"].split(".")) >= (1, 44, 10)
