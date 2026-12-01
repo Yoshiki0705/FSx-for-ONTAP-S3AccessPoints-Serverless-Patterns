@@ -53,6 +53,7 @@ Two templates live in `infrastructure/fsx-native-data-management/` ([README](../
 | 3 | Created `protection-baseline.yaml` with policies only, then deleted it | Both succeeded. No ONTAP credentials were used |
 | 4 | Cleanup runs (one with TTL 600 s, one with TTL 60 s) | The TTL 60 s run succeeded 82 s after Provision finished and the volume moved to `DELETING`. The TTL 600 s run failed (the "After an access point is gone" row of "Constraints found") |
 | 5 | Passed `SourceVolumePath` and `DestinationVolumeId` to `protection-baseline.yaml`, created the SnapMirror relationship and deleted it | The relationship was `CREATED` and `UNINITIALIZED`. After the `State=SNAPMIRRORED` update it was `SNAPMIRRORED` with `Healthy` `true`. Deleting the stack removed the relationship |
+| 6 | Created the same relationship on a 4 GiB volume that holds a 512 MiB random file (written with `PutObject` through an S3 Access Point) and initialized it | At the first check, about 21 s after the update, it was `SNAPMIRRORED` with transfer `success`. **`BytesTransferred` stayed 0 and `Duration` stayed `PT0S`** (unchanged for about 10 minutes). The destination's CloudWatch `StorageUsed` was about 517 MiB, so the data had arrived. `LagTimeInMinutes` was 0. One observation |
 
 A SnapMirror relationship was created with `SourceVolumePath` from a 1 GiB RW volume to a DP volume in the same file system and deleted with the stack (#5, once). **A relationship created by CloudFormation is `UNINITIALIZED` and no transfer starts.** Sending `State=SNAPMIRRORED` to `UpdateSnapmirrorRelationship` initializes it, and `TransferState` reached `success` in about 10 s (0 bytes, the volume was empty). Initialization is an operation outside the template.
 
@@ -103,7 +104,7 @@ This repository did not re-measure them. The values below are measurements in Pl
 | Constraints (encryption SSE-FSX, storage class `FSX_ONTAP`, restore Glacier classes first) | See the constraints table | [Constraints note](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-access-point-constraints.md) |
 
 ## Not yet checked
-- Creating a SnapMirror relationship between file systems or across a cluster peer. Transfer volume and time for a volume that holds data
+- Creating a SnapMirror relationship between file systems or across a cluster peer (creating a cluster peer connects to an ONTAP outside AWS and needs approval and a counterpart). When `BytesTransferred` stays 0, and its value on an incremental transfer
 - Update behavior when a snapshot policy is assigned through `AWS::FSx::Volume`
 - Clone time for large volumes, second and third generation, Multi-AZ
 - Re-measuring server-side copy (this repository will cite the Playbook and sibling records and only re-check owner, permissions, modified time and storage class)
