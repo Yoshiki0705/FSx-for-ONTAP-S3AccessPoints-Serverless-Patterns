@@ -145,7 +145,7 @@ FSx API を呼ぶ Lambda は VPC に入れません。管理エンドポイン�
 | 呼ぶ API | S3 の `CopyObject` と `UploadPartCopy`（FSx API ではなく S3 API） |
 | Cognito グループ | `contributor` 以上かつ `external` でない（ファイルの書き込みと同じ。[ポータル認可モデル](portal-authorization-model.md)） |
 | 範囲 | 既存のパス境界（`groupPathPrefixes`）を、コピー元とコピー先の両方に適用します（提案）。`storage-admin` の迂回は `external` を持たないことが条件、という既存の規則に従います |
-| IAM | コピー元に `s3:GetObject` と `s3:GetObjectTagging`、コピー先に `s3:PutObject` と `s3:PutObjectTagging`（`s3:CopyObject` というアクションは存在しない。[ポータル CDK の罠](../agent/portal-cdk-quality-gates.md)）。リソースは対象の Access Point とバケットの ARN。Access Point の ARN は `scopeS3ApArns` でリージョンとアカウントを埋める |
+| IAM | コピー元に `s3:GetObject` と `s3:GetObjectTagging`、コピー先に `s3:PutObject` と `s3:PutObjectTagging`（IAM のアクション名は `s3:GetObject` と `s3:PutObject` で、`CopyObject` 用の別名はない。[ポータル CDK の罠](../agent/portal-cdk-quality-gates.md)）。リソースは対象の Access Point とバケットの ARN。Access Point の ARN は `scopeS3ApArns` でリージョンとアカウントを埋める |
 | サイズの上限 | 1 回の `CopyObject` は 5 GiB 超で `InvalidRequest`。その場合は `UploadPartCopy`（実測: アップデートのページ「バケットとのサーバー側コピーの実測」、出典は Playbook のノート） |
 | 引き継がれないもの | 所有者、モード、更新時刻（同上）。UI は「権限は引き継がれない」と表示します（提案） |
 | CloudTrail | S3 のデータイベント `CopyObject`、`UploadPart`（データイベントの記録を有効にした場合のみ）。呼び出し元はロールで、利用者は台帳で追います |
@@ -178,11 +178,11 @@ FSx API を呼ぶ Lambda は VPC に入れません。管理エンドポイン�
 | # | 失敗 | 原因 | UI の表示 | 区分 |
 |---|---|---|---|---|
 | 1 | `AccessDeniedException` | Lambda のロールに権限がない、またはグループの設定漏れ | 「この操作の権限がありません」と操作名を表示。再試行ボタンは出さない。管理者向けに CloudTrail の要求 ID を表示 | 提案 |
-| 2 | ポータルが作っていないスナップショットやボリュームの削除が拒否される | タグ条件（`aws:ResourceTag/ManagedBy`）に一致しない | 実行前に `ListTagsForResource` でタグを読み、「ポータル以外が作成したため削除できません」と表示。API を呼ばない | 提案。`fsx:ListTagsForResource` は FSx のアクション（出典あり） |
+| 2 | ポータルが作っていないスナップショットやボリュームの削除が拒否される | タグ条件（`aws:ResourceTag/ManagedBy`）を満たさない | 実行前に `ListTagsForResource` でタグを読み、「ポータル以外が作成したボリュームです」と表示して、削除の API は呼ばない | 提案。`fsx:ListTagsForResource` は FSx のアクション（出典あり） |
 | 3 | 作成が非同期で、状態が `CREATING` のまま返る | `CreateClusterPeer` は `CREATING` のまま返る（出典あり）。クローンは要求の約 2 秒後に API に現れ、約 57 秒で `CREATED`（実測 #1） | 「作成中」と表示し、状態を数秒おきに読む。タイムアウトは Access Points 付きで 110 秒と 79 秒の実測（#2）を目安に、余裕を持たせて決める（値は実装 PR で確定） | 出典あり・実測 |
 | 4 | クローンは作れたが Access Points の付与が失敗 | `CreateAndAttachS3AccessPoint` の拒否、Access Point 名の衝突 | 「クローンは作成済み、Access Points は未付与」と分けて表示し、付与の再試行と、クローンの削除を並べて出す | 提案 |
 | 5 | Cleanup 後の再実行が `not authorized` | 消えた Access Points に対する `DetachAndDeleteS3AccessPoint`（実測） | 「Access Points は削除済み。残ったボリュームは手動で削除してください」とボリューム ID を表示 | 実測 |
-| 6 | ピアが確立しない | 相手側の承認待ち、到達できないアドレス。`ClusterPeer` の応答は `Lifecycle` と `LifecycleTransitionReason.OntapError` を持つ（出典あり） | ONTAP のエラーコードとメッセージをそのまま表示し、相手側の承認が要る旨を添える | 出典あり・提案 |
+| 6 | ピアが確立しない | 相手側の承認待ち、または宛先のアドレスへの経路がない。`ClusterPeer` の応答は `Lifecycle` と `LifecycleTransitionReason.OntapError` を持つ（出典あり） | ONTAP のエラーコードとメッセージをそのまま表示し、相手側の承認が要る旨を添える | 出典あり・提案 |
 | 7 | SnapMirror が不健全、遅れている | `Healthy` が `false`、`UnhealthyReason` あり、`LagTimeInMinutes` が閾値超過 | 理由と遅れを表示。閾値は設定で決める（ここでは数値を決めない）。`UNINITIALIZED` は「転送が始まっていません」と表示（実測 #5） | 出典あり・実測 |
 | 8 | コピーが `InvalidRequest` | 1 回の `CopyObject` が 5 GiB 超 | 自動で `UploadPartCopy` に切り替える。切り替えられない場合はサイズ超過と表示 | 実測（Playbook の記録） |
 | 9 | Lambda の SDK が古く `CloneConfiguration` を受け付けない | 同梱の botocore が古い | デプロイ時に拒否（単体テストでバージョンを固定）。実行時は汎用エラーではなく「SDK の版」と表示 | 実測 |
@@ -208,7 +208,7 @@ VPC 内の Lambda と `fsxadmin` 相当のシークレットは、これらの�
 | cdk-nag | 新しい読み取りの文（`Resource: "*"`）は `AwsSolutions-IAM5` の所見になります。CI は `security/cdk-nag-baseline.txt` と比較し、記録にない所見で落ちます。新しい所見は、理由つきで同じ PR に追加します | [ポータル CDK の品質ゲート](../agent/portal-cdk-quality-gates.md)、提案 |
 | ワイルドカードの上限 | `backend-assertions.test.ts` が CDK の IAM ロールのワイルドカードの個数に上限（15）を置いています。読み取りの文が増えるとこの上限に近づくので、上限を引き上げる判断は、ワイルドカードの理由を示す PR の中で行います | 同上、提案 |
 | 理由コメント | `resources: ["*"]` には `// Restrict to ... in production` 形式の理由が要ります。読み取りの `*` は「対象リソースの種類が空」と書きます | 同上 |
-| ARN の組み立て | `least-privilege-arns.ts` に FSx の ARN を返す関数を足し、`Deployment` を引数に取る形に揃えます。`Aws.*` を直接読む関数は、リテラルでの単体テストができません（同ファイルの冒頭の説明） | 提案 |
+| ARN の組み立て | `least-privilege-arns.ts` に FSx の ARN を返す関数を足し、`Deployment` を引数に取る形に揃えます。`Aws.*` を直接読む関数は、単体テストではトークンの比較になります（同ファイルの冒頭の説明） | 提案 |
 | IAM Policy Validation | ワークフローは `solutions/amplify-portal/amplify/**` の変更で起動しますが、検査するテンプレートは `solutions/industry` の `template.yaml` と `infrastructure/` の YAML です（`.github/workflows/iam-policy-validation.yml` を読んだ結果）。ポータルの CDK が生成する IAM は、この手順では検査されません | 観察 |
 | 対策 | クローン用の IAM は `infrastructure/fsx-native-data-management/` のテンプレートにあり、検査の対象です。画面 2、4 の IAM は CDK にあるため、synth した出力を同じ検査に渡す変更を別 PR で検討します | 提案 |
 | 新グループ | `peering-admin` を足す場合は、`defineAuth` の `groups` に宣言し、グループ宣言の drift 検査を通します | 提案 |

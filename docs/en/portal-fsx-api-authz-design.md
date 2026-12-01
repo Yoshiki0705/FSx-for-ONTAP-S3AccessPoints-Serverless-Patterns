@@ -17,7 +17,7 @@ There are four principles.
 
 - **One Lambda function and one IAM role per screen.** Today a single `ResourceMgmtLambdaRole` holds Secrets Manager, S3, DynamoDB and SVM deletion. Adding FSx API operations to it would widen the blast radius of one compromise (proposal).
 - **Start from the existing `storage-admin` Cognito group.** Add a new group only if peer creation is split off (proposal).
-- **FSx API reads cannot be scoped by resource in IAM; writes can.** Reads keep `Resource: "*"` with a stated reason. Writes are scoped by file system ARN and tag conditions (documented, per screen below).
+- **FSx API reads use `Resource: "*"`, with the reason stated; writes are scoped.** Writes are scoped by file system ARN and tag conditions (documented, per screen below).
 - **State what stays on ONTAP REST.** Snapshot locking (Tamperproof), quotas, ARP and similar.
 
 ## Notation and sources
@@ -120,7 +120,7 @@ The FSx service authorization reference lists `aws:ResourceTag/${TagKey}` and `a
   2. The template is under `infrastructure/`, which IAM Policy Validation covers (see "cdk-nag and IAM validation impact").
   3. Automatic deletion after a TTL already exists (measured, #4).
 - **File system user for the Access Points**: the measured Provision run used the UNIX root user (#2). When the portal passes it, it allows only a non-privileged user fixed in configuration, so that user input cannot select root (proposal).
-- Note (measured): `DetachAndDeleteS3AccessPoint` on an Access Point that no longer exists answers `not authorized`, because the tag condition cannot be evaluated. A Cleanup rerun succeeds only while the Access Points still exist. A leftover volume is removed by hand with `delete-volume` (updates page, "Constraints found").
+- Note (measured): `DetachAndDeleteS3AccessPoint` on an Access Point that was already deleted answers `not authorized`; the tag condition has nothing to evaluate. A Cleanup rerun succeeds only while the Access Points still exist. A leftover volume is removed by hand with `delete-volume` (updates page, "Constraints found").
 - Note (measured): the Step Functions FSx model did not accept `CloneConfiguration`. Only the clone-creating call is a Lambda function, which needs botocore 1.44.10 or later and bundles a pinned boto3.
 - The current "restore from snapshot" creates a FlexClone through Step Functions and is callable by all signed-in users ([Portal authorization model](portal-authorization-model.md)). A clone with S3 Access Points creates a new entry point to the data, so **its group is limited to `storage-admin`** (proposal).
 
@@ -178,7 +178,7 @@ This follows the direction of the existing comments in `backend.ts` (narrow the 
 | # | Failure | Cause | UI display | Label |
 |---|---|---|---|---|
 | 1 | `AccessDeniedException` | The Lambda role lacks a permission, or a group setting is missing | "You do not have permission for this operation", with the operation name. No retry button. The CloudTrail request ID is shown for administrators | Proposal |
-| 2 | Deleting a snapshot or volume the portal did not create is denied | The tag condition (`aws:ResourceTag/ManagedBy`) does not match | Before executing, read the tags with `ListTagsForResource` and show "created outside the portal, cannot be deleted". The API is not called | Proposal. `fsx:ListTagsForResource` is an FSx action (documented) |
+| 2 | Deleting a snapshot or volume the portal did not create is denied | The tag condition (`aws:ResourceTag/ManagedBy`) is not satisfied | Before executing, read the tags with `ListTagsForResource` and show "created outside the portal" and do not call the delete API | Proposal. `fsx:ListTagsForResource` is an FSx action (documented) |
 | 3 | Creation is asynchronous and returns in `CREATING` | `CreateClusterPeer` returns while `CREATING` (documented). A clone appeared in the API about 2 seconds after the request and reached `CREATED` in about 57 seconds (measured, #1) | Show "creating" and poll every few seconds. For the timeout, take the measured 110 and 79 seconds for Access Points (#2) as a guide and add margin (value fixed in the implementation PR) | Documented, measured |
 | 4 | The clone was created but attaching Access Points failed | `CreateAndAttachS3AccessPoint` was denied, or the Access Point name collides | Show "clone created, Access Points not attached" as two states, with retry-attach and delete-clone side by side | Proposal |
 | 5 | A Cleanup rerun answers `not authorized` | `DetachAndDeleteS3AccessPoint` on an Access Point that is gone (measured) | Show "Access Points already deleted; delete the remaining volume by hand", with the volume ID | Measured |
@@ -208,7 +208,7 @@ The in-VPC Lambda function and the `fsxadmin`-equivalent secret remain for these
 | cdk-nag | New read statements (`Resource: "*"`) are reported as `AwsSolutions-IAM5`. CI compares against `security/cdk-nag-baseline.txt` and fails on a finding not recorded there. Add new findings, with reasons, in the same PR | [Portal CDK quality gates](../agent/portal-cdk-quality-gates.md), proposal |
 | Wildcard cap | `backend-assertions.test.ts` caps the number of wildcard resources in CDK IAM roles (15). More read statements approach the cap; raise it only in a PR that states the reason for each wildcard | same, proposal |
 | Reason comments | `resources: ["*"]` needs a `// Restrict to ... in production` style reason. For reads, write "empty resource type" | same |
-| ARN construction | Add FSx ARN functions to `least-privilege-arns.ts` taking a `Deployment` argument. A function that reads `Aws.*` directly cannot be unit-tested against literals (explanation at the top of that file) | Proposal |
+| ARN construction | Add FSx ARN functions to `least-privilege-arns.ts` taking a `Deployment` argument. A function that reads `Aws.*` directly is tested against tokens, not literals (explanation at the top of that file) | Proposal |
 | IAM Policy Validation | The workflow starts on changes under `solutions/amplify-portal/amplify/**`, but the templates it checks are `template.yaml` under `solutions/industry` and the YAML under `infrastructure/` (from reading `.github/workflows/iam-policy-validation.yml`). IAM generated by the portal CDK is not checked by that step | Observation |
 | Response | The clone IAM lives in the `infrastructure/fsx-native-data-management/` templates, which are checked. The IAM for screens 2 and 4 is in CDK, so passing synthesized output to the same check is considered in a separate PR | Proposal |
 | New group | If `peering-admin` is added, declare it in `groups` of `defineAuth` and pass the group-declaration drift check | Proposal |
