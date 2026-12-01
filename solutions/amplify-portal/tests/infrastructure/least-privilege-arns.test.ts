@@ -21,8 +21,10 @@ import {
   glueAnyDatabaseArns,
   dynamoTableArn,
   fsxFileSystemArn,
+  fsxCloneConfigProblem,
   fsxFileSystemIdProblem,
   fsxPeerArns,
+  stateMachineExecutionArns,
   fsxSnapmirrorRelationshipArns,
   fsxSnapshotArns,
   fsxStorageVirtualMachineArns,
@@ -234,5 +236,66 @@ describe("the configured file system ID", () => {
     for (const bad of ["fsvol-0123456789abcdef0", "fs-0123456", "fs-0123456789ABCDEF0", "0123456789"]) {
       expect(fsxFileSystemIdProblem(bad)).toContain("is not a file system ID");
     }
+  });
+});
+
+describe("the executions of the clone Provision state machine", () => {
+  const SM = "arn:aws:states:ap-northeast-1:123456789012:stateMachine:clones-provision";
+  it("derives the execution pattern from the state machine ARN", () => {
+    expect(stateMachineExecutionArns(SM)).toEqual([
+      "arn:aws:states:ap-northeast-1:123456789012:execution:clones-provision:*",
+    ]);
+  });
+  it("keeps the partition, region, account and name of the state machine", () => {
+    const gov = "arn:aws-us-gov:states:us-gov-west-1:210987654321:stateMachine:x_y-z";
+    expect(stateMachineExecutionArns(gov)).toEqual([
+      "arn:aws-us-gov:states:us-gov-west-1:210987654321:execution:x_y-z:*",
+    ]);
+  });
+  it("does not match another state machine whose name starts the same way", () => {
+    const [pattern] = stateMachineExecutionArns(SM);
+    const regex = new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace("*", ".*")}$`);
+    expect(regex.test("arn:aws:states:ap-northeast-1:123456789012:execution:clones-provision:run1")).toBe(true);
+    expect(regex.test("arn:aws:states:ap-northeast-1:123456789012:execution:clones-provision2:run1")).toBe(false);
+  });
+});
+
+describe("the clone screen's configuration", () => {
+  const ok = {
+    stateMachineArn: "arn:aws:states:ap-northeast-1:123456789012:stateMachine:clones-provision",
+    fileSystemUser: "portal-clone",
+    accessPointPrefix: "devclone-",
+  };
+  it("accepts a complete configuration", () => {
+    expect(fsxCloneConfigProblem(ok)).toBeUndefined();
+  });
+  it("accepts an unset state machine, with or without a user", () => {
+    expect(fsxCloneConfigProblem({ ...ok, stateMachineArn: "", fileSystemUser: "" })).toBeUndefined();
+    expect(fsxCloneConfigProblem({ ...ok, stateMachineArn: "" })).toBeUndefined();
+  });
+  it("refuses root, in any case, once the state machine is set", () => {
+    for (const user of ["root", "ROOT", " Root "]) {
+      expect(fsxCloneConfigProblem({ ...ok, fileSystemUser: user })).toContain("must not be");
+    }
+  });
+  it("requires a user once the state machine is set", () => {
+    expect(fsxCloneConfigProblem({ ...ok, fileSystemUser: " " })).toContain("is required");
+  });
+  it("refuses a value that is not a state machine ARN", () => {
+    for (const bad of [
+      "clones-provision",
+      "arn:aws:states:ap-northeast-1:123456789012:execution:clones-provision:x",
+      "arn:aws:states:ap-northeast-1:12345:stateMachine:x",
+      "arn:aws:lambda:ap-northeast-1:123456789012:function:x",
+      "arn:aws:states:ap-northeast-1:123456789012:stateMachine:x:1",
+    ]) {
+      expect(fsxCloneConfigProblem({ ...ok, stateMachineArn: bad })).toContain("not a Step Functions state machine ARN");
+    }
+  });
+  it("refuses a prefix the template would refuse", () => {
+    for (const bad of ["", "-x", "A-", "a", "has_underscore", "x".repeat(22)]) {
+      expect(fsxCloneConfigProblem({ ...ok, accessPointPrefix: bad })).toContain("fsxCloneAccessPointPrefix");
+    }
+    expect(fsxCloneConfigProblem({ ...ok, accessPointPrefix: "x".repeat(21) })).toBeUndefined();
   });
 });

@@ -276,6 +276,32 @@ const schema = a.schema({
         entry: "./resolvers/fsx-snapshot-dispatch.js",
       })
     ),
+  // Clones with S3 Access Points (screen 3): the portal starts the template's Provision state
+  // machine and reads its executions. Own endpoints, function and role. Only storage-admin.
+  // Actions: listClones, getCloneStatus
+  fsxCloneQuery: a
+    .query()
+    .arguments({ action: a.string().required(), params: a.json() })
+    .returns(a.json())
+    .authorization((allow) => [allow.groups(["storage-admin"])])
+    .handler(
+      a.handler.custom({
+        dataSource: "FsxCloneLambdaDataSource",
+        entry: "./resolvers/fsx-clone-read-dispatch.js",
+      })
+    ),
+  // Actions: startClone
+  fsxCloneMutation: a
+    .mutation()
+    .arguments({ action: a.string().required(), params: a.json() })
+    .returns(a.json())
+    .authorization((allow) => [allow.groups(["storage-admin"])])
+    .handler(
+      a.handler.custom({
+        dataSource: "FsxCloneLambdaDataSource",
+        entry: "./resolvers/fsx-clone-dispatch.js",
+      })
+    ),
   arpQuery: a
     .query()
     .arguments({ action: a.string().required(), params: a.json() })

@@ -8,6 +8,9 @@ vi.mock("../../src/lib/dispatch", () => ({
   dispatch: (endpoint: string, call: unknown) => dispatch(endpoint, call),
   fsxReadQuery: (call: unknown) => dispatch("fsxReadQuery", call),
   fsxSnapshotMutate: (call: unknown) => dispatch("fsxSnapshotMutation", call),
+  // The clone section below the snapshots has its own tests; here it only has to stay quiet.
+  fsxCloneQuery: () => Promise.resolve({ configured: true, clones: [] }),
+  fsxCloneMutate: () => Promise.resolve({}),
 }));
 
 import { FsxSnapshotManager } from "../../src/components/admin/FsxSnapshotManager";

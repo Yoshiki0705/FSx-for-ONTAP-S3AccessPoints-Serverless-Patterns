@@ -83,6 +83,17 @@ if [ "${CDK_NAG_KEEP_CONFIG:-0}" = "1" ]; then
 else
   NAG_FSX_FILE_SYSTEM_ID="fs-0123456789abcdef0"
 fi
+# The clone function's role only has its `states:` statements when a state machine ARN is
+# configured. A fixed placeholder (and a non-root user, which synth requires with it) puts the
+# role in the baseline the same way on every machine. With CDK_NAG_KEEP_CONFIG=1 the operator's
+# own values are used, or these placeholders when theirs are unset.
+if [ "${CDK_NAG_KEEP_CONFIG:-0}" = "1" ]; then
+  NAG_CLONE_STATE_MACHINE_ARN="${FSX_CLONE_PROVISION_STATE_MACHINE_ARN:-arn:aws:states:ap-northeast-1:123456789012:stateMachine:example-provision}"
+  NAG_CLONE_FILE_SYSTEM_USER="${FSX_CLONE_FILE_SYSTEM_USER:-portal-clone}"
+else
+  NAG_CLONE_STATE_MACHINE_ARN="arn:aws:states:ap-northeast-1:123456789012:stateMachine:example-provision"
+  NAG_CLONE_FILE_SYSTEM_USER="portal-clone"
+fi
 rm -rf "$OUTDIR"
 mkdir -p "$OUTDIR"
 
@@ -90,6 +101,8 @@ echo "Synthesising with cdk-nag (nothing is deployed)..."
 set +e
 CDK_NAG=1 \
 FSX_FILE_SYSTEM_ID="$NAG_FSX_FILE_SYSTEM_ID" \
+FSX_CLONE_PROVISION_STATE_MACHINE_ARN="$NAG_CLONE_STATE_MACHINE_ARN" \
+FSX_CLONE_FILE_SYSTEM_USER="$NAG_CLONE_FILE_SYSTEM_USER" \
 CDK_OUTDIR="$OUTDIR" \
 CDK_CONTEXT_JSON="{\"amplify-backend-name\":\"$BACKEND_NAME\",\"amplify-backend-namespace\":\"$BACKEND_NAMESPACE\",\"amplify-backend-type\":\"sandbox\"}" \
   npx tsx amplify/backend.ts > "$OUTDIR/synth.log" 2>&1

@@ -4,6 +4,7 @@ import { useTranslation } from "../../i18n";
 import { fsxReadQuery, fsxSnapshotMutate } from "../../lib/dispatch";
 import { asSnapshotId } from "../../lib/dispatchActions";
 import { errorMessage } from "../../lib/portalQuery";
+import { FsxCloneManager } from "./FsxCloneManager";
 
 interface FsxSnapshot {
   id: string;
@@ -48,6 +49,8 @@ export function FsxSnapshotManager() {
   const [volumeId, setVolumeId] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  /** The snapshot a clone would be taken from, chosen with a row button. */
+  const [cloneFrom, setCloneFrom] = useState<{ id: string; volumeId: string } | null>(null);
   const [message, setMessage] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   const volumeValid = VOLUME_ID.test(volumeId.trim());
@@ -140,7 +143,11 @@ export function FsxSnapshotManager() {
           type="text"
           value={volumeId}
           placeholder={t("fsxSnapVolumePlaceholder")}
-          onChange={(e) => setVolumeId(e.target.value)}
+          onChange={(e) => {
+            setVolumeId(e.target.value);
+            // A snapshot belongs to one volume; typing another volume drops the choice.
+            if (cloneFrom && cloneFrom.volumeId !== e.target.value.trim()) setCloneFrom(null);
+          }}
           disabled={busy}
         />
         {volumeId.trim() !== "" && !volumeValid && <small className="rm-error">{t("fsxSnapInvalidVolume")}</small>}
@@ -194,6 +201,18 @@ export function FsxSnapshotManager() {
                       : t("fsxSnapOriginOutside")}
                 </td>
                 <td>
+                  {s.lifecycle === "AVAILABLE" && (
+                    <button
+                      className="action-btn"
+                      onClick={() => {
+                        setVolumeId(s.volumeId);
+                        setCloneFrom({ id: s.id, volumeId: s.volumeId });
+                      }}
+                      disabled={busy}
+                    >
+                      {t("fsxCloneFromSnapshotBtn")}
+                    </button>
+                  )}{" "}
                   {s.locked ? (
                     <span>{t("fsxSnapLockedRefused")}</span>
                   ) : s.managedByPortal ? (
@@ -211,6 +230,11 @@ export function FsxSnapshotManager() {
           </tbody>
         </table>
       )}
+      <FsxCloneManager
+        parentVolumeId={volumeFilter}
+        snapshotId={cloneFrom?.id ?? null}
+        onClearSnapshot={() => setCloneFrom(null)}
+      />
     </section>
   );
 }

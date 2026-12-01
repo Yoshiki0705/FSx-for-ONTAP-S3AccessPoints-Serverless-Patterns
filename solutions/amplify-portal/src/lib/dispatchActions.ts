@@ -1130,6 +1130,22 @@ export interface FsxSnapshotWriteActionParams {
   };
 }
 
+/** Actions of functions/fsx-clone, reached by `fsxCloneMutation`, `fsxCloneQuery`. */
+export interface FsxCloneActionParams {
+  getCloneStatus: {
+    executionArn: string;
+  };
+  /** No parameters. */
+  listClones: Record<string, never>;
+  startClone: {
+    cloneName: string;
+    parentVolumeId: string;
+    requestId?: string;
+    snapshotId?: SnapshotId;
+    ttlHours?: number;
+  };
+}
+
 /**
  * Which action map each endpoint uses.
  *
@@ -1145,6 +1161,8 @@ export type DispatchParams = {
   arpQuery: DataProtectionActionParams;
   fileMutation: ListFilesActionParams;
   fileQuery: ListFilesActionParams;
+  fsxCloneMutation: FsxCloneActionParams;
+  fsxCloneQuery: FsxCloneActionParams;
   fsxReadQuery: FsxReadActionParams;
   fsxSnapshotMutation: FsxSnapshotWriteActionParams;
   platformQuery: PlatformDiscoveryActionParams;

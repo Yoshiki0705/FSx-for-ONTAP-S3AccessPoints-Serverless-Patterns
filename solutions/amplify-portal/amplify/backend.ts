@@ -8,7 +8,9 @@ import {
   dynamoTableArn,
   glueAnyDatabaseArns,
   glueReadArns,
+  fsxCloneConfigProblem,
   fsxFileSystemIdProblem,
+  stateMachineExecutionArns,
   fsxSnapshotArns,
   fsxVolumeArns,
   ontapSecretArn,
@@ -230,6 +232,25 @@ const fsxFileSystemId = (config as { fsxFileSystemId?: string }).fsxFileSystemId
 const fsxIdIssue = fsxFileSystemIdProblem(fsxFileSystemId);
 if (fsxIdIssue) {
   throw new Error(`FSx API configuration: ${fsxIdIssue}`);
+}
+// Screen 3 (clones). Read through the same kind of cast, for the same reason. An unset state
+// machine ARN is not an error: the screen answers "not configured" and the role gets no
+// `states:` permission, so screens 1 and 2 keep working on a configuration that predates it.
+const fsxCloneConfig = config as {
+  fsxCloneProvisionStateMachineArn?: string;
+  fsxCloneFileSystemUser?: string;
+  fsxCloneAccessPointPrefix?: string;
+};
+const fsxCloneStateMachineArn = (fsxCloneConfig.fsxCloneProvisionStateMachineArn ?? "").trim();
+const fsxCloneFileSystemUser = (fsxCloneConfig.fsxCloneFileSystemUser ?? "").trim();
+const fsxCloneAccessPointPrefix = (fsxCloneConfig.fsxCloneAccessPointPrefix ?? "devclone-").trim();
+const fsxCloneIssue = fsxCloneConfigProblem({
+  stateMachineArn: fsxCloneStateMachineArn,
+  fileSystemUser: fsxCloneFileSystemUser,
+  accessPointPrefix: fsxCloneAccessPointPrefix,
+});
+if (fsxCloneIssue) {
+  throw new Error(`FSx clone configuration: ${fsxCloneIssue}`);
 }
 const directS3Issues = directS3Problems(Object.keys(authResources.groups));
 if (directS3Issues.length > 0) {
@@ -1996,6 +2017,66 @@ fsxSnapshotWriteFunction.addToRolePolicy(
   })
 );
 api.addLambdaDataSource("FsxSnapshotWriteLambdaDataSource", fsxSnapshotWriteFunction);
+
+// --- FSx API clones with S3 Access Points (screen 3) ------------------------------
+//
+// Provides: fsxCloneQuery (listClones, getCloneStatus), fsxCloneMutation (startClone)
+//
+// The portal does not hold the clone IAM. The Provision state machine of
+// infrastructure/fsx-native-data-management/clone-with-s3ap.yaml has it (checked on a real
+// file system), and this function only starts that one state machine and reads its executions.
+// Its own role, outside the VPC, no ONTAP credential. Which parent volume, snapshot, name and
+// TTL come from the caller; the SVM, the access point's file system user and the name prefix
+// do not (docs/ja/portal-fsx-api-authz-design.md, screen 3).
+const fsxCloneFunction = new lambda.Function(dataStack, "FsxCloneFunction", {
+  runtime: lambda.Runtime.PYTHON_3_13,
+  architecture: lambda.Architecture.ARM_64,
+  handler: "handler.handler",
+  code: functionCode("functions/fsx-clone"),
+  // DescribeS3AccessPointAttachments needs a boto3 newer than the runtime's; see `fsxSdkLayer`.
+  layers: [fsxSdkLayer],
+  environment: {
+    FSX_FILE_SYSTEM_ID: fsxFileSystemId,
+    FSX_CLONE_STATE_MACHINE_ARN: fsxCloneStateMachineArn,
+    FSX_CLONE_FILE_SYSTEM_USER: fsxCloneFileSystemUser,
+    FSX_CLONE_ACCESS_POINT_PREFIX: fsxCloneAccessPointPrefix,
+  },
+  memorySize: 256,
+  timeout: Duration.seconds(30),
+  description: "Starts and follows S3 Access Points clones through the Provision state machine",
+});
+// With no state machine configured the function answers "not configured" and calls nothing,
+// so its role gets nothing beyond the basic execution role.
+if (fsxCloneStateMachineArn) {
+  // `states:StartExecution` on exactly the configured state machine: another state machine
+  // in the account is not reachable from this role.
+  fsxCloneFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["states:StartExecution"],
+      resources: [fsxCloneStateMachineArn],
+    })
+  );
+  // Executions of that state machine only. The ARN is derived from the one above.
+  fsxCloneFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["states:DescribeExecution"],
+      resources: stateMachineExecutionArns(fsxCloneStateMachineArn),
+    })
+  );
+  // These three define no resource type, so they stay `*`. The handler reads the parent
+  // volume and checks its file system, and lists attachments by prefix and by the volume's
+  // file system; unit tests fail without those checks, IAM cannot enforce them.
+  fsxCloneFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["fsx:DescribeVolumes", "fsx:DescribeSnapshots", "fsx:DescribeS3AccessPointAttachments"],
+      resources: ["*"],
+    })
+  );
+}
+api.addLambdaDataSource("FsxCloneLambdaDataSource", fsxCloneFunction);
 
 // Provides: Volume CRUD, Export Policy, QoS Policy, SnapLock, Quota, Qtree,
 // CIFS share, ARP admin, snapshot policy, SMB local users/groups, name mapping,

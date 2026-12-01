@@ -36,6 +36,17 @@ Add `snapshotId` to clone from that snapshot. Pass the `alias` in the output as 
 - Cleanup can delete only volumes that carry the `ManagedByStack` tag. After the access point is removed it ends once `DeleteVolume` is accepted and does not wait for the volume to finish deleting.
 - Only the clone-creating Lambda is needed because the Step Functions FSx model does not accept `CloneConfiguration` (2026-11-29). When it does, replace that state with an SDK integration.
 
+### Calling it from the file portal
+Below the snapshot screen, the file portal (`solutions/amplify-portal`) has a "Clones with S3 Access Points" section that calls this Provision state machine. The portal holds no clone IAM; its function has only `states:StartExecution` on this one state machine and read access to its executions. Set these in `portal-config.ts`:
+
+| Setting | Value |
+|---|---|
+| `fsxCloneProvisionStateMachineArn` | The stack output `ProvisionStateMachineArn`. When unset, the screen says it is not configured and the role gets no `states:` permission |
+| `fsxCloneFileSystemUser` | The one UNIX user name the access points act as. **Use a non-root user.** Synth stops when it is empty or root |
+| `fsxCloneAccessPointPrefix` | The same value as this stack's `AccessPointNamePrefix` (default `devclone-`) |
+
+Only volumes of the file system in `fsxFileSystemId` are accepted as parents, and the SVM is taken from the parent. The user cannot choose the file system user or the SVM. The retention is 1 to 720 hours; after it, Cleanup deletes the clone and its access points.
+
 ## protection-baseline.yaml
 ```bash
 aws cloudformation deploy --template-file protection-baseline.yaml --stack-name fsx-protection \

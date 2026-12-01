@@ -49,6 +49,7 @@ AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoin
 # `amplify/least-privilege-arns.ts` for the ARNs that replaced the rest, and for which
 # actions were checked against the service authorization reference to establish that
 # they can carry no resource at all.
+AwsSolutions-IAM5[Resource::*]	data/FsxCloneFunction/ServiceRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::*]	data/ListFilesLambdaRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::<FolderZipTempBucketC40AC626.Arn>/*]	data/FolderDownloadLambdaRole/Resource
 AwsSolutions-IAM5[Resource::<ThumbnailCacheBucket32BC0835.Arn>/*]	data/ThumbnailsLambdaRole/Resource
@@ -77,6 +78,7 @@ AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoin
 AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*]	data/GetPresignedUrlLambdaRole/Resource
 AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*]	data/ListFilesLambdaRole/Resource
 AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*]	data/ThumbnailsLambdaRole/Resource
+AwsSolutions-IAM5[Resource::arn:aws:states:ap-northeast-1:123456789012:execution:example-provision:*]	data/FsxCloneFunction/ServiceRole/DefaultPolicy/Resource
 
 # An AWS managed execution policy on a Lambda role we declare:
 # `AWSLambdaBasicExecutionRole` for CloudWatch Logs, and
@@ -93,6 +95,7 @@ AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSL
 AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]	data/DetectLabelsLambdaRole/Resource
 AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]	data/FileToolsLambdaRole/Resource
 AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]	data/FolderDownloadLambdaRole/Resource
+AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]	data/FsxCloneFunction/ServiceRole/Resource
 AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]	data/FsxReadFunction/ServiceRole/Resource
 AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]	data/FsxSnapshotWriteFunction/ServiceRole/Resource
 AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]	data/GenerateQrCodeLambdaRole/Resource
@@ -126,6 +129,7 @@ AwsSolutions-IAM5[Resource::<ComprehendFunction4F6F4F39.Arn>:*]	data/amplifyData
 AwsSolutions-IAM5[Resource::<DetectLabelsFunctionA5766F08.Arn>:*]	data/amplifyData/L2GraphqlApi/DetectLabelsLambdaDataSource/ServiceRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::<FileToolsFunctionF1FC6FDA.Arn>:*]	data/amplifyData/L2GraphqlApi/FileToolsLambdaDataSource/ServiceRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::<FolderDownloadFunction856FA985.Arn>:*]	data/amplifyData/L2GraphqlApi/FolderDownloadLambdaDataSource/ServiceRole/DefaultPolicy/Resource
+AwsSolutions-IAM5[Resource::<FsxCloneFunction44A1A13F.Arn>:*]	data/amplifyData/L2GraphqlApi/FsxCloneLambdaDataSource/ServiceRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::<FsxReadFunctionE10F7C5A.Arn>:*]	data/amplifyData/L2GraphqlApi/FsxReadLambdaDataSource/ServiceRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::<FsxSnapshotWriteFunction0BF0F584.Arn>:*]	data/amplifyData/L2GraphqlApi/FsxSnapshotWriteLambdaDataSource/ServiceRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::<GenerateQrCodeFunction012A027D.Arn>:*]	data/amplifyData/L2GraphqlApi/GenerateQrCodeLambdaDataSource/ServiceRole/DefaultPolicy/Resource

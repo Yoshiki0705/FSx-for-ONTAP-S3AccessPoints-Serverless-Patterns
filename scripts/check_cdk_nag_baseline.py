@@ -156,6 +156,19 @@ REASONS: list[tuple[str, str]] = [
         "function it invokes.",
     ),
     (
+        "data/FsxCloneFunction",
+        "`fsx:DescribeVolumes`, `fsx:DescribeSnapshots` and "
+        "`fsx:DescribeS3AccessPointAttachments` define no resource type, so they stay `*`; "
+        "the handler reads the parent volume and checks its file system, and lists "
+        "attachments by name prefix and by the volume's file system, and unit tests fail "
+        "without those checks. `states:DescribeExecution` is on "
+        "`execution:<configured state machine>:*`: an execution ARN ends with the "
+        "execution name, which cannot be known in advance, and the state machine name before "
+        "it is fixed. `states:StartExecution` names the one configured state machine. The "
+        "AppSync data source's `<function ARN>:*` is the version/alias suffix of the one "
+        "function it invokes.",
+    ),
+    (
         "data/AgentChatLambdaRole",
         "Bedrock model and knowledge-base ARNs, left wildcarded deliberately: the usable "
         "form depends on whether the deployment calls a foundation model, an inference "

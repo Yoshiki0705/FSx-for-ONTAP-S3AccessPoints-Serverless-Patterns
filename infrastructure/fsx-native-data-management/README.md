@@ -36,6 +36,17 @@ Provision の入力（`<stack>-provision`）:
 - Cleanup は `ManagedByStack` タグのあるボリュームだけを消せます。Access Points の削除後は `DeleteVolume` を受け付けた時点で終わり、ボリュームの削除完了は待ちません。
 - クローンを作る Lambda だけが必要な理由は、Step Functions の FSx モデルが `CloneConfiguration` を受け付けないためです（2026-11-29）。受け付けるようになれば、その状態を SDK 統合に置き換えます。
 
+### ファイルポータルからの呼び出し
+ファイルポータル（`solutions/amplify-portal`）のスナップショット画面の下に、この Provision ステートマシンを呼ぶ「S3 Access Points 付きのクローン」があります。ポータルはクローンの IAM を持たず、`states:StartExecution`（このステートマシンだけ）と実行状態の読み取りだけを持ちます。`portal-config.ts` に次を設定します。
+
+| 設定項目 | 値 |
+|---|---|
+| `fsxCloneProvisionStateMachineArn` | スタックの出力 `ProvisionStateMachineArn`。未設定なら画面は「未設定」と表示し、ロールに `states:` の権限は付きません |
+| `fsxCloneFileSystemUser` | Access Points が使う UNIX ユーザー名（1 つに固定）。**root 以外を指定します。** 未設定または root だとデプロイ（synth）が止まります |
+| `fsxCloneAccessPointPrefix` | このスタックの `AccessPointNamePrefix` と同じ値（既定 `devclone-`） |
+
+親ボリュームはポータルの `fsxFileSystemId` のファイルシステムのものだけを受け付け、SVM は親から取ります。利用者の入力でファイルシステムユーザーや SVM は選べません。保持時間は 1〜720 時間で、この時間を過ぎると Cleanup がクローンと Access Points を削除します。
+
 ## protection-baseline.yaml
 ```bash
 aws cloudformation deploy --template-file protection-baseline.yaml --stack-name fsx-protection \
