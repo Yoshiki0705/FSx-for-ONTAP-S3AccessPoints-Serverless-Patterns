@@ -34,11 +34,13 @@ AwsSolutions-IAM5[Resource::arn:<AWS::Partition>:s3:::cdk-hnb659fds-assets-<AWS:
 AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*/object/*]	auth/amplifyAuth/auditorGroupRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*/object/*]	auth/amplifyAuth/contributorGroupRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*/object/*]	auth/amplifyAuth/internalGroupRole/DefaultPolicy/Resource
+AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*/object/*]	auth/amplifyAuth/peering-adminGroupRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*/object/*]	auth/amplifyAuth/storage-adminGroupRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*/object/*]	auth/amplifyAuth/viewerGroupRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*]	auth/amplifyAuth/auditorGroupRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*]	auth/amplifyAuth/contributorGroupRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*]	auth/amplifyAuth/internalGroupRole/DefaultPolicy/Resource
+AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*]	auth/amplifyAuth/peering-adminGroupRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*]	auth/amplifyAuth/storage-adminGroupRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoint/*]	auth/amplifyAuth/viewerGroupRole/DefaultPolicy/Resource
 
