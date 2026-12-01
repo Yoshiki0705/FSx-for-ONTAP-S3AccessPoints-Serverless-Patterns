@@ -244,6 +244,24 @@ const schema = a.schema({
       })
     ),
 
+  // =========================================================================
+  // Read-only views through the Amazon FSx API (docs/ja/portal-fsx-api-authz-design.md).
+  // Its own endpoint and function rather than another action on `adminQuery`: that one
+  // reaches the ONTAP credential, and this one must stay unable to. Same group as the
+  // SnapMirror panel it sits beside.
+  // Actions: listSnapmirrorRelationships
+  // =========================================================================
+  fsxReadQuery: a
+    .query()
+    .arguments({ action: a.string().required(), params: a.json() })
+    .returns(a.json())
+    .authorization((allow) => [allow.groups(["storage-admin", "peering-admin"])])
+    .handler(
+      a.handler.custom({
+        dataSource: "FsxReadLambdaDataSource",
+        entry: "./resolvers/fsx-read-dispatch.js",
+      })
+    ),
   arpQuery: a
     .query()
     .arguments({ action: a.string().required(), params: a.json() })

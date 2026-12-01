@@ -93,6 +93,7 @@ AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSL
 AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]	data/DetectLabelsLambdaRole/Resource
 AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]	data/FileToolsLambdaRole/Resource
 AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]	data/FolderDownloadLambdaRole/Resource
+AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]	data/FsxReadFunction/ServiceRole/Resource
 AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]	data/GenerateQrCodeLambdaRole/Resource
 AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]	data/GetFileMetadataLambdaRole/Resource
 AwsSolutions-IAM4[Policy::arn:<AWS::Partition>:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole]	data/GetPresignedUrlLambdaRole/Resource
@@ -124,6 +125,7 @@ AwsSolutions-IAM5[Resource::<ComprehendFunction4F6F4F39.Arn>:*]	data/amplifyData
 AwsSolutions-IAM5[Resource::<DetectLabelsFunctionA5766F08.Arn>:*]	data/amplifyData/L2GraphqlApi/DetectLabelsLambdaDataSource/ServiceRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::<FileToolsFunctionF1FC6FDA.Arn>:*]	data/amplifyData/L2GraphqlApi/FileToolsLambdaDataSource/ServiceRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::<FolderDownloadFunction856FA985.Arn>:*]	data/amplifyData/L2GraphqlApi/FolderDownloadLambdaDataSource/ServiceRole/DefaultPolicy/Resource
+AwsSolutions-IAM5[Resource::<FsxReadFunctionE10F7C5A.Arn>:*]	data/amplifyData/L2GraphqlApi/FsxReadLambdaDataSource/ServiceRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::<GenerateQrCodeFunction012A027D.Arn>:*]	data/amplifyData/L2GraphqlApi/GenerateQrCodeLambdaDataSource/ServiceRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::<GetFileMetadataFunctionCF35B8FD.Arn>:*]	data/amplifyData/L2GraphqlApi/GetFileMetadataLambdaDataSource/ServiceRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::<GetPresignedUrlFunction9444582E.Arn>:*]	data/amplifyData/L2GraphqlApi/GetPresignedUrlLambdaDataSource/ServiceRole/DefaultPolicy/Resource
@@ -223,6 +225,11 @@ AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoin
 # cannot be restricted to the resources it is meant to find. The cross-account
 # `sts:AssumeRole` beside them names `discoveryAccounts` exactly.
 AwsSolutions-IAM5[Resource::*]	data/PlatformDiscoveryFunction/ServiceRole/DefaultPolicy/Resource
+
+# `fsx:DescribeSnapmirrorRelationships` defines no resource type, so it cannot be scoped
+# below `*`. The handler always sends a `file-system-id` filter and a unit test fails
+# without it.
+AwsSolutions-IAM5[Resource::*]	data/FsxReadFunction/ServiceRole/DefaultPolicy/Resource
 
 # `rekognition:DetectLabels` takes image bytes or an S3 reference rather than a
 # resource; AWS's own identity-based policy example for it grants `*`. The S3 read

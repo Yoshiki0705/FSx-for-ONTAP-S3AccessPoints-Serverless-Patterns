@@ -54,7 +54,7 @@ Rows marked "ONTAP CLI / REST API" name how the operation is performed without t
 | Snapshots, SnapLock, tamperproof snapshots | ONTAP CLI / REST API | Implemented |
 | Ransomware detection (ARP/AI) review and response | ONTAP CLI / REST API | Implemented |
 | FlexCache, FlexClone | ONTAP CLI / REST API (FlexClone also through the FSx API since 2026-11-23) | Implemented |
-| Replication (SnapMirror) status and operations | ONTAP CLI / REST API (also the FSx console, API and CloudFormation since 2026-11-23) | Implemented |
+| Replication (SnapMirror) status and operations | ONTAP CLI / REST API (also the FSx console, API and CloudFormation since 2026-11-23) | Implemented. Status is also shown read-only through the FSx API (when `fsxFileSystemId` is set; operations stay on ONTAP REST) |
 | Virus scanning (Vscan) and FPolicy configuration | ONTAP CLI / REST API | Implemented |
 | Cluster peers, SVM peers | ONTAP CLI / REST API (also the FSx console and API since 2026-11-23) | Implemented |
 | Nodes, licences, LIFs, protocol services, DNS, jobs | ONTAP CLI / REST API | Implemented (read) |

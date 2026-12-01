@@ -129,6 +129,9 @@ async function dispatchFor<T, E extends DispatchEndpoint>(
 export const adminQuery = <T,>(call: DispatchCall<"adminQuery">) => dispatchFor<T, "adminQuery">("adminQuery", call);
 export const adminMutate = <T,>(call: DispatchCall<"adminMutation">) =>
   dispatchFor<T, "adminMutation">("adminMutation", call);
+/** Read-only views through the Amazon FSx API (`functions/fsx-read`). */
+export const fsxReadQuery = <T,>(call: DispatchCall<"fsxReadQuery">) =>
+  dispatchFor<T, "fsxReadQuery">("fsxReadQuery", call);
 export const arpQuery = <T,>(call: DispatchCall<"arpQuery">) => dispatchFor<T, "arpQuery">("arpQuery", call);
 export const arpMutate = <T,>(call: DispatchCall<"arpMutation">) => dispatchFor<T, "arpMutation">("arpMutation", call);
 export const protectionQuery = <T,>(call: DispatchCall<"protectionQuery">) =>
