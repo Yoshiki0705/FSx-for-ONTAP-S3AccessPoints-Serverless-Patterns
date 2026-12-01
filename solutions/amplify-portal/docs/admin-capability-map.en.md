@@ -53,7 +53,7 @@ Rows marked "ONTAP CLI / REST API" name how the operation is performed without t
 | Identity mapping (Windows ↔ UNIX), SMB local users | ONTAP CLI / REST API | Implemented |
 | Snapshots, SnapLock, tamperproof snapshots | ONTAP CLI / REST API | Implemented. Snapshot list, create and delete are also available through the FSx API (`fsxFileSystemId` required; delete only for snapshots the portal created; locking stays on ONTAP REST) |
 | Ransomware detection (ARP/AI) review and response | ONTAP CLI / REST API | Implemented |
-| FlexCache, FlexClone | ONTAP CLI / REST API (FlexClone also through the FSx API since 2026-11-23) | Implemented |
+| FlexCache, FlexClone | ONTAP CLI / REST API (FlexClone also through the FSx API since 2026-11-23) | Implemented. A clone with S3 Access Points can also be created by calling the Provision state machine of `clone-with-s3ap.yaml` (`storage-admin` only; needs `fsxCloneProvisionStateMachineArn` and a non-root `fsxCloneFileSystemUser`) |
 | Replication (SnapMirror) status and operations | ONTAP CLI / REST API (also the FSx console, API and CloudFormation since 2026-11-23) | Implemented. Status is also shown read-only through the FSx API (when `fsxFileSystemId` is set; operations stay on ONTAP REST) |
 | Virus scanning (Vscan) and FPolicy configuration | ONTAP CLI / REST API | Implemented |
 | Cluster peers, SVM peers | ONTAP CLI / REST API (also the FSx console and API since 2026-11-23) | Implemented |

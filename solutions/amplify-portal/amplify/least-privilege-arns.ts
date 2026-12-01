@@ -89,6 +89,57 @@ export function fsxFileSystemIdProblem(fileSystemId: string): string | undefined
     ? undefined
     : `fsxFileSystemId "${id}" is not a file system ID (fs- followed by 8 or more hex digits)`;
 }
+/** The configuration of the S3 Access Points clone screen (screen 3). All three may be empty. */
+export interface FsxCloneConfig {
+  stateMachineArn: string;
+  fileSystemUser: string;
+  accessPointPrefix: string;
+}
+const STATE_MACHINE_ARN = /^arn:aws[a-z-]*:states:[a-z0-9-]+:\d{12}:stateMachine:[A-Za-z0-9_-]+$/;
+/**
+ * Whether the clone screen's configuration has a shape the template and the handler accept.
+ *
+ * An unset state machine ARN is not a problem: the screen then reports "not configured" and
+ * the function's role gets no `states:` permission. Once the ARN is set, the file system user
+ * is required and must not be root, so an access point cannot be created as the superuser by
+ * a configuration oversight. The prefix must match the template's `AccessPointNamePrefix`
+ * pattern, and the template's IAM for access point actions is scoped to it.
+ *
+ * @param config The configured `fsxClone*` values (empty string when unset).
+ * @returns The reason, or `undefined` when the configuration is acceptable.
+ */
+export function fsxCloneConfigProblem(config: FsxCloneConfig): string | undefined {
+  const arn = config.stateMachineArn.trim();
+  const user = config.fileSystemUser.trim();
+  const prefix = config.accessPointPrefix.trim();
+  if (!/^[a-z0-9][a-z0-9-]{1,20}$/.test(prefix)) {
+    return `fsxCloneAccessPointPrefix "${prefix}" must match ^[a-z0-9][a-z0-9-]{1,20}$ (the template's AccessPointNamePrefix)`;
+  }
+  if (!arn) return undefined;
+  if (!STATE_MACHINE_ARN.test(arn)) {
+    return `fsxCloneProvisionStateMachineArn "${arn}" is not a Step Functions state machine ARN`;
+  }
+  if (!user) {
+    return "fsxCloneFileSystemUser is required when fsxCloneProvisionStateMachineArn is set: name the one non-root UNIX user every access point acts as";
+  }
+  if (user.toLowerCase() === "root") {
+    return 'fsxCloneFileSystemUser must not be "root": an access point would read and write as the superuser';
+  }
+  return undefined;
+}
+/**
+ * The executions of one state machine, for `states:DescribeExecution`.
+ *
+ * An execution ARN is the state machine ARN with `stateMachine` replaced by `execution`
+ * and the execution name appended, so the pattern is derived rather than configured twice.
+ * The wildcard is the execution name, which the caller of `startClone` chooses within the
+ * function; the state machine name before it is fixed.
+ *
+ * @param stateMachineArn A validated state machine ARN.
+ */
+export function stateMachineExecutionArns(stateMachineArn: string): string[] {
+  return [`${stateMachineArn.replace(":stateMachine:", ":execution:")}:*`];
+}
 const fsxArnPrefix = (deployment: Deployment): string =>
   `arn:${deployment.partition}:fsx:${deployment.region}:${deployment.account}`;
 /**

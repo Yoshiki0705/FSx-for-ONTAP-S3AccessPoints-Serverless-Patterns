@@ -72,6 +72,10 @@ describe("Backend Infrastructure Structure", () => {
       // FSx API snapshot create and delete (screen 2). Its own role, outside the VPC, no ONTAP
       // credential; delete and tag are tag-conditioned (see the describe block at the end).
       "FsxSnapshotWriteFunction",
+      // FSx API clones with S3 Access Points (screen 3). Own role, outside the VPC, no ONTAP
+      // credential. It holds no clone IAM: it starts the template's Provision state machine
+      // (states:StartExecution on that one ARN) and reads its executions (see the describe block).
+      "FsxCloneFunction",
       // Read-only AWS Backup recovery-point listing (#459). Also outside the VPC:
       // it reaches the AWS Backup control plane, not the ONTAP management LIF.
       "RecoveryPointsFunction",
@@ -1149,5 +1153,85 @@ describe("FSx snapshot write function", () => {
     expect(body).toContain('allow.groups(["storage-admin"])');
     expect(body).toContain("FsxSnapshotWriteLambdaDataSource");
     expect(body).toContain("fsx-snapshot-dispatch.js");
+  });
+});
+
+describe("FSx clone function", () => {
+  const start = backendSource.indexOf('const fsxCloneFunction = new lambda.Function');
+  const end = backendSource.indexOf('api.addLambdaDataSource("FsxCloneLambdaDataSource"');
+  const block = backendSource.slice(start, end);
+  const statements = block.split("fsxCloneFunction.addToRolePolicy(").slice(1);
+  const actionsOf = (statement: string): string[] =>
+    [...statement.matchAll(/"((?:fsx|states):[A-Za-z0-9]+)"/g)].map((m) => m[1]);
+  const statementFor = (action: string): string => {
+    const found = statements.find((st) => actionsOf(st).includes(action));
+    expect(found, `a statement granting ${action}`).toBeDefined();
+    return found as string;
+  };
+  it("is found in the backend source", () => {
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+  });
+  it("grants exactly start, describe execution and three FSx reads, and nothing else", () => {
+    expect(statements.flatMap(actionsOf).sort()).toEqual([
+      "fsx:DescribeS3AccessPointAttachments",
+      "fsx:DescribeSnapshots",
+      "fsx:DescribeVolumes",
+      "states:DescribeExecution",
+      "states:StartExecution",
+    ]);
+  });
+  it("has no FSx write and no S3, secrets, IAM or key action", () => {
+    // The clone IAM lives in the template's state machine role, not here.
+    expect(block).not.toMatch(/fsx:(Create|Delete|Update|Tag|Attach|Detach|Untag|Copy|Restore)/);
+    expect(block).not.toMatch(/"(s3|secretsmanager|dynamodb|kms|iam|ec2|lambda|logs):/);
+    expect(block).not.toMatch(/states:(Stop|Delete|Send|Create|Update|Tag)/);
+  });
+  it("starts exactly the configured state machine", () => {
+    const st = statementFor("states:StartExecution");
+    expect(actionsOf(st)).toEqual(["states:StartExecution"]);
+    expect(st).toContain("resources: [fsxCloneStateMachineArn]");
+    expect(st).not.toContain('"*"');
+  });
+  it("describes only executions of that state machine, derived from its ARN", () => {
+    const st = statementFor("states:DescribeExecution");
+    expect(actionsOf(st)).toEqual(["states:DescribeExecution"]);
+    expect(st).toContain("stateMachineExecutionArns(fsxCloneStateMachineArn)");
+    expect(st).not.toContain('"*"');
+  });
+  it("leaves only the three FSx reads on the wildcard resource", () => {
+    const st = statementFor("fsx:DescribeVolumes");
+    expect(actionsOf(st).sort()).toEqual([
+      "fsx:DescribeS3AccessPointAttachments",
+      "fsx:DescribeSnapshots",
+      "fsx:DescribeVolumes",
+    ]);
+    expect(st).toContain('resources: ["*"]');
+  });
+  it("adds no permission when the state machine is unset", () => {
+    // Every statement sits inside the `if (fsxCloneStateMachineArn)` block.
+    const guard = block.indexOf("if (fsxCloneStateMachineArn) {");
+    expect(guard).toBeGreaterThan(-1);
+    expect(block.slice(0, guard)).not.toContain("addToRolePolicy");
+  });
+  it("stops synth on a root or malformed clone configuration", () => {
+    expect(backendSource).toMatch(/if \(fsxCloneIssue\) \{\s+throw new Error/);
+  });
+  it("runs outside the VPC with no ONTAP credential", () => {
+    const fn = block.slice(0, block.indexOf("if (fsxCloneStateMachineArn)"));
+    expect(fn).not.toMatch(/vpc|securityGroups|ONTAP_SECRET|SECRET/i);
+  });
+  it("lets only storage-admin reach it, through its own endpoints", () => {
+    const resource = readFileSync(resolve(HERE, "../../amplify/data/resource.ts"), "utf-8");
+    for (const [name, resolver] of [
+      ["fsxCloneQuery: a", "fsx-clone-read-dispatch.js"],
+      ["fsxCloneMutation: a", "fsx-clone-dispatch.js"],
+    ]) {
+      const endpoint = resource.slice(resource.indexOf(name));
+      const body = endpoint.slice(0, endpoint.indexOf("\n    ),") + 8);
+      expect(body).toContain('allow.groups(["storage-admin"])');
+      expect(body).toContain("FsxCloneLambdaDataSource");
+      expect(body).toContain(resolver);
+    }
   });
 });

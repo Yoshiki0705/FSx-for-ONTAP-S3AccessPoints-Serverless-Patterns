@@ -143,6 +143,15 @@ export interface PortalConfig {
   // The file system the FSx API screens operate on (fs-...). Required: the snapshot write
   // function is scoped to it, and synth stops when it is empty. Its shape is checked at synth.
   fsxFileSystemId: string;
+  // S3 Access Points clone screen (screen 3). The portal starts the Provision state machine of
+  // infrastructure/fsx-native-data-management/clone-with-s3ap.yaml and holds no clone IAM itself.
+  // Empty state machine ARN: the screen says "not configured" and the role gets no states permission.
+  fsxCloneProvisionStateMachineArn: string;
+  // The one non-root UNIX user every clone's access point acts as. Required (and never "root")
+  // once the state machine ARN is set; checked at synth.
+  fsxCloneFileSystemUser: string;
+  // Must equal the template's AccessPointNamePrefix (default "devclone-").
+  fsxCloneAccessPointPrefix: string;
   ontapVolumeName: string;
 
   // AWS Backup recovery-point listing (#459, read-only).
@@ -738,6 +747,12 @@ export const config: PortalConfig = {
   ontapSvmName: process.env.ONTAP_SVM_NAME || "",
   /** File system ID (fs-...) the FSx API screens are scoped to. Required; synth stops when unset. */
   fsxFileSystemId: process.env.FSX_FILE_SYSTEM_ID || "",
+  /** ARN of the clone-with-s3ap.yaml Provision state machine. Empty: the clone screen is "not configured". */
+  fsxCloneProvisionStateMachineArn: process.env.FSX_CLONE_PROVISION_STATE_MACHINE_ARN || "",
+  /** The non-root UNIX user the clone access points act as. Required when the ARN is set; "root" is refused. */
+  fsxCloneFileSystemUser: process.env.FSX_CLONE_FILE_SYSTEM_USER || "",
+  /** Access point name prefix; must equal the template's AccessPointNamePrefix. */
+  fsxCloneAccessPointPrefix: process.env.FSX_CLONE_ACCESS_POINT_PREFIX || "devclone-",
 
   /** Default volume name for snapshot/lock operations */
   ontapVolumeName: process.env.ONTAP_VOLUME_NAME || "",

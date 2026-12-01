@@ -135,6 +135,12 @@ export const fsxReadQuery = <T,>(call: DispatchCall<"fsxReadQuery">) =>
 /** Snapshot create and delete through the Amazon FSx API (`functions/fsx-snapshot-write`). */
 export const fsxSnapshotMutate = <T,>(call: DispatchCall<"fsxSnapshotMutation">) =>
   dispatchFor<T, "fsxSnapshotMutation">("fsxSnapshotMutation", call);
+/** Clone listing and status through the FSx API and Step Functions (`functions/fsx-clone`). */
+export const fsxCloneQuery = <T,>(call: DispatchCall<"fsxCloneQuery">) =>
+  dispatchFor<T, "fsxCloneQuery">("fsxCloneQuery", call);
+/** Start a clone with S3 Access Points (`functions/fsx-clone`). */
+export const fsxCloneMutate = <T,>(call: DispatchCall<"fsxCloneMutation">) =>
+  dispatchFor<T, "fsxCloneMutation">("fsxCloneMutation", call);
 export const arpQuery = <T,>(call: DispatchCall<"arpQuery">) => dispatchFor<T, "arpQuery">("arpQuery", call);
 export const arpMutate = <T,>(call: DispatchCall<"arpMutation">) => dispatchFor<T, "arpMutation">("arpMutation", call);
 export const protectionQuery = <T,>(call: DispatchCall<"protectionQuery">) =>
