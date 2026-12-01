@@ -74,6 +74,73 @@ export function ontapSecretArn(secretName: string, deployment: Deployment): stri
 }
 
 /**
+ * Whether a configured file system ID has the shape the FSx API accepts.
+ *
+ * Returns the reason when it does not, and `undefined` when it does or when it is unset:
+ * nothing in the portal uses the ID yet, so an operator who has not set it has not broken
+ * anything. The change that makes a screen need it makes an unset ID stop synth.
+ *
+ * @param fileSystemId The configured `fsxFileSystemId`.
+ */
+export function fsxFileSystemIdProblem(fileSystemId: string): string | undefined {
+  const id = fileSystemId.trim();
+  if (!id) return undefined;
+  return /^fs-[0-9a-f]{8,}$/.test(id)
+    ? undefined
+    : `fsxFileSystemId "${id}" is not a file system ID (fs- followed by 8 or more hex digits)`;
+}
+const fsxArnPrefix = (deployment: Deployment): string =>
+  `arn:${deployment.partition}:fsx:${deployment.region}:${deployment.account}`;
+/**
+ * The FSx ARNs an operation on one file system's resources names.
+ *
+ * Shapes are from the Service Authorization Reference for Amazon FSx. Two things the shapes
+ * make easy to get wrong, and the tests pin: the file system ID sits in the `volume`,
+ * `storage-virtual-machine`, `snapmirror-relationship`, `cluster-peer` and `svm-peer`
+ * ARNs but NOT in the `snapshot` ARN, which carries the volume ID instead; and the
+ * `Describe*` actions define no resource type, so they stay `*` and are not produced here.
+ *
+ * @param fileSystemId The configured, validated `fsxFileSystemId`.
+ * @param deployment The deployment's partition, region and account.
+ */
+export function fsxFileSystemArn(fileSystemId: string, deployment: Deployment): string {
+  return `${fsxArnPrefix(deployment)}:file-system/${fileSystemId}`;
+}
+/** Every volume of the file system. */
+export function fsxVolumeArns(fileSystemId: string, deployment: Deployment): string[] {
+  return [`${fsxArnPrefix(deployment)}:volume/${fileSystemId}/*`];
+}
+/**
+ * The snapshots of one volume. Not scoped by file system: the ARN has no place for it, so a
+ * grant over every volume's snapshots needs a tag condition to stay inside the file system.
+ */
+export function fsxSnapshotArns(volumeId: string, deployment: Deployment): string[] {
+  return [`${fsxArnPrefix(deployment)}:snapshot/${volumeId}/*`];
+}
+/** Every SVM of the file system. */
+export function fsxStorageVirtualMachineArns(
+  fileSystemId: string,
+  deployment: Deployment
+): string[] {
+  return [`${fsxArnPrefix(deployment)}:storage-virtual-machine/${fileSystemId}/*`];
+}
+/** SnapMirror relationships whose destination volume is on the file system. */
+export function fsxSnapmirrorRelationshipArns(
+  fileSystemId: string,
+  deployment: Deployment
+): string[] {
+  return [`${fsxArnPrefix(deployment)}:snapmirror-relationship/${fileSystemId}/*/*`];
+}
+/** Cluster peers and SVM peers of the file system, with the file system's own ARN. */
+export function fsxPeerArns(fileSystemId: string, deployment: Deployment): string[] {
+  const prefix = fsxArnPrefix(deployment);
+  return [
+    fsxFileSystemArn(fileSystemId, deployment),
+    `${prefix}:cluster-peer/${fileSystemId}/*`,
+    `${prefix}:svm-peer/${fileSystemId}/*/*`,
+  ];
+}
+/**
  * The Athena workgroup this deployment queries through.
  *
  * No wildcard: the workgroup is fixed at deploy time, and the handlers read it from their

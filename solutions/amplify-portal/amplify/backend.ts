@@ -8,6 +8,7 @@ import {
   dynamoTableArn,
   glueAnyDatabaseArns,
   glueReadArns,
+  fsxFileSystemIdProblem,
   ontapSecretArn,
   s3UriBucketArns,
 } from "./least-privilege-arns";
@@ -221,6 +222,13 @@ grantS3(authenticatedRole, "StorageBrowserS3APAccess", S3_READ_ACTIONS);
 // shared precedence, which would silently send both groups' members to the read-only
 // fallback. Synth is the only cheap place to notice any of them: the deployed result is a
 // role that grants nothing, and nothing says so.
+// Read through a cast: a deployed portal-config.ts is an old copy of the example and has no
+// such field, and its own PortalConfig type would fail the sandbox deploy's type check.
+const fsxFileSystemId = (config as { fsxFileSystemId?: string }).fsxFileSystemId ?? "";
+const fsxIdIssue = fsxFileSystemIdProblem(fsxFileSystemId);
+if (fsxIdIssue) {
+  throw new Error(`FSx API configuration: ${fsxIdIssue}`);
+}
 const directS3Issues = directS3Problems(Object.keys(authResources.groups));
 if (directS3Issues.length > 0) {
   throw new Error(`Direct S3 access configuration: ${directS3Issues.join("; ")}`);

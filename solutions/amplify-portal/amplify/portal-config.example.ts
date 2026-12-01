@@ -140,6 +140,9 @@ export interface PortalConfig {
   ontapMgmtIp: string;
   ontapSecretName: string;
   ontapSvmName: string;
+  // The file system the FSx API screens operate on (fs-...). Optional until a screen needs
+  // it; when set, its shape is checked at synth. Narrows the write IAM of those screens.
+  fsxFileSystemId: string;
   ontapVolumeName: string;
 
   // AWS Backup recovery-point listing (#459, read-only).
@@ -733,6 +736,8 @@ export const config: PortalConfig = {
 
   /** SVM name (default SVM for operations) */
   ontapSvmName: process.env.ONTAP_SVM_NAME || "",
+  /** File system ID (fs-...) the FSx API screens are scoped to. Unset is allowed for now. */
+  fsxFileSystemId: process.env.FSX_FILE_SYSTEM_ID || "",
 
   /** Default volume name for snapshot/lock operations */
   ontapVolumeName: process.env.ONTAP_VOLUME_NAME || "",
