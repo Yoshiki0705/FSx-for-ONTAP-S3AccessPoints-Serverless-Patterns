@@ -317,6 +317,27 @@ const schema = a.schema({
         entry: "./resolvers/fsx-peer-dispatch.js",
       })
     ),
+  // Copy between the file portal's Access Points and the configured S3 buckets (screen 5). The
+  // same rule as the other file writes: with `enforceRoles` the WRITE_ROLES, otherwise any
+  // signed-in user. An external caller is refused by the function itself, which is also where
+  // the path boundary is applied.
+  // Actions: listTargets, copyToBucket, copyFromBucket, copyStatus
+  bucketCopyMutation: a
+    .mutation()
+    .arguments({ action: a.string().required(), params: a.json() })
+    .returns(a.json())
+    .authorization((allow) =>
+      rolesOrAuthenticated(
+        () => allow.authenticated(),
+        () => allow.groups(WRITE_ROLES)
+      )
+    )
+    .handler(
+      a.handler.custom({
+        dataSource: "BucketCopyLambdaDataSource",
+        entry: "./resolvers/bucket-copy-dispatch.js",
+      })
+    ),
   arpQuery: a
     .query()
     .arguments({ action: a.string().required(), params: a.json() })

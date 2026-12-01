@@ -1180,6 +1180,37 @@ export interface FsxPeerWriteActionParams {
   };
 }
 
+/** Actions of functions/bucket-copy, reached by `bucketCopyMutation`. */
+export interface BucketCopyActionParams {
+  copyFromBucket: {
+    destinationKey?: string;
+    overwrite?: true;
+    sourceKey?: string;
+    targetIndex?: number;
+  };
+  copyStatus: {
+    destinationKey?: string;
+    direction?: string;
+    expectedSize?: number;
+    overwrite?: true;
+    sourceKey?: string;
+    startedAt?: number;
+    targetIndex?: number;
+  };
+  copyToBucket: {
+    destinationKey?: string;
+    overwrite?: true;
+    sourceKey?: string;
+    targetIndex?: number;
+  };
+  listTargets: {
+    destinationKey?: string;
+    overwrite?: true;
+    sourceKey?: string;
+    targetIndex?: number;
+  };
+}
+
 /**
  * Which action map each endpoint uses.
  *
@@ -1193,6 +1224,7 @@ export type DispatchParams = {
   agentQuery: AgentChatActionParams;
   arpMutation: DataProtectionActionParams;
   arpQuery: DataProtectionActionParams;
+  bucketCopyMutation: BucketCopyActionParams;
   fileMutation: ListFilesActionParams;
   fileQuery: ListFilesActionParams;
   fsxCloneMutation: FsxCloneActionParams;

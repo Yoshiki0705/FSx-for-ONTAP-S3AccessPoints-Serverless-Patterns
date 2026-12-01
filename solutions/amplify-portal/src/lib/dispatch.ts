@@ -144,6 +144,9 @@ export const fsxCloneMutate = <T,>(call: DispatchCall<"fsxCloneMutation">) =>
 /** Cluster peer and SVM peer create, update and delete (`functions/fsx-peer-write`). `peering-admin` only. */
 export const fsxPeerMutate = <T,>(call: DispatchCall<"fsxPeerMutation">) =>
   dispatchFor<T, "fsxPeerMutation">("fsxPeerMutation", call);
+/** Copy between the portal's Access Points and configured S3 buckets (`functions/bucket-copy`). */
+export const bucketCopyMutate = <T,>(call: DispatchCall<"bucketCopyMutation">) =>
+  dispatchFor<T, "bucketCopyMutation">("bucketCopyMutation", call);
 export const arpQuery = <T,>(call: DispatchCall<"arpQuery">) => dispatchFor<T, "arpQuery">("arpQuery", call);
 export const arpMutate = <T,>(call: DispatchCall<"arpMutation">) => dispatchFor<T, "arpMutation">("arpMutation", call);
 export const protectionQuery = <T,>(call: DispatchCall<"protectionQuery">) =>

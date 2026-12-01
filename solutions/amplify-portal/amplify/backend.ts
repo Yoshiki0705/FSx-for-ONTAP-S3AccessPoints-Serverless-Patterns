@@ -5,6 +5,9 @@ import { config } from "./portal-config";
 import {
   athenaWorkGroupArn,
   bucketAndObjects,
+  bucketCopyGrants,
+  bucketCopyTargetsProblem,
+  normalizeBucketCopyPrefix,
   dynamoTableArn,
   glueAnyDatabaseArns,
   glueReadArns,
@@ -276,6 +279,26 @@ if (fsxPeerIssue) {
   throw new Error(`FSx peering configuration: ${fsxPeerIssue}`);
 }
 const fsxPeerCreateEnabled = fsxPeerAllowedCidrs.length > 0 && fsxPeerKmsKeyArn !== "";
+// Screen 5 (copy between the file portal's Access Points and buckets). Same cast, same reason.
+// An empty list turns the feature off; the function's role then has no bucket grant at all. A
+// malformed entry stops synth, because a wildcard in a prefix would widen the grant.
+const bucketCopyConfig = config as {
+  bucketCopyTargets?: Array<{ bucket: string; prefix?: string; label: string }>;
+  bucketCopyMaxGiBToBucket?: number;
+};
+const bucketCopyTargetList = (bucketCopyConfig.bucketCopyTargets ?? []).map((target) => ({
+  bucket: target.bucket.trim(),
+  prefix: normalizeBucketCopyPrefix(target.prefix),
+  label: target.label.trim(),
+}));
+const bucketCopyIssue = bucketCopyTargetsProblem(bucketCopyTargetList);
+if (bucketCopyIssue) {
+  throw new Error(`Bucket copy configuration: ${bucketCopyIssue}`);
+}
+const bucketCopyMaxGiB = bucketCopyConfig.bucketCopyMaxGiBToBucket ?? 50;
+if (!Number.isInteger(bucketCopyMaxGiB) || bucketCopyMaxGiB < 1) {
+  throw new Error("Bucket copy configuration: bucketCopyMaxGiBToBucket must be a whole number of GiB, 1 or more");
+}
 const directS3Issues = directS3Problems(Object.keys(authResources.groups));
 if (directS3Issues.length > 0) {
   throw new Error(`Direct S3 access configuration: ${directS3Issues.join("; ")}`);
@@ -2255,6 +2278,97 @@ fsxPeerWriteFunction.addToRolePolicy(
   })
 );
 api.addLambdaDataSource("FsxPeerWriteLambdaDataSource", fsxPeerWriteFunction);
+// --- Copy between the Access Points and S3 buckets (screen 5) -------------------------
+//
+// Provides: bucketCopyMutation (listTargets, copyToBucket, copyFromBucket, copyStatus).
+// docs/ja/portal-fsx-api-authz-design.md, screen 5.
+//
+// Its own function and role rather than more actions on ListFilesFunction, for two reasons.
+// AppSync waits at most 30 seconds for a resolver while a 6 GiB copy took 24 to 223 seconds
+// when measured, so a start action returns and the copy runs in an asynchronous invocation of
+// this same function, which needs the 15-minute limit; ListFilesFunction keeps 30 seconds. And
+// the grant on the configured buckets belongs to a role that does nothing else.
+//
+// IAM: the Access Point side is `s3ApArns`, as every file function. The bucket side is exactly
+// the configured buckets, and only the objects under a configured prefix. CopyObject and
+// UploadPartCopy are not IAM actions: the source needs s3:GetObject and s3:GetObjectTagging, the
+// destination s3:PutObject and s3:PutObjectTagging (a multipart upload is s3:PutObject, and
+// s3:AbortMultipartUpload cleans up a failed one). s3:ListBucket is there so that a missing
+// object answers 404 rather than 403, which the overwrite check relies on.
+const bucketCopyRole = new iam.Role(dataStack, "BucketCopyLambdaRole", {
+  assumedBy: new iam.ServicePrincipal("lambda.amazonaws.com"),
+  managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName("service-role/AWSLambdaBasicExecutionRole")],
+});
+const BUCKET_COPY_OBJECT_ACTIONS = [
+  "s3:GetObject",
+  "s3:GetObjectTagging",
+  "s3:PutObject",
+  "s3:PutObjectTagging",
+  "s3:AbortMultipartUpload",
+];
+bucketCopyRole.addToPolicy(
+  new iam.PolicyStatement({
+    sid: "AccessPointSide",
+    actions: [...BUCKET_COPY_OBJECT_ACTIONS, "s3:ListBucket"],
+    resources: s3ApArns,
+  })
+);
+for (const [index, grant] of bucketCopyGrants(bucketCopyTargetList, Aws.PARTITION).entries()) {
+  bucketCopyRole.addToPolicy(
+    new iam.PolicyStatement({
+      sid: `BucketObjects${index}`,
+      actions: BUCKET_COPY_OBJECT_ACTIONS,
+      resources: [grant.objectArn],
+    })
+  );
+  // `StringLikeIfExists`: HeadObject carries no `s3:prefix`, so a plain StringLike would deny
+  // the existence check. A listing, which does carry it, is limited to the prefix.
+  bucketCopyRole.addToPolicy(
+    new iam.PolicyStatement({
+      sid: `BucketList${index}`,
+      actions: ["s3:ListBucket"],
+      resources: [grant.bucketArn],
+      conditions: grant.listPrefix ? { StringLikeIfExists: { "s3:prefix": [grant.listPrefix] } } : undefined,
+    })
+  );
+}
+const bucketCopyFunction = new lambda.Function(dataStack, "BucketCopyFunction", {
+  runtime: lambda.Runtime.PYTHON_3_13,
+  architecture: lambda.Architecture.ARM_64,
+  handler: "handler.handler",
+  code: functionCode("functions/bucket-copy"),
+  role: bucketCopyRole,
+  environment: {
+    S3_AP_ALIAS: config.s3ApAlias,
+    GROUP_AP_MAPPING: JSON.stringify(config.groupApMapping || {}),
+    GROUP_PATH_PREFIXES: JSON.stringify(groupPathPrefixes),
+    BUCKET_COPY_TARGETS: JSON.stringify(bucketCopyTargetList),
+    BUCKET_COPY_MAX_BYTES_TO_BUCKET: String(bucketCopyMaxGiB * 1024 ** 3),
+  },
+  // `handler.py` imports `shared.portal_path_scope`, `shared.portal_external_policy` and
+  // `shared.s3ap_helper`. Without the layer the function fails at import.
+  layers: [sharedPythonLayer],
+  memorySize: 256,
+  timeout: Duration.minutes(15),
+  description: "Copies files between the portal's S3 Access Points and configured S3 buckets",
+});
+// A copy that failed is not retried by Lambda: a second run would start a second multipart
+// upload of the same object. The failure is in the audit log.
+bucketCopyFunction.configureAsyncInvoke({ retryAttempts: 0 });
+// The start action invokes this function asynchronously. A separate policy, not
+// addToRolePolicy: the role's own policy depends on the function's ARN here, and the function
+// depends on its role, which CloudFormation reports as a circular dependency.
+new iam.Policy(dataStack, "BucketCopySelfInvoke", {
+  roles: [bucketCopyRole],
+  statements: [
+    new iam.PolicyStatement({
+      sid: "InvokeSelfAsync",
+      actions: ["lambda:InvokeFunction"],
+      resources: [bucketCopyFunction.functionArn],
+    }),
+  ],
+});
+api.addLambdaDataSource("BucketCopyLambdaDataSource", bucketCopyFunction);
 
 // Provides: Volume CRUD, Export Policy, QoS Policy, SnapLock, Quota, Qtree,
 // CIFS share, ARP admin, snapshot policy, SMB local users/groups, name mapping,

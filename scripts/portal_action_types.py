@@ -61,6 +61,7 @@ HANDLER_MAPS = {
     "fsx-snapshot-write": "FsxSnapshotWriteActionParams",
     "fsx-clone": "FsxCloneActionParams",
     "fsx-peer-write": "FsxPeerWriteActionParams",
+    "bucket-copy": "BucketCopyActionParams",
 }
 
 # Parameter name -> branded type. A branded type is a string or number that plain
@@ -126,6 +127,12 @@ SCALARS: dict[str, str] = {
     "expectedIops": "number",
     "peakIops": "number",
     "index": "number",
+    # Position in the configured copy-target list (screen 5). The caller names a target by it
+    # and never by bucket name.
+    "targetIndex": "number",
+    # Size in bytes and epoch seconds the start action returned, sent back to the status poll.
+    "expectedSize": "number",
+    "startedAt": "number",
     # The position a name mapping is moved to. ONTAP evaluates in index order and stops
     # at the first match, so this is the rule's precedence, not a label.
     "newIndex": "number",

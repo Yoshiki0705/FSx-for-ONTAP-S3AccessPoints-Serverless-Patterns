@@ -91,6 +91,10 @@ describe("Backend Infrastructure Structure", () => {
       // cases). Outside the VPC: it needs internet egress for web extraction and calls
       // Bedrock and the S3 Access Points, not the ONTAP management LIF.
       "FileToolsFunction",
+      // Server-side S3 copy between Access Points and configured buckets (screen 5).
+      // Own role; outside the VPC; no ONTAP credential. It runs async (self-invoke)
+      // for objects over 5 GiB. See the describe block at the end for IAM.
+      "BucketCopyFunction",
     ];
 
     it("defines all expected Lambda functions", () => {
