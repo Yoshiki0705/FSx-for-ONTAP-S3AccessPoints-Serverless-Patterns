@@ -137,9 +137,20 @@ REASONS: list[tuple[str, str]] = [
     ),
     (
         "data/FsxReadFunction",
-        "`fsx:DescribeSnapmirrorRelationships` defines no resource type, so it cannot be "
-        "scoped below `*`. The handler always sends a `file-system-id` filter and a unit "
-        "test fails without it.",
+        "`fsx:DescribeSnapmirrorRelationships` and `fsx:DescribeSnapshots` define no "
+        "resource type, so they cannot be scoped below `*`. The handler always sends a "
+        "`file-system-id` filter and a unit test fails without it.",
+    ),
+    (
+        "data/FsxSnapshotWriteFunction",
+        "`fsx:DescribeSnapshots` defines no resource type, so it stays `*`; the handler "
+        "reads with a `file-system-id` filter and a unit test fails without it. The "
+        "snapshot ARN is `snapshot/<volume id>/<snapshot id>` and carries no file system "
+        "ID, so `snapshot/*/*` is the narrowest resource for create, tag and delete: tag "
+        "and delete are bound by `aws:RequestTag/ManagedBy` and `aws:ResourceTag/ManagedBy`, "
+        "and create is bound by the volume resource `volume/<file system id>/*`. The "
+        "AppSync data source's `<function ARN>:*` is the version/alias suffix of the one "
+        "function it invokes.",
     ),
     (
         "data/AgentChatLambdaRole",

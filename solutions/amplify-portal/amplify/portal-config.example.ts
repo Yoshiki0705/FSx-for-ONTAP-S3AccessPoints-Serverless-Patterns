@@ -140,8 +140,8 @@ export interface PortalConfig {
   ontapMgmtIp: string;
   ontapSecretName: string;
   ontapSvmName: string;
-  // The file system the FSx API screens operate on (fs-...). Optional until a screen needs
-  // it; when set, its shape is checked at synth. Narrows the write IAM of those screens.
+  // The file system the FSx API screens operate on (fs-...). Required: the snapshot write
+  // function is scoped to it, and synth stops when it is empty. Its shape is checked at synth.
   fsxFileSystemId: string;
   ontapVolumeName: string;
 
@@ -736,7 +736,7 @@ export const config: PortalConfig = {
 
   /** SVM name (default SVM for operations) */
   ontapSvmName: process.env.ONTAP_SVM_NAME || "",
-  /** File system ID (fs-...) the FSx API screens are scoped to. Unset is allowed for now. */
+  /** File system ID (fs-...) the FSx API screens are scoped to. Required; synth stops when unset. */
   fsxFileSystemId: process.env.FSX_FILE_SYSTEM_ID || "",
 
   /** Default volume name for snapshot/lock operations */

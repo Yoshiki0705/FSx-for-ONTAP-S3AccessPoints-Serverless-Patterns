@@ -1113,6 +1113,21 @@ export interface PlatformDiscoveryActionParams {
 export interface FsxReadActionParams {
   /** No parameters. */
   listSnapmirrorRelationships: Record<string, never>;
+  listSnapshots: {
+    volumeId?: string;
+  };
+}
+
+/** Actions of functions/fsx-snapshot-write, reached by `fsxSnapshotMutation`. */
+export interface FsxSnapshotWriteActionParams {
+  createSnapshot: {
+    name: string;
+    volumeId: string;
+  };
+  deleteSnapshot: {
+    confirm: boolean;
+    snapshotId: SnapshotId;
+  };
 }
 
 /**
@@ -1131,6 +1146,7 @@ export type DispatchParams = {
   fileMutation: ListFilesActionParams;
   fileQuery: ListFilesActionParams;
   fsxReadQuery: FsxReadActionParams;
+  fsxSnapshotMutation: FsxSnapshotWriteActionParams;
   platformQuery: PlatformDiscoveryActionParams;
   protectionMutation: SnapshotsActionParams;
   protectionQuery: SnapshotsActionParams;

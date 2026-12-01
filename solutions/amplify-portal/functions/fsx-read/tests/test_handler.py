@@ -143,3 +143,104 @@ def test_the_layer_pins_are_exact_equal_and_new_enough() -> None:
     assert set(pins) == {"boto3", "botocore"}
     assert pins["boto3"] == pins["botocore"]
     assert tuple(int(p) for p in pins["boto3"].split(".")) >= (1, 44, 10)
+
+
+class _FakeSnapshots:
+    def __init__(self, pages: list[dict]) -> None:
+        self.pages = pages
+        self.calls: list[dict] = []
+
+    def describe_snapshots(self, **kwargs: object) -> dict:
+        self.calls.append(kwargs)
+        return self.pages[len(self.calls) - 1]
+
+
+VOL = "fsvol-0123456789abcdef0"
+FS_FILTER = {"Name": "file-system-id", "Values": [FS]}
+
+
+def _snap(sid: str = "fsvolsnap-0123456789abcdef0", **extra: object) -> dict:
+    base = {
+        "SnapshotId": sid,
+        "Name": "before-upgrade",
+        "VolumeId": VOL,
+        "Lifecycle": "AVAILABLE",
+        "Tags": [{"Key": "ManagedBy", "Value": "portal"}],
+    }
+    base.update(extra)
+    return base
+
+
+def test_snapshot_listing_always_carries_the_file_system_filter(configured, monkeypatch) -> None:
+    # DescribeSnapshots defines no resource type; without this filter it answers for every
+    # file system in the account and Region.
+    fake = _FakeSnapshots([{"Snapshots": [_snap()]}])
+    _use(monkeypatch, fake)
+    mod.handler({"action": "listSnapshots"}, None)
+    assert fake.calls == [{"Filters": [FS_FILTER]}]
+
+
+def test_snapshot_listing_adds_the_volume_filter_without_dropping_the_file_system_one(configured, monkeypatch) -> None:
+    fake = _FakeSnapshots([{"Snapshots": []}])
+    _use(monkeypatch, fake)
+    mod.handler({"action": "listSnapshots", "volumeId": VOL}, None)
+    assert fake.calls[0]["Filters"] == [FS_FILTER, {"Name": "volume-id", "Values": [VOL]}]
+
+
+def test_snapshot_listing_follows_pages_and_keeps_the_filter(configured, monkeypatch) -> None:
+    fake = _FakeSnapshots(
+        [
+            {"Snapshots": [_snap("fsvolsnap-0123456789abcdef1")], "NextToken": "t"},
+            {"Snapshots": [_snap("fsvolsnap-0123456789abcdef2")]},
+        ]
+    )
+    _use(monkeypatch, fake)
+    out = mod.handler({"action": "listSnapshots"}, None)
+    assert [s["id"] for s in out["snapshots"]] == ["fsvolsnap-0123456789abcdef1", "fsvolsnap-0123456789abcdef2"]
+    assert all(c["Filters"][0] == FS_FILTER for c in fake.calls)
+    assert fake.calls[1]["NextToken"] == "t"
+
+
+def test_snapshot_listing_rejects_a_malformed_volume_id_without_calling_aws(configured, monkeypatch) -> None:
+    fake = _FakeSnapshots([])
+    _use(monkeypatch, fake)
+    out = mod.handler({"action": "listSnapshots", "volumeId": "vol-1"}, None)
+    assert out["error"] == "InvalidVolumeId"
+    assert fake.calls == []
+
+
+def test_snapshot_rows_say_who_owns_them_and_whether_they_are_locked(configured, monkeypatch) -> None:
+    pages = [
+        {
+            "Snapshots": [
+                _snap("fsvolsnap-0123456789abcdef1"),
+                _snap("fsvolsnap-0123456789abcdef2", Tags=[]),
+                _snap("fsvolsnap-0123456789abcdef3", OntapConfiguration={"SnaplockExpiryTime": "2027-01-01T00:00:00Z"}),
+            ]
+        }
+    ]
+    _use(monkeypatch, _FakeSnapshots(pages))
+    rows = {s["id"][-1]: s for s in mod.handler({"action": "listSnapshots"}, None)["snapshots"]}
+    assert rows["1"]["managedByPortal"] is True and rows["1"]["locked"] is False
+    assert rows["2"]["managedByPortal"] is False
+    assert rows["3"]["locked"] is True
+
+
+def test_snapshot_listing_unset_file_system_reads_nothing(monkeypatch) -> None:
+    monkeypatch.setattr(mod, "FILE_SYSTEM_ID", "")
+    fake = _FakeSnapshots([])
+    _use(monkeypatch, fake)
+    out = mod.handler({"action": "listSnapshots"}, None)
+    assert out["configured"] is False
+    assert fake.calls == []
+
+
+def test_snapshot_listing_reports_the_aws_error_code(configured, monkeypatch) -> None:
+    class _Boom:
+        def describe_snapshots(self, **_: object) -> dict:
+            err = RuntimeError("denied")
+            err.response = {"Error": {"Code": "AccessDeniedException"}}  # type: ignore[attr-defined]
+            raise err
+
+    _use(monkeypatch, _Boom())
+    assert mod.handler({"action": "listSnapshots"}, None)["error"] == "AccessDeniedException"

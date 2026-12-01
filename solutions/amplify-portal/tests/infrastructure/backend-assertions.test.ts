@@ -65,9 +65,13 @@ describe("Backend Infrastructure Structure", () => {
       // Outside the VPC on purpose: it answers the AWS control plane, and its
       // value is that it still answers when the ONTAP path does not.
       "PlatformDiscoveryFunction",
-      // Read-only FSx API views (SnapMirror status). Outside the VPC, no ONTAP credential,
-      // and its role holds only fsx:DescribeSnapmirrorRelationships.
+      // Read-only FSx API views (SnapMirror status, snapshot list). Outside the VPC, no ONTAP
+      // credential, and its role holds only fsx:DescribeSnapmirrorRelationships and
+      // fsx:DescribeSnapshots.
       "FsxReadFunction",
+      // FSx API snapshot create and delete (screen 2). Its own role, outside the VPC, no ONTAP
+      // credential; delete and tag are tag-conditioned (see the describe block at the end).
+      "FsxSnapshotWriteFunction",
       // Read-only AWS Backup recovery-point listing (#459). Also outside the VPC:
       // it reaches the AWS Backup control plane, not the ONTAP management LIF.
       "RecoveryPointsFunction",
@@ -1070,5 +1074,65 @@ describe("Recovery points: Region and shared-vault scope (#461)", () => {
         '"backup:ListRecoveryPointsByBackupVault"',
       ].sort(),
     );
+  });
+});
+
+describe("FSx snapshot write function", () => {
+  const start = backendSource.indexOf('const fsxSnapshotWriteFunction = new lambda.Function');
+  const end = backendSource.indexOf('api.addLambdaDataSource("FsxSnapshotWriteLambdaDataSource"');
+  const block = backendSource.slice(start, end);
+  // Each addToRolePolicy statement, so one assertion cannot be satisfied by another's text.
+  const statements = block.split("fsxSnapshotWriteFunction.addToRolePolicy(").slice(1);
+  const actionsOf = (statement: string): string[] =>
+    [...statement.matchAll(/"(fsx:[A-Za-z]+)"/g)].map((m) => m[1]);
+  const statementFor = (action: string): string => {
+    const found = statements.find((st) => actionsOf(st).includes(action));
+    expect(found, `a statement granting ${action}`).toBeDefined();
+    return found as string;
+  };
+  it("is found in the backend source", () => {
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+  });
+  it("grants exactly create, tag, delete and describe on snapshots, and nothing else", () => {
+    const all = statements.flatMap(actionsOf).sort();
+    expect(all).toEqual(["fsx:CreateSnapshot", "fsx:DeleteSnapshot", "fsx:DescribeSnapshots", "fsx:TagResource"]);
+    // No other service: no secrets, buckets or tables.
+    expect(block).not.toMatch(/"(secretsmanager|s3|dynamodb|kms|iam|ec2):/);
+  });
+  it("allows tagging only for requests that carry ManagedBy=portal", () => {
+    const st = statementFor("fsx:TagResource");
+    expect(st).toContain('"aws:RequestTag/ManagedBy": "portal"');
+    expect(st).not.toContain('"*"');
+  });
+  it("allows deleting only resources tagged ManagedBy=portal", () => {
+    const st = statementFor("fsx:DeleteSnapshot");
+    expect(st).toContain('"aws:ResourceTag/ManagedBy": "portal"');
+    expect(st).not.toContain('"*"');
+  });
+  it("scopes creation to the configured file system's volumes", () => {
+    const st = statementFor("fsx:CreateSnapshot");
+    expect(st).toContain("fsxFileSystemArns");
+    expect(st).not.toContain('"*"');
+  });
+  it("leaves only the describe action on the wildcard resource", () => {
+    const st = statementFor("fsx:DescribeSnapshots");
+    expect(actionsOf(st)).toEqual(["fsx:DescribeSnapshots"]);
+    expect(st).toContain('resources: ["*"]');
+  });
+  it("stops synth when the file system ID is unset instead of widening to '*'", () => {
+    expect(backendSource).toMatch(/if \(!fsxFileSystemId\) \{\s+throw new Error/);
+  });
+  it("runs outside the VPC with no ONTAP credential", () => {
+    const fn = block.slice(0, block.indexOf("fsxSnapshotWriteFunction.addToRolePolicy("));
+    expect(fn).not.toMatch(/vpc|securityGroups|ONTAP_SECRET|SECRET/i);
+  });
+  it("lets only storage-admin reach it through its own endpoint", () => {
+    const resource = readFileSync(resolve(HERE, "../../amplify/data/resource.ts"), "utf-8");
+    const endpoint = resource.slice(resource.indexOf("fsxSnapshotMutation: a"));
+    const body = endpoint.slice(0, endpoint.indexOf("\n    ),") + 8);
+    expect(body).toContain('allow.groups(["storage-admin"])');
+    expect(body).toContain("FsxSnapshotWriteLambdaDataSource");
+    expect(body).toContain("fsx-snapshot-dispatch.js");
   });
 });

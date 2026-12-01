@@ -75,12 +75,21 @@ if [ "${CDK_NAG_KEEP_CONFIG:-0}" != "1" ]; then
   echo "Synthesising against $EXAMPLE (set CDK_NAG_KEEP_CONFIG=1 to use your own)."
 fi
 
+# The snapshot write function refuses to synthesise without a file system ID, and its ARNs
+# appear in finding ids. A fixed placeholder keeps the baseline the same on every machine;
+# with CDK_NAG_KEEP_CONFIG=1 the operator's own value is used.
+if [ "${CDK_NAG_KEEP_CONFIG:-0}" = "1" ]; then
+  NAG_FSX_FILE_SYSTEM_ID="${FSX_FILE_SYSTEM_ID:-fs-0123456789abcdef0}"
+else
+  NAG_FSX_FILE_SYSTEM_ID="fs-0123456789abcdef0"
+fi
 rm -rf "$OUTDIR"
 mkdir -p "$OUTDIR"
 
 echo "Synthesising with cdk-nag (nothing is deployed)..."
 set +e
 CDK_NAG=1 \
+FSX_FILE_SYSTEM_ID="$NAG_FSX_FILE_SYSTEM_ID" \
 CDK_OUTDIR="$OUTDIR" \
 CDK_CONTEXT_JSON="{\"amplify-backend-name\":\"$BACKEND_NAME\",\"amplify-backend-namespace\":\"$BACKEND_NAMESPACE\",\"amplify-backend-type\":\"sandbox\"}" \
   npx tsx amplify/backend.ts > "$OUTDIR/synth.log" 2>&1
