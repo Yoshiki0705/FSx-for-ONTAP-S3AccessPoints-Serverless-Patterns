@@ -127,17 +127,17 @@ FSx API を呼ぶ Lambda は VPC に入れません。管理エンドポイン�
 ### 画面 4: クラスターピアと SVM ピア
 | 操作 | API | Cognito グループ | IAM |
 |---|---|---|---|
-| 一覧 | `DescribeClusterPeers`、`DescribeStorageVirtualMachinePeers` | `storage-admin` | 両方 `*`（対象リソースの種類が空。出典あり） |
-| クラスターピア作成 | `CreateClusterPeer` | `storage-admin`（専用グループは決定事項、下記） | `fsx:CreateClusterPeer` を `cluster-peer/${FileSystemId}/*` と `file-system/${FileSystemId}` に（出典あり） |
-| SVM ピア作成 | `CreateStorageVirtualMachinePeer` | 同上 | 同アクションを `storage-virtual-machine/${FileSystemId}/*` と `svm-peer/${FileSystemId}/*/*` に（出典あり） |
-| 変更 | `UpdateClusterPeer`、`UpdateStorageVirtualMachinePeer` | 同上 | `cluster-peer/...`、`svm-peer/...` |
-| 削除 | `DeleteClusterPeer`、`DeleteStorageVirtualMachinePeer` | 同上、`confirm: true` を要求 | 同じ ARN |
+| 一覧 | `DescribeClusterPeers`、`DescribeStorageVirtualMachinePeers` | `storage-admin`、`peering-admin` | 両方 `*`（対象リソースの種類が空。出典あり） |
+| クラスターピア作成 | `CreateClusterPeer` | `peering-admin`（決定済み、下記） | `fsx:CreateClusterPeer` を `cluster-peer/${FileSystemId}/*` と `file-system/${FileSystemId}` に（出典あり） |
+| SVM ピア作成 | `CreateStorageVirtualMachinePeer` | `peering-admin` | 同アクションを `storage-virtual-machine/${FileSystemId}/*` と `svm-peer/${FileSystemId}/*/*` に（出典あり） |
+| 変更 | `UpdateClusterPeer`、`UpdateStorageVirtualMachinePeer` | `peering-admin` | `cluster-peer/...`、`svm-peer/...` |
+| 削除 | `DeleteClusterPeer`、`DeleteStorageVirtualMachinePeer` | `peering-admin`、`confirm: true` を要求 | 同じ ARN |
 
 - **`CreateClusterPeer` は、同一 AWS アカウントの外にある ONTAP クラスターへの入口です。** API の説明は、ピアの相手を別の FSx for ONTAP ファイルシステム、または ONTAP クラスターと述べています（出典あり: [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonfsx.html)、[API リファレンス](https://docs.aws.amazon.com/fsx/latest/APIReference/API_CreateClusterPeer.html)）。
-- **パスフレーズは Secrets Manager のシークレットの ARN で渡します**（`PassphraseSecretArn`、プレーンテキストのシークレット、ファイルシステムと同じリージョン。出典あり）。現在の REST 版の「生成して 1 回だけ画面に表示する」手順は、この方式では成り立ちません。ポータルがシークレットを作るか、運用者が作った ARN を渡すかは未決です。作る場合は、そのための `secretsmanager:CreateSecret` が要り、ロールの影響範囲が増えます。**決定事項として残し、この設計では運用者が作った ARN を渡す方式を第一案とします**（提案）。
+- **パスフレーズは Secrets Manager のシークレットの ARN で渡します**（`PassphraseSecretArn`、プレーンテキストのシークレット、ファイルシステムと同じリージョン。出典あり）。現在の REST 版の「生成して 1 回だけ画面に表示する」手順は、この方式では成り立ちません。**決定（2026-12-01、プロジェクトの持ち主）: ポータルがシークレットを作ります。** 作成には `secretsmanager:CreateSecret` と、作ったシークレットの削除（`secretsmanager:DeleteSecret`）が要り、ロールの影響範囲が増えます。範囲を抑える条件を次のとおりにします（提案）。(1) ピア専用のロール（画面 4 のロール）だけがこの権限を持つ。(2) シークレットの名前を固定の接頭辞（例 `fsx-peer-passphrase/`）で始め、IAM の `Resource` をその接頭辞に絞る。(3) パスフレーズはサーバー側で生成し、画面にも CloudTrail のパラメーターにも出さない（`GetSecretValue` を画面のロールに与えない）。(4) 作成に失敗したピアのシークレットは、その場で削除する。(5) AWS 管理キーのシークレットは `PassphraseSecretArn is not accessible` で断られたため、カスタマー管理の KMS キーで暗号化する（[実測、2026-11-22](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-protection/notes/console-snapmirror-and-snapshot-policies-use-unpublished-api-operations.md)）。そのキーの利用権限と、FSx 側に要る権限は未確認です。
 - `AllowedSvmMode`（`ALL` / `NONE` / `SPECIFIED`）は要求のパラメーターで、IAM の条件キーではありません。ポータルは `ALL` を拒否し、`SPECIFIED` と `NONE` だけを受けます（提案）。
 - `PeerAddresses` は、Lambda の設定にある許可リスト（相手の intercluster LIF のアドレス範囲）と照合します（提案）。許可リストが空なら作成を拒否します。
-- **専用グループの検討**: ピアの作成だけを `peering-admin`（仮称）に分ける案があります。グループを足すときは、`amplify/auth/resource.ts` の `groups` に宣言し、precedence を明示します。宣言を忘れると新規デプロイで画面が丸ごと消えます（[ポータル CDK の罠](../agent/portal-cdk-quality-gates.md)）。当面は `storage-admin` のまま、AppSync のフィールドとロールだけ分けておけば、後でグループを変えるのは認可の 1 行です（提案）。
+- **決定（2026-12-01、プロジェクトの持ち主）: `peering-admin` グループを新設します。** ピアの作成、変更、削除、パスフレーズのシークレットの作成は、このグループだけが呼べます。一覧は `storage-admin` と `peering-admin` の両方が読めます（提案）。`amplify/auth/resource.ts` の `groups` に宣言し、precedence を明示します。宣言を忘れると新規デプロイで画面が丸ごと消えます（[ポータル CDK の罠](../agent/portal-cdk-quality-gates.md)）。グループの追加は PR 0 に含め、画面 4 の PR より先に入れます。
 
 ### 画面 5: バケットとのコピー
 | 項目 | 内容 |
@@ -211,7 +211,7 @@ VPC 内の Lambda と `fsxadmin` 相当のシークレットは、これらの�
 | ARN の組み立て | `least-privilege-arns.ts` に FSx の ARN を返す関数を足し、`Deployment` を引数に取る形に揃えます。`Aws.*` を直接読む関数は、単体テストではトークンの比較になります（同ファイルの冒頭の説明） | 提案 |
 | IAM Policy Validation | ワークフローは `solutions/amplify-portal/amplify/**` の変更で起動しますが、検査するテンプレートは `solutions/industry` の `template.yaml` と `infrastructure/` の YAML です（`.github/workflows/iam-policy-validation.yml` を読んだ結果）。ポータルの CDK が生成する IAM は、この手順では検査されません | 観察 |
 | 対策 | クローン用の IAM は `infrastructure/fsx-native-data-management/` のテンプレートにあり、検査の対象です。画面 2、4 の IAM は CDK にあるため、synth した出力を同じ検査に渡す変更を別 PR で検討します | 提案 |
-| 新グループ | `peering-admin` を足す場合は、`defineAuth` の `groups` に宣言し、グループ宣言の drift 検査を通します | 提案 |
+| 新グループ | `peering-admin` を `defineAuth` の `groups` に宣言し、グループ宣言の drift 検査を通します（決定済み、PR 0） | 決定＋提案 |
 | 新しい Lambda | Python 3.13、ARM64、タイムアウトと説明を明示します。AppSync のデータソースは API と同じスタックに置きます（クロススタックは不可） | [ポータル CDK の品質ゲート](../agent/portal-cdk-quality-gates.md) |
 | ディスパッチ | `client.mutations.*` を直接呼ばず `src/lib/dispatch.ts` を通し、ハンドラーの引数を変えたら `src/lib/dispatchActions.ts` を再生成します | `AGENTS.md` |
 | UI の文字列 | `ja.ts` に先に足し、他の 7 言語を足します。「SnapMirror」「FlexClone」「ARN」などの技術用語は訳しません。ハードコードしません | [ポータルの国際化](../agent/portal-i18n.md) |
@@ -221,7 +221,7 @@ VPC 内の Lambda と `fsxadmin` 相当のシークレットは、これらの�
 
 | PR | 内容 | テスト |
 |---|---|---|
-| 0（準備） | `fsxFileSystemId` の設定項目と synth 時の形の検査、`least-privilege-arns.ts` の FSx 関数、台帳の項目、ロールの雛形 | ARN 関数の単体テスト（リテラルの期待値）。未設定で synth が止まること。`make drift` |
+| 0（準備） | `peering-admin` グループの宣言、`fsxFileSystemId` の設定項目と synth 時の形の検査、`least-privilege-arns.ts` の FSx 関数、台帳の項目、ロールの雛形 | ARN 関数の単体テスト（リテラルの期待値）。未設定で synth が止まること。`make drift` |
 | 1 | SnapMirror の状態（読み取り）。専用 Lambda、専用ロール、`fsxReadQuery` | ハンドラーの単体テスト（`file-system-id` フィルターが常に付くこと）。**付けない版で落ちることを一度確認する**。cdk-nag の基準値の更新。実機: アップデートのページの手順 2 を実行し、REST の一覧と件数を比べる |
 | 2 | スナップショット（一覧、作成、削除）。タグ条件 | ハンドラーの単体テスト。タグなしのスナップショットの削除が実行前に止まること。ロック済みの扱い。実機: 作成と削除を 1 回ずつ、拒否される操作を 1 回 |
 | 3 | クローン（Step Functions の呼び出し） | ロールが `StartExecution` と読み取りだけを持つことの synth テスト。ファイルシステムユーザーが許可リスト外で拒否されること。実機: 実測 #2 と同じ手順を、ポータルの画面から 1 回 |
