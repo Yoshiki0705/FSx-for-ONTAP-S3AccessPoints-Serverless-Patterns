@@ -53,6 +53,7 @@ AWS ブログの事例として、[S&P Global の DR](https://aws.amazon.com/blo
 | 3 | `protection-baseline.yaml` をポリシーだけで作成し、削除 | どちらも成功。ONTAP の資格情報を使っていない |
 | 4 | Cleanup の実行（TTL 600 秒で 1 回、TTL 60 秒で 1 回） | TTL 60 秒の回は、Provision の完了から 82 秒で成功し、ボリュームは `DELETING` に移った。TTL 600 秒の回は失敗した（下の「見つかった制約」の「Access Points の消えた後の確認」の行） |
 | 5 | `protection-baseline.yaml` に `SourceVolumePath` と `DestinationVolumeId` を渡し、SnapMirror 関係まで作成して削除 | 関係は `CREATED`、状態は `UNINITIALIZED`。`State=SNAPMIRRORED` の更新で `SNAPMIRRORED`、`Healthy` が `true`。スタックの削除で関係も消えた |
+| 6 | 同じ関係を、512 MiB の乱数ファイル（S3 Access Points の `PutObject` で書いた）を持つ 4 GiB のボリュームで作り、初期化 | 初期化の更新から約 21 秒後の確認で `SNAPMIRRORED`、転送は `success`。**`BytesTransferred` は 0、`Duration` は `PT0S` のまま**（約 10 分間、転送は `success` のまま不変）。宛先の CloudWatch `StorageUsed` は約 517 MiB で、データは届いていた。`LagTimeInMinutes` は 0。1 回の観測 |
 
 SnapMirror 関係は、同じファイルシステム内の 1 GiB の RW ボリュームから DP ボリュームへ、`SourceVolumePath` を指定して作り、スタックごと削除しました（#5、1 回）。**CloudFormation が作る関係は `UNINITIALIZED` で、転送は始まりません。** `UpdateSnapmirrorRelationship` に `State=SNAPMIRRORED` を送ると初期化され、約 10 秒で `TransferState` が `success` になりました（空のボリュームなので 0 バイト）。初期化はテンプレートの外の操作です。
 
@@ -103,7 +104,7 @@ SnapMirror 関係は、同じファイルシステム内の 1 GiB の RW ボリ�
 | 制約（暗号化は SSE-FSX、ストレージクラスは `FSX_ONTAP`、Glacier 系は先に復元） | 制約ノートの表 | [制約ノート](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-access-point-constraints.md) |
 
 ## まだ確かめていないこと
-- 別のファイルシステムの間、またはクラスターピアをまたぐ SnapMirror 関係の作成。データを持つボリュームの転送量と所要時間
+- 別のファイルシステムの間、またはクラスターピアをまたぐ SnapMirror 関係の作成（クラスターピアの作成は AWS の外の ONTAP につながる操作で、承認と相手の用意が要る）。`BytesTransferred` が 0 のままになる条件と、増分転送での値
 - ボリュームへのスナップショットポリシーの割り当てを `AWS::FSx::Volume` で行う場合の更新時の挙動
 - 大きいボリュームのクローンの所要時間、第 2・第 3 世代、Multi-AZ
 - サーバー側コピーの再測定（Playbook と姉妹リポジトリの記録を引く。このリポジトリでは所有者・権限・更新時刻・ストレージクラスの最小確認だけを行う予定）
