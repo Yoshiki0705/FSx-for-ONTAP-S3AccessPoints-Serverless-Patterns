@@ -284,7 +284,7 @@ def test_specified_mode_needs_svms_of_this_file_system(fsx: _FakeFsx, sm: _FakeS
 
 @pytest.mark.parametrize(
     "addresses",
-    [["203.0.113.5"], [GOOD_ADDRESS, "10.0.0.1"], ["198.51.101.1"], ["2001:db9::1"], ["::ffff:198.51.100.10"]],
+    [["203.0.113.5"], [GOOD_ADDRESS, "10.0.0.1"], ["192.0.2.1"], ["2001:db9::1"], ["::ffff:198.51.100.10"]],
 )
 def test_addresses_outside_the_allow_list_are_refused(fsx: _FakeFsx, sm: _FakeSecrets, addresses: list[str]) -> None:
     assert _create(peerAddresses=addresses) == {"success": False, "error": "PeerAddressNotAllowed"}
