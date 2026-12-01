@@ -1109,6 +1109,12 @@ export interface PlatformDiscoveryActionParams {
   listDataPlatforms: Record<string, never>;
 }
 
+/** Actions of functions/fsx-read, reached by `fsxReadQuery`. */
+export interface FsxReadActionParams {
+  /** No parameters. */
+  listSnapmirrorRelationships: Record<string, never>;
+}
+
 /**
  * Which action map each endpoint uses.
  *
@@ -1124,6 +1130,7 @@ export type DispatchParams = {
   arpQuery: DataProtectionActionParams;
   fileMutation: ListFilesActionParams;
   fileQuery: ListFilesActionParams;
+  fsxReadQuery: FsxReadActionParams;
   platformQuery: PlatformDiscoveryActionParams;
   protectionMutation: SnapshotsActionParams;
   protectionQuery: SnapshotsActionParams;

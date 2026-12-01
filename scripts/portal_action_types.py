@@ -57,6 +57,7 @@ HANDLER_MAPS = {
     "agent-chat": "AgentChatActionParams",
     "thumbnails": "ThumbnailsActionParams",
     "platform-discovery": "PlatformDiscoveryActionParams",
+    "fsx-read": "FsxReadActionParams",
 }
 
 # Parameter name -> branded type. A branded type is a string or number that plain

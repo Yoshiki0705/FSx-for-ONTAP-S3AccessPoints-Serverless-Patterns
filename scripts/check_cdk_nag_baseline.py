@@ -136,6 +136,12 @@ REASONS: list[tuple[str, str]] = [
         "cross-account `sts:AssumeRole` beside them names `discoveryAccounts` exactly.",
     ),
     (
+        "data/FsxReadFunction",
+        "`fsx:DescribeSnapmirrorRelationships` defines no resource type, so it cannot be "
+        "scoped below `*`. The handler always sends a `file-system-id` filter and a unit "
+        "test fails without it.",
+    ),
+    (
         "data/AgentChatLambdaRole",
         "Bedrock model and knowledge-base ARNs, left wildcarded deliberately: the usable "
         "form depends on whether the deployment calls a foundation model, an inference "

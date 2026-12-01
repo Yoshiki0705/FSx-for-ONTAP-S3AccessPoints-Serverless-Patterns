@@ -1784,6 +1784,39 @@ if (config.discoveryRoleName && config.discoveryAccounts.length > 0) {
 }
 
 api.addLambdaDataSource("PlatformDiscoveryLambdaDataSource", platformDiscoveryFunction);
+// --- Read-only FSx API views -------------------------------------------------
+//
+// Provides: fsxReadQuery (listSnapmirrorRelationships)
+//
+// Outside the VPC and holding no ONTAP credential, for the reason the inventory above
+// gives. A separate function from the inventory: that one is open to every signed-in
+// user, and this one answers only to `storage-admin` and `peering-admin`. Its role can
+// read and nothing else; each write screen that follows gets its own function and role.
+const fsxReadFunction = new lambda.Function(dataStack, "FsxReadFunction", {
+  runtime: lambda.Runtime.PYTHON_3_13,
+  architecture: lambda.Architecture.ARM_64,
+  handler: "handler.handler",
+  code: functionCode("functions/fsx-read"),
+  environment: {
+    // Read through the same cast as the synth-time check: a deployed portal-config.ts may
+    // predate the field. Empty makes the function answer `configured: false`.
+    FSX_FILE_SYSTEM_ID: fsxFileSystemId,
+  },
+  memorySize: 256,
+  timeout: Duration.seconds(30),
+  description: "Reads FSx for ONTAP data protection through the FSx API (read-only)",
+});
+// `DescribeSnapmirrorRelationships` defines no resource type, so there is nothing narrower
+// than `*` to scope it to. The function always sends a `file-system-id` filter, and a unit
+// test fails when that goes missing; IAM cannot enforce it.
+fsxReadFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:DescribeSnapmirrorRelationships"],
+    resources: ["*"],
+  })
+);
+api.addLambdaDataSource("FsxReadLambdaDataSource", fsxReadFunction);
 
 // Provides: Volume CRUD, Export Policy, QoS Policy, SnapLock, Quota, Qtree,
 // CIFS share, ARP admin, snapshot policy, SMB local users/groups, name mapping,

@@ -153,5 +153,6 @@ solutions/amplify-portal/functions/agent-chat
 solutions/amplify-portal/functions/list-files
 solutions/amplify-portal/functions/office-convert
 solutions/amplify-portal/functions/platform-discovery
+solutions/amplify-portal/functions/fsx-read
 infrastructure/shared-backup-vault-lab
 infrastructure/fsx-native-data-management

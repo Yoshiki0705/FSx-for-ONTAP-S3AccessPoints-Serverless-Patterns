@@ -5,6 +5,7 @@ import { errorMessage } from "../../lib/portalQuery";
 import { adminMutate, adminQuery, type DispatchCall } from "../../lib/dispatch";
 import type { SnapmirrorUuid } from "../../lib/dispatchActions";
 import { Icon } from "../Icon";
+import { SnapMirrorFsxView } from "./SnapMirrorFsxView";
 
 /** Success message per write action. */
 const SUCCESS_KEY = {
@@ -566,6 +567,7 @@ export function SnapMirrorStatus() {
           ))}
         </div>
       )}
+      <SnapMirrorFsxView restCount={relationships.length} />
     </div>
   );
 }

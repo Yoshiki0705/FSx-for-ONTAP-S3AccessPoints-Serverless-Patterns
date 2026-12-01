@@ -1,0 +1,120 @@
+"""Tests for the read-only FSx API function (the FSx client is a recording fake)."""
+
+from __future__ import annotations
+
+import fsx_read_handler as mod
+import pytest
+
+FS = "fs-0123456789abcdef0"
+
+
+class _FakeFsx:
+    def __init__(self, pages: list[dict]) -> None:
+        self.pages = pages
+        self.calls: list[dict] = []
+
+    def describe_snapmirror_relationships(self, **kwargs: object) -> dict:
+        self.calls.append(kwargs)
+        return self.pages[len(self.calls) - 1]
+
+
+def _item(rid: str = "snapmirror-0123456789abcdef0", **extra: object) -> dict:
+    base = {
+        "SnapmirrorRelationshipId": rid,
+        "Lifecycle": "CREATED",
+        "State": "SNAPMIRRORED",
+        "Healthy": True,
+        "LagTimeInMinutes": 2,
+        "Source": {"Path": "svm1:src"},
+        "Destination": {"Path": "svm2:dst", "VolumeId": "fsvol-0123456789abcdef0"},
+        "SnapmirrorPolicy": {"PolicyName": "MirrorAllSnapshots"},
+        "TransferState": {"State": "success", "BytesTransferred": 0},
+    }
+    base.update(extra)
+    return base
+
+
+@pytest.fixture
+def configured(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(mod, "FILE_SYSTEM_ID", FS)
+
+
+def _use(monkeypatch: pytest.MonkeyPatch, fake: object) -> None:
+    monkeypatch.setattr(mod, "_client", lambda: fake)
+
+
+def test_every_request_carries_the_file_system_filter(configured, monkeypatch) -> None:
+    # IAM cannot narrow this read, so the filter is the only thing keeping the screen to
+    # one file system. A request without it answers for the whole account and Region.
+    fake = _FakeFsx([{"SnapmirrorRelationships": [_item()]}])
+    _use(monkeypatch, fake)
+    mod.handler({"action": "listSnapmirrorRelationships"}, None)
+    assert fake.calls == [{"Filters": [{"Name": "file-system-id", "Values": [FS]}]}]
+
+
+def test_the_filter_survives_pagination(configured, monkeypatch) -> None:
+    fake = _FakeFsx(
+        [
+            {"SnapmirrorRelationships": [_item("snapmirror-a")], "NextToken": "t1"},
+            {"SnapmirrorRelationships": [_item("snapmirror-b")]},
+        ]
+    )
+    _use(monkeypatch, fake)
+    out = mod.handler({"action": "listSnapmirrorRelationships"}, None)
+    assert [r["id"] for r in out["relationships"]] == ["snapmirror-a", "snapmirror-b"]
+    assert all(c["Filters"][0]["Values"] == [FS] for c in fake.calls)
+    assert fake.calls[1]["NextToken"] == "t1"
+
+
+def test_a_caller_cannot_choose_the_file_system(configured, monkeypatch) -> None:
+    fake = _FakeFsx([{"SnapmirrorRelationships": []}])
+    _use(monkeypatch, fake)
+    mod.handler({"action": "listSnapmirrorRelationships", "fileSystemId": "fs-0aaaaaaaaaaaaaaaa"}, None)
+    assert fake.calls[0]["Filters"][0]["Values"] == [FS]
+
+
+def test_fields_are_reduced_to_what_the_screen_shows(configured, monkeypatch) -> None:
+    _use(monkeypatch, _FakeFsx([{"SnapmirrorRelationships": [_item()]}]))
+    rel = mod.handler({"action": "listSnapmirrorRelationships"}, None)["relationships"][0]
+    assert rel["state"] == "SNAPMIRRORED"
+    assert rel["healthy"] is True
+    assert rel["lagTimeInMinutes"] == 2
+    assert rel["sourcePath"] == "svm1:src"
+    assert rel["destinationPath"] == "svm2:dst"
+    assert rel["policyName"] == "MirrorAllSnapshots"
+    assert rel["transferState"] == "success"
+
+
+def test_unhealthy_reason_is_shown_when_present(configured, monkeypatch) -> None:
+    item = _item(Healthy=False, UnhealthyReason={"Message": "transfer failed"})
+    _use(monkeypatch, _FakeFsx([{"SnapmirrorRelationships": [item]}]))
+    rel = mod.handler({"action": "listSnapmirrorRelationships"}, None)["relationships"][0]
+    assert rel["healthy"] is False
+    assert rel["unhealthyReason"] == "transfer failed"
+
+
+def test_unset_file_system_reads_nothing(monkeypatch) -> None:
+    monkeypatch.setattr(mod, "FILE_SYSTEM_ID", "")
+    fake = _FakeFsx([])
+    _use(monkeypatch, fake)
+    out = mod.handler({"action": "listSnapmirrorRelationships"}, None)
+    assert out["configured"] is False
+    assert out["relationships"] == []
+    assert fake.calls == []
+
+
+def test_an_aws_error_is_reported_as_its_code(configured, monkeypatch) -> None:
+    class _Boom:
+        def describe_snapmirror_relationships(self, **_: object) -> dict:
+            err = RuntimeError("denied")
+            err.response = {"Error": {"Code": "AccessDeniedException"}}  # type: ignore[attr-defined]
+            raise err
+
+    _use(monkeypatch, _Boom())
+    out = mod.handler({"action": "listSnapmirrorRelationships"}, None)
+    assert out["error"] == "AccessDeniedException"
+    assert out["relationships"] == []
+
+
+def test_an_unknown_action_is_refused() -> None:
+    assert "Unknown action" in mod.handler({"action": "deleteSnapmirror"}, None)["error"]
