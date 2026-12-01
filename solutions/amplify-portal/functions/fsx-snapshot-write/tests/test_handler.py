@@ -26,6 +26,7 @@ class _FakeFsx:
         self.created: list[dict] = []
         self.deleted: list[dict] = []
         self.described: list[dict] = []
+        self.volumes: dict[str, str] = {VOL: FS}
 
     def create_snapshot(self, **kwargs: object) -> dict:
         if self.fail_with:
@@ -35,7 +36,18 @@ class _FakeFsx:
 
     def describe_snapshots(self, **kwargs: object) -> dict:
         self.described.append(kwargs)
-        return {"Snapshots": self.snapshots}
+        # Like the real API for FSx for ONTAP (measured): no Tags in the response.
+        return {"Snapshots": [{k: v for k, v in s.items() if k != "Tags"} for s in self.snapshots]}
+
+    def describe_volumes(self, VolumeIds: list[str]) -> dict:  # noqa: N803 - boto3 name
+        vid = VolumeIds[0]
+        return {"Volumes": [{"VolumeId": vid, "FileSystemId": self.volumes[vid]}] if vid in self.volumes else []}
+
+    def list_tags_for_resource(self, ResourceARN: str) -> dict:  # noqa: N803 - boto3 name
+        for s in self.snapshots:
+            if s.get("ResourceARN") == ResourceARN:
+                return {"Tags": s.get("Tags", [])}
+        return {"Tags": []}
 
     def delete_snapshot(self, **kwargs: object) -> dict:
         if self.fail_with:
@@ -44,8 +56,14 @@ class _FakeFsx:
         return {"SnapshotId": SNAP, "Lifecycle": "DELETING"}
 
 
-def _snap(tags: list[dict] | None = None, ontap: dict | None = None) -> dict:
-    out: dict = {"SnapshotId": SNAP, "Tags": PORTAL_TAG if tags is None else tags}
+def _snap(tags: list[dict] | None = None, ontap: dict | None = None, volume: str = VOL) -> dict:
+    out: dict = {
+        "SnapshotId": SNAP,
+        "VolumeId": volume,
+        "ResourceARN": f"arn:aws:fsx:ap-northeast-1:123456789012:snapshot/{volume}/{SNAP}",
+        # Held by the fake as the tag store; describe_snapshots does not return it.
+        "Tags": PORTAL_TAG if tags is None else tags,
+    }
     if ontap is not None:
         out["OntapConfiguration"] = ontap
     return out
@@ -120,7 +138,7 @@ def test_delete_refuses_a_malformed_snapshot_id(fake: _FakeFsx, snapshot: str) -
 def test_delete_reads_the_snapshot_within_the_file_system_first(fake: _FakeFsx) -> None:
     out = _delete()
     assert out == {"success": True, "snapshotId": SNAP, "lifecycle": "DELETING"}
-    assert fake.described == [{"SnapshotIds": [SNAP], "Filters": [{"Name": "file-system-id", "Values": [FS]}]}]
+    assert fake.described == [{"SnapshotIds": [SNAP]}]
     assert fake.deleted == [{"SnapshotId": SNAP}]
 
 
@@ -142,10 +160,29 @@ def test_delete_refuses_a_locked_snapshot(fake: _FakeFsx, ontap: dict) -> None:
 
 
 def test_delete_of_a_snapshot_on_another_file_system_is_not_found(fake: _FakeFsx) -> None:
-    # The file-system filter makes FSx return nothing for a snapshot elsewhere.
+    # The snapshot exists and is even tagged, but its volume is on another file system.
+    other = "fsvol-0aaaaaaaaaaaaaaaa"
+    fake.volumes[other] = "fs-0bbbbbbbbbbbbbbbb"
+    fake.snapshots = [_snap(volume=other)]
+    assert _delete()["error"] == "SnapshotNotFound"
     fake.snapshots = []
     assert _delete()["error"] == "SnapshotNotFound"
     assert fake.deleted == []
+
+
+def test_ownership_is_read_with_list_tags_because_describe_omits_them(fake: _FakeFsx) -> None:
+    # The response the fake returns has no Tags at all, as measured; the delete still goes
+    # ahead, so the decision came from ListTagsForResource.
+    assert "Tags" not in fake.describe_snapshots(SnapshotIds=[SNAP])["Snapshots"][0]
+    assert _delete()["success"] is True
+
+
+def test_create_refuses_a_volume_of_another_file_system(fake: _FakeFsx) -> None:
+    other = "fsvol-0aaaaaaaaaaaaaaaa"
+    fake.volumes[other] = "fs-0bbbbbbbbbbbbbbbb"
+    out = mod.handler({"action": "createSnapshot", "volumeId": other, "name": "x"}, None)
+    assert out == {"success": False, "error": "VolumeNotInFileSystem"}
+    assert fake.created == []
 
 
 def test_delete_reports_the_aws_error_code(monkeypatch: pytest.MonkeyPatch) -> None:

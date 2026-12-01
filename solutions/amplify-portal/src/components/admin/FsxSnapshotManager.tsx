@@ -11,7 +11,8 @@ interface FsxSnapshot {
   volumeId: string;
   lifecycle: string;
   creationTime: string;
-  managedByPortal: boolean;
+  /** Null when the listing did not read tags (no volume given). */
+  managedByPortal: boolean | null;
   locked: boolean;
 }
 
@@ -185,7 +186,13 @@ export function FsxSnapshotManager() {
                 <td>{s.volumeId}</td>
                 <td>{s.creationTime}</td>
                 <td>{s.lifecycle}</td>
-                <td>{s.managedByPortal ? t("fsxSnapOriginPortal") : t("fsxSnapOriginOutside")}</td>
+                <td>
+                  {s.managedByPortal === null
+                    ? "—"
+                    : s.managedByPortal
+                      ? t("fsxSnapOriginPortal")
+                      : t("fsxSnapOriginOutside")}
+                </td>
                 <td>
                   {s.locked ? (
                     <span>{t("fsxSnapLockedRefused")}</span>
@@ -193,6 +200,8 @@ export function FsxSnapshotManager() {
                     <button className="action-btn" onClick={() => void remove(s)} disabled={busy || s.lifecycle !== "AVAILABLE"}>
                       {t("fsxSnapDeleteBtn")}
                     </button>
+                  ) : s.managedByPortal === null ? (
+                    <span>{t("fsxSnapOriginNeedsVolume")}</span>
                   ) : (
                     <span>{t("fsxSnapNotCreatedByPortal")}</span>
                   )}

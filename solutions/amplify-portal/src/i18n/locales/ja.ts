@@ -1651,6 +1651,7 @@ arpResponseSweepNote: "ブロックは指定した期限が過ぎると自動で
   fsxSnapColActions: "操作",
   fsxSnapOriginPortal: "ポータル",
   fsxSnapOriginOutside: "ポータル外で作成",
+  fsxSnapOriginNeedsVolume: "ボリューム ID を指定すると作成元を確認し、ポータルが作ったものを削除できます",
   fsxSnapDeleteBtn: "削除",
   fsxSnapDeleteConfirm: "スナップショット {id} を削除します。元に戻せません。続けますか？",
   fsxSnapNotCreatedByPortal: "ポータル外で作成されたスナップショットのため、ここからは削除できません。",

@@ -146,45 +146,88 @@ def test_the_layer_pins_are_exact_equal_and_new_enough() -> None:
 
 
 class _FakeSnapshots:
-    def __init__(self, pages: list[dict]) -> None:
+    """Records calls. ``volumes`` maps volume ID to file system ID; ``tagged`` lists ARNs with ManagedBy=portal."""
+
+    def __init__(
+        self, pages: list[dict], volumes: dict[str, str] | None = None, tagged: set[str] | None = None
+    ) -> None:
         self.pages = pages
         self.calls: list[dict] = []
+        self.volumes = volumes if volumes is not None else {VOL: FS}
+        self.tagged = tagged if tagged is not None else set()
+        self.tag_reads: list[str] = []
 
     def describe_snapshots(self, **kwargs: object) -> dict:
         self.calls.append(kwargs)
         return self.pages[len(self.calls) - 1]
 
+    def describe_volumes(self, VolumeIds: list[str]) -> dict:  # noqa: N803 - boto3 name
+        vid = VolumeIds[0]
+        return {"Volumes": [{"VolumeId": vid, "FileSystemId": self.volumes[vid]}] if vid in self.volumes else []}
+
+    def list_tags_for_resource(self, ResourceARN: str) -> dict:  # noqa: N803 - boto3 name
+        self.tag_reads.append(ResourceARN)
+        return {"Tags": [{"Key": "ManagedBy", "Value": "portal"}] if ResourceARN in self.tagged else []}
+
 
 VOL = "fsvol-0123456789abcdef0"
+OTHER_VOL = "fsvol-0aaaaaaaaaaaaaaaa"
 FS_FILTER = {"Name": "file-system-id", "Values": [FS]}
+VOL_FILTER = {"Name": "volume-id", "Values": [VOL]}
+
+
+def _arn(sid: str) -> str:
+    return f"arn:aws:fsx:ap-northeast-1:123456789012:snapshot/{VOL}/{sid}"
 
 
 def _snap(sid: str = "fsvolsnap-0123456789abcdef0", **extra: object) -> dict:
+    # No ``Tags``: DescribeSnapshots did not return them for FSx for ONTAP (measured).
     base = {
         "SnapshotId": sid,
         "Name": "before-upgrade",
         "VolumeId": VOL,
         "Lifecycle": "AVAILABLE",
-        "Tags": [{"Key": "ManagedBy", "Value": "portal"}],
+        "ResourceARN": _arn(sid),
     }
     base.update(extra)
     return base
 
 
-def test_snapshot_listing_always_carries_the_file_system_filter(configured, monkeypatch) -> None:
+def test_listing_without_a_volume_sends_only_the_file_system_filter(configured, monkeypatch) -> None:
     # DescribeSnapshots defines no resource type; without this filter it answers for every
     # file system in the account and Region.
     fake = _FakeSnapshots([{"Snapshots": [_snap()]}])
     _use(monkeypatch, fake)
-    mod.handler({"action": "listSnapshots"}, None)
+    out = mod.handler({"action": "listSnapshots"}, None)
     assert fake.calls == [{"Filters": [FS_FILTER]}]
+    assert fake.tag_reads == []
+    assert out["snapshots"][0]["managedByPortal"] is None
 
 
-def test_snapshot_listing_adds_the_volume_filter_without_dropping_the_file_system_one(configured, monkeypatch) -> None:
+def test_listing_a_volume_sends_the_volume_filter_alone(configured, monkeypatch) -> None:
+    # The two filters together returned every volume's snapshots (measured 2026-12-01), so
+    # the volume is checked against the file system first and listed by volume-id alone.
     fake = _FakeSnapshots([{"Snapshots": []}])
     _use(monkeypatch, fake)
     mod.handler({"action": "listSnapshots", "volumeId": VOL}, None)
-    assert fake.calls[0]["Filters"] == [FS_FILTER, {"Name": "volume-id", "Values": [VOL]}]
+    assert fake.calls == [{"Filters": [VOL_FILTER]}]
+
+
+def test_a_volume_of_another_file_system_is_refused_before_listing(configured, monkeypatch) -> None:
+    fake = _FakeSnapshots([], volumes={OTHER_VOL: "fs-0bbbbbbbbbbbbbbbb"})
+    _use(monkeypatch, fake)
+    out = mod.handler({"action": "listSnapshots", "volumeId": OTHER_VOL}, None)
+    assert out["error"] == "VolumeNotInFileSystem"
+    assert fake.calls == []
+
+
+def test_rows_of_other_volumes_are_dropped_even_if_the_api_returns_them(configured, monkeypatch) -> None:
+    pages = [
+        {"Snapshots": [_snap("fsvolsnap-0123456789abcdef1"), _snap("fsvolsnap-0123456789abcdef2", VolumeId=OTHER_VOL)]}
+    ]
+    _use(monkeypatch, _FakeSnapshots(pages))
+    out = mod.handler({"action": "listSnapshots", "volumeId": VOL}, None)
+    assert [s["id"] for s in out["snapshots"]] == ["fsvolsnap-0123456789abcdef1"]
 
 
 def test_snapshot_listing_follows_pages_and_keeps_the_filter(configured, monkeypatch) -> None:
@@ -197,7 +240,7 @@ def test_snapshot_listing_follows_pages_and_keeps_the_filter(configured, monkeyp
     _use(monkeypatch, fake)
     out = mod.handler({"action": "listSnapshots"}, None)
     assert [s["id"] for s in out["snapshots"]] == ["fsvolsnap-0123456789abcdef1", "fsvolsnap-0123456789abcdef2"]
-    assert all(c["Filters"][0] == FS_FILTER for c in fake.calls)
+    assert all(c["Filters"] == [FS_FILTER] for c in fake.calls)
     assert fake.calls[1]["NextToken"] == "t"
 
 
@@ -209,18 +252,19 @@ def test_snapshot_listing_rejects_a_malformed_volume_id_without_calling_aws(conf
     assert fake.calls == []
 
 
-def test_snapshot_rows_say_who_owns_them_and_whether_they_are_locked(configured, monkeypatch) -> None:
+def test_ownership_comes_from_list_tags_and_locks_from_the_ontap_fields(configured, monkeypatch) -> None:
     pages = [
         {
             "Snapshots": [
                 _snap("fsvolsnap-0123456789abcdef1"),
-                _snap("fsvolsnap-0123456789abcdef2", Tags=[]),
+                _snap("fsvolsnap-0123456789abcdef2"),
                 _snap("fsvolsnap-0123456789abcdef3", OntapConfiguration={"SnaplockExpiryTime": "2027-01-01T00:00:00Z"}),
             ]
         }
     ]
-    _use(monkeypatch, _FakeSnapshots(pages))
-    rows = {s["id"][-1]: s for s in mod.handler({"action": "listSnapshots"}, None)["snapshots"]}
+    fake = _FakeSnapshots(pages, tagged={_arn("fsvolsnap-0123456789abcdef1")})
+    _use(monkeypatch, fake)
+    rows = {s["id"][-1]: s for s in mod.handler({"action": "listSnapshots", "volumeId": VOL}, None)["snapshots"]}
     assert rows["1"]["managedByPortal"] is True and rows["1"]["locked"] is False
     assert rows["2"]["managedByPortal"] is False
     assert rows["3"]["locked"] is True

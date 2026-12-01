@@ -1603,6 +1603,7 @@ arpResponseSweepNote: "Les blocages se lèvent d'eux-mêmes à l'échéance. Pou
   fsxSnapColActions: "Actions",
   fsxSnapOriginPortal: "Portail",
   fsxSnapOriginOutside: "Créé en dehors du portail",
+  fsxSnapOriginNeedsVolume: "Saisissez un ID de volume pour voir qui l'a créé et supprimer ceux créés par le portail",
   fsxSnapDeleteBtn: "Supprimer",
   fsxSnapDeleteConfirm: "Supprimer le snapshot {id} ? Cette action est irréversible.",
   fsxSnapNotCreatedByPortal: "Ce snapshot a été créé en dehors du portail ; il ne peut pas être supprimé d'ici.",

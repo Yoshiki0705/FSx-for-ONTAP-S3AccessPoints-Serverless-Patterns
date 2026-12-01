@@ -1892,8 +1892,18 @@ const fsxReadFunction = new lambda.Function(dataStack, "FsxReadFunction", {
 fsxReadFunction.addToRolePolicy(
   new iam.PolicyStatement({
     effect: iam.Effect.ALLOW,
-    actions: ["fsx:DescribeSnapmirrorRelationships", "fsx:DescribeSnapshots"],
+    actions: ["fsx:DescribeSnapmirrorRelationships", "fsx:DescribeSnapshots", "fsx:DescribeVolumes"],
     resources: ["*"],
+  })
+);
+// Ownership of a snapshot: DescribeSnapshots did not return the Tags of FSx for ONTAP
+// snapshots (measured 2026-12-01), so the listing reads them per snapshot when a volume is
+// given. Snapshot ARNs carry the volume ID, so this cannot be narrowed to the file system.
+fsxReadFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:ListTagsForResource"],
+    resources: fsxSnapshotArns("*", DEPLOYMENT),
   })
 );
 api.addLambdaDataSource("FsxReadLambdaDataSource", fsxReadFunction);
@@ -1972,8 +1982,17 @@ fsxSnapshotWriteFunction.addToRolePolicy(
 fsxSnapshotWriteFunction.addToRolePolicy(
   new iam.PolicyStatement({
     effect: iam.Effect.ALLOW,
-    actions: ["fsx:DescribeSnapshots"],
+    // The volume read is what keeps a delete or create inside the configured file system:
+    // a `file-system-id` filter combined with another selector did not narrow the result.
+    actions: ["fsx:DescribeSnapshots", "fsx:DescribeVolumes"],
     resources: ["*"],
+  })
+);
+fsxSnapshotWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:ListTagsForResource"],
+    resources: fsxAnySnapshotArns,
   })
 );
 api.addLambdaDataSource("FsxSnapshotWriteLambdaDataSource", fsxSnapshotWriteFunction);

@@ -228,10 +228,14 @@ AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoin
 # `sts:AssumeRole` beside them names `discoveryAccounts` exactly.
 AwsSolutions-IAM5[Resource::*]	data/PlatformDiscoveryFunction/ServiceRole/DefaultPolicy/Resource
 
-# `fsx:DescribeSnapmirrorRelationships` and `fsx:DescribeSnapshots` define no resource
-# type, so they cannot be scoped below `*`. The handler always sends a `file-system-id`
-# filter and a unit test fails without it.
+# `fsx:DescribeSnapmirrorRelationships`, `fsx:DescribeSnapshots` and
+# `fsx:DescribeVolumes` define no resource type, so they cannot be scoped below `*`. The
+# handler sends one filter that keeps the read to the file system (or checks the
+# volume's file system first) and unit tests fail without it. `fsx:ListTagsForResource`
+# is on `snapshot/*/*`: snapshot ARNs carry the volume ID, not the file system ID, and
+# DescribeSnapshots omitted the tags (measured).
 AwsSolutions-IAM5[Resource::*]	data/FsxReadFunction/ServiceRole/DefaultPolicy/Resource
+AwsSolutions-IAM5[Resource::arn:<AWS::Partition>:fsx:<AWS::Region>:<AWS::AccountId>:snapshot/*/*]	data/FsxReadFunction/ServiceRole/DefaultPolicy/Resource
 
 # `fsx:DescribeSnapshots` defines no resource type, so it stays `*`; the handler reads
 # with a `file-system-id` filter and a unit test fails without it. The snapshot ARN is

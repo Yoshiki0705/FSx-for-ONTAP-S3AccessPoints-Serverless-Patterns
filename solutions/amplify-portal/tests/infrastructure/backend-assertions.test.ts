@@ -1094,9 +1094,16 @@ describe("FSx snapshot write function", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
   });
-  it("grants exactly create, tag, delete and describe on snapshots, and nothing else", () => {
+  it("grants exactly create, tag, delete and the reads the checks need, and nothing else", () => {
     const all = statements.flatMap(actionsOf).sort();
-    expect(all).toEqual(["fsx:CreateSnapshot", "fsx:DeleteSnapshot", "fsx:DescribeSnapshots", "fsx:TagResource"]);
+    expect(all).toEqual([
+      "fsx:CreateSnapshot",
+      "fsx:DeleteSnapshot",
+      "fsx:DescribeSnapshots",
+      "fsx:DescribeVolumes",
+      "fsx:ListTagsForResource",
+      "fsx:TagResource",
+    ]);
     // No other service: no secrets, buckets or tables.
     expect(block).not.toMatch(/"(secretsmanager|s3|dynamodb|kms|iam|ec2):/);
   });
@@ -1115,10 +1122,18 @@ describe("FSx snapshot write function", () => {
     expect(st).toContain("fsxFileSystemArns");
     expect(st).not.toContain('"*"');
   });
-  it("leaves only the describe action on the wildcard resource", () => {
+  it("leaves only the describe actions on the wildcard resource", () => {
     const st = statementFor("fsx:DescribeSnapshots");
-    expect(actionsOf(st)).toEqual(["fsx:DescribeSnapshots"]);
+    expect(actionsOf(st)).toEqual(["fsx:DescribeSnapshots", "fsx:DescribeVolumes"]);
     expect(st).toContain('resources: ["*"]');
+  });
+  it("reads tags on snapshot ARNs only, not on '*'", () => {
+    // DescribeSnapshots omitted the Tags of FSx for ONTAP snapshots (measured), so
+    // ownership is read with ListTagsForResource.
+    const st = statementFor("fsx:ListTagsForResource");
+    expect(actionsOf(st)).toEqual(["fsx:ListTagsForResource"]);
+    expect(st).toContain("fsxAnySnapshotArns");
+    expect(st).not.toContain('"*"');
   });
   it("stops synth when the file system ID is unset instead of widening to '*'", () => {
     expect(backendSource).toMatch(/if \(!fsxFileSystemId\) \{\s+throw new Error/);

@@ -1605,6 +1605,7 @@ arpResponseSweepNote: "Sperren heben sich nach Ablauf der Frist selbst auf. Für
   fsxSnapColActions: "Aktionen",
   fsxSnapOriginPortal: "Portal",
   fsxSnapOriginOutside: "Außerhalb des Portals erstellt",
+  fsxSnapOriginNeedsVolume: "Geben Sie eine Volume-ID ein, um den Ersteller zu sehen und vom Portal erstellte Snapshots zu löschen",
   fsxSnapDeleteBtn: "Löschen",
   fsxSnapDeleteConfirm: "Snapshot {id} löschen? Dies kann nicht rückgängig gemacht werden.",
   fsxSnapNotCreatedByPortal: "Dieser Snapshot wurde außerhalb des Portals erstellt und kann von hier aus nicht gelöscht werden.",

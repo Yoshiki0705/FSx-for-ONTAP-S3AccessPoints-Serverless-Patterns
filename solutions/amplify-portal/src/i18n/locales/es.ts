@@ -1604,6 +1604,7 @@ arpResponseSweepNote: "Los bloqueos se levantan por sí solos al vencer el plazo
   fsxSnapColActions: "Acciones",
   fsxSnapOriginPortal: "Portal",
   fsxSnapOriginOutside: "Creado fuera del portal",
+  fsxSnapOriginNeedsVolume: "Indique un ID de volumen para ver quién lo creó y eliminar los creados por el portal",
   fsxSnapDeleteBtn: "Eliminar",
   fsxSnapDeleteConfirm: "¿Eliminar el snapshot {id}? No se puede deshacer.",
   fsxSnapNotCreatedByPortal: "Este snapshot se creó fuera del portal, por lo que no se puede eliminar desde aquí.",

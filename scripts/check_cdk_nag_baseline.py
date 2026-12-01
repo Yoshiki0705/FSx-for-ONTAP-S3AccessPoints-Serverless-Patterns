@@ -137,9 +137,12 @@ REASONS: list[tuple[str, str]] = [
     ),
     (
         "data/FsxReadFunction",
-        "`fsx:DescribeSnapmirrorRelationships` and `fsx:DescribeSnapshots` define no "
-        "resource type, so they cannot be scoped below `*`. The handler always sends a "
-        "`file-system-id` filter and a unit test fails without it.",
+        "`fsx:DescribeSnapmirrorRelationships`, `fsx:DescribeSnapshots` and "
+        "`fsx:DescribeVolumes` define no resource type, so they cannot be scoped below `*`. "
+        "The handler sends one filter that keeps the read to the file system (or checks the "
+        "volume's file system first) and unit tests fail without it. "
+        "`fsx:ListTagsForResource` is on `snapshot/*/*`: snapshot ARNs carry the volume ID, "
+        "not the file system ID, and DescribeSnapshots omitted the tags (measured).",
     ),
     (
         "data/FsxSnapshotWriteFunction",

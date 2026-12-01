@@ -1600,6 +1600,7 @@ arpResponseSweepNote: "封鎖會在設定的期限過後自動解除。如需提
   fsxSnapColActions: "操作",
   fsxSnapOriginPortal: "入口網站",
   fsxSnapOriginOutside: "在入口網站之外建立",
+  fsxSnapOriginNeedsVolume: "輸入磁碟區 ID 可查看建立者，並刪除由入口網站建立的快照",
   fsxSnapDeleteBtn: "刪除",
   fsxSnapDeleteConfirm: "刪除快照 {id}？此操作無法復原。",
   fsxSnapNotCreatedByPortal: "此快照是在入口網站之外建立的，無法從此處刪除。",

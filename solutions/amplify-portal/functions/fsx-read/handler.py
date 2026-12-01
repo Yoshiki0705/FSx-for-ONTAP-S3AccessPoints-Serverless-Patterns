@@ -124,20 +124,28 @@ def _list_snapmirror_relationships() -> dict[str, Any]:
 
 
 def _snapshot_filters(file_system_id: str, volume_id: str) -> list[dict[str, Any]]:
-    """Build the DescribeSnapshots filters.
+    """Build the DescribeSnapshots filter: one filter, never two.
 
-    The ``file-system-id`` filter is always first and always present, for the same reason
-    as the SnapMirror read: ``DescribeSnapshots`` defines no resource type, so IAM cannot
-    keep the call to one file system. ``volume-id`` narrows further when given.
+    Measured 2026-12-01 against FSx for ONTAP: ``file-system-id`` together with
+    ``volume-id`` returned the file system's snapshots on every volume, not the
+    intersection. So a volume is listed by ``volume-id`` alone, after the caller has
+    checked that the volume belongs to the configured file system, and the result is
+    filtered again by ``VolumeId``. Without a volume, ``file-system-id`` alone keeps the
+    call to one file system; ``DescribeSnapshots`` defines no resource type, so IAM cannot.
     """
-    filters: list[dict[str, Any]] = [{"Name": "file-system-id", "Values": [file_system_id]}]
     if volume_id:
-        filters.append({"Name": "volume-id", "Values": [volume_id]})
-    return filters
+        return [{"Name": "volume-id", "Values": [volume_id]}]
+    return [{"Name": "file-system-id", "Values": [file_system_id]}]
+
+
+def _volume_in_file_system(client: Any, volume_id: str, file_system_id: str) -> bool:
+    """True when the volume exists and belongs to the configured file system."""
+    volumes = client.describe_volumes(VolumeIds=[volume_id]).get("Volumes", [])
+    return bool(volumes) and volumes[0].get("FileSystemId") == file_system_id
 
 
 def _describe_snapshots(client: Any, file_system_id: str, volume_id: str) -> list[dict[str, Any]]:
-    """Return every snapshot of the file system, following ``NextToken``."""
+    """Return the snapshots of the file system, or of one of its volumes, following pages."""
     snapshots: list[dict[str, Any]] = []
     token: str | None = None
     for _ in range(_MAX_PAGES):
@@ -148,9 +156,23 @@ def _describe_snapshots(client: Any, file_system_id: str, volume_id: str) -> lis
         snapshots.extend(response.get("Snapshots", []))
         token = response.get("NextToken")
         if not token:
-            return snapshots
-    logger.warning("Snapshot listing stopped after %d pages", _MAX_PAGES)
+            break
+    else:
+        logger.warning("Snapshot listing stopped after %d pages", _MAX_PAGES)
+    if volume_id:
+        snapshots = [s for s in snapshots if s.get("VolumeId") == volume_id]
     return snapshots
+
+
+def _portal_tag(client: Any, resource_arn: str) -> bool:
+    """Whether the resource carries ``ManagedBy=portal``.
+
+    Read with ``ListTagsForResource`` because ``DescribeSnapshots`` did not return the
+    ``Tags`` of FSx for ONTAP snapshots (measured 2026-12-01: ``Tags`` absent on a
+    snapshot that ``ListTagsForResource`` showed as tagged).
+    """
+    tags = client.list_tags_for_resource(ResourceARN=resource_arn).get("Tags", [])
+    return any(t.get("Key") == MANAGED_BY_TAG and t.get("Value") == MANAGED_BY_VALUE for t in tags)
 
 
 def _iso(value: Any) -> str:
@@ -158,14 +180,13 @@ def _iso(value: Any) -> str:
     return value.isoformat() if hasattr(value, "isoformat") else str(value or "")
 
 
-def _shape_snapshot(item: dict[str, Any]) -> dict[str, Any]:
+def _shape_snapshot(item: dict[str, Any], managed_by_portal: bool | None) -> dict[str, Any]:
     """Reduce one snapshot to the fields the screen shows.
 
     ``locked`` is true when ONTAP reports an expiry or a snapshot-lock expiry. The FSx
     response carries no separate lock flag, so this is the closest signal it offers; the
     write function refuses on the same signal.
     """
-    tags = {t.get("Key"): t.get("Value") for t in item.get("Tags") or []}
     ontap = item.get("OntapConfiguration") or {}
     expiry = _iso(ontap.get("ExpiryTime"))
     lock_expiry = _iso(ontap.get("SnaplockExpiryTime"))
@@ -175,7 +196,9 @@ def _shape_snapshot(item: dict[str, Any]) -> dict[str, Any]:
         "volumeId": item.get("VolumeId", ""),
         "lifecycle": item.get("Lifecycle", ""),
         "creationTime": _iso(item.get("CreationTime")),
-        "managedByPortal": tags.get(MANAGED_BY_TAG) == MANAGED_BY_VALUE,
+        # None when tags were not read (listing without a volume): one call per snapshot
+        # across the whole file system is not worth it for a column.
+        "managedByPortal": managed_by_portal,
         "locked": bool(expiry or lock_expiry),
         "expiryTime": expiry,
         "snaplockExpiryTime": lock_expiry,
@@ -192,17 +215,23 @@ def _list_snapshots(event: dict[str, Any]) -> dict[str, Any]:
     volume_id = str(event.get("volumeId") or "").strip()
     if volume_id and not _VOLUME_ID.match(volume_id):
         return {"configured": True, "error": "InvalidVolumeId", "snapshots": []}
+    client = _client()
     try:
-        items = _describe_snapshots(_client(), FILE_SYSTEM_ID, volume_id)
+        if volume_id and not _volume_in_file_system(client, volume_id, FILE_SYSTEM_ID):
+            return {"configured": True, "error": "VolumeNotInFileSystem", "snapshots": []}
+        items = _describe_snapshots(client, FILE_SYSTEM_ID, volume_id)
+        shaped = [
+            _shape_snapshot(
+                item,
+                _portal_tag(client, item["ResourceARN"]) if volume_id and item.get("ResourceARN") else None,
+            )
+            for item in items
+        ]
     except Exception as exc:  # noqa: BLE001 - report the AWS error to the admin, not a stack trace
         code = getattr(exc, "response", {}).get("Error", {}).get("Code", type(exc).__name__)
-        logger.error("DescribeSnapshots failed: %s: %s", code, exc)
+        logger.error("Snapshot listing failed: %s: %s", code, exc)
         return {"configured": True, "error": code, "snapshots": []}
-    return {
-        "configured": True,
-        "fileSystemId": FILE_SYSTEM_ID,
-        "snapshots": [_shape_snapshot(item) for item in items],
-    }
+    return {"configured": True, "fileSystemId": FILE_SYSTEM_ID, "snapshots": shaped}
 
 
 def handler(event: dict[str, Any], context: object) -> dict[str, Any]:

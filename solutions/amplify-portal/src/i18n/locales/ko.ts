@@ -1603,6 +1603,7 @@ arpResponseSweepNote: "차단은 지정한 기한이 지나면 자동으로 해�
   fsxSnapColActions: "작업",
   fsxSnapOriginPortal: "포털",
   fsxSnapOriginOutside: "포털 외부에서 생성",
+  fsxSnapOriginNeedsVolume: "볼륨 ID를 입력하면 생성 주체를 확인하고 포털이 만든 스냅샷을 삭제할 수 있습니다",
   fsxSnapDeleteBtn: "삭제",
   fsxSnapDeleteConfirm: "스냅샷 {id}을(를) 삭제합니다. 되돌릴 수 없습니다. 계속하시겠습니까?",
   fsxSnapNotCreatedByPortal: "포털 외부에서 만든 스냅샷이므로 여기서는 삭제할 수 없습니다.",

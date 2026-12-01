@@ -1640,6 +1640,7 @@ arpResponseSweepNote: "Blocks lift themselves once their expiry passes. To lift 
   fsxSnapColActions: "Actions",
   fsxSnapOriginPortal: "Portal",
   fsxSnapOriginOutside: "Created outside the portal",
+  fsxSnapOriginNeedsVolume: "Enter a volume ID to see who created it and to delete the ones the portal created",
   fsxSnapDeleteBtn: "Delete",
   fsxSnapDeleteConfirm: "Delete snapshot {id}? This cannot be undone.",
   fsxSnapNotCreatedByPortal: "This snapshot was created outside the portal, so it cannot be deleted from here.",

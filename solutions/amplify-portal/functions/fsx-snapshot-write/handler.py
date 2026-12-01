@@ -91,6 +91,22 @@ def _not_configured() -> dict[str, Any]:
     }
 
 
+def _volume_in_file_system(client: Any, volume_id: str) -> bool:
+    """True when the volume exists and belongs to the configured file system."""
+    if not volume_id:
+        return False
+    volumes = client.describe_volumes(VolumeIds=[volume_id]).get("Volumes", [])
+    return bool(volumes) and volumes[0].get("FileSystemId") == FILE_SYSTEM_ID
+
+
+def _portal_tag(client: Any, resource_arn: str) -> bool:
+    """Whether the resource carries ``ManagedBy=portal``."""
+    if not resource_arn:
+        return False
+    tags = client.list_tags_for_resource(ResourceARN=resource_arn).get("Tags", [])
+    return any(t.get("Key") == MANAGED_BY_TAG and t.get("Value") == MANAGED_BY_VALUE for t in tags)
+
+
 def _create_snapshot(event: dict[str, Any]) -> dict[str, Any]:
     volume_id = event.get("volumeId", "")
     name = event.get("name", "")
@@ -102,8 +118,12 @@ def _create_snapshot(event: dict[str, Any]) -> dict[str, Any]:
         return {"success": False, "error": "InvalidVolumeId"}
     if not isinstance(name, str) or not _SNAPSHOT_NAME.match(name):
         return {"success": False, "error": "InvalidSnapshotName"}
+    client = _client()
     try:
-        response = _client().create_snapshot(
+        if not _volume_in_file_system(client, volume_id):
+            _audit(event, "createSnapshot", volume_id, "refused:VolumeNotInFileSystem")
+            return {"success": False, "error": "VolumeNotInFileSystem"}
+        response = client.create_snapshot(
             Name=name,
             VolumeId=volume_id,
             # The tag is what lets this function (and only this one) delete the snapshot
@@ -139,24 +159,24 @@ def _delete_snapshot(event: dict[str, Any]) -> dict[str, Any]:
         return {"success": False, "error": "ConfirmationRequired"}
     client = _client()
     try:
-        # The file-system filter keeps this read, and so the delete that follows, to
-        # snapshots of the configured file system. IAM cannot do it: the snapshot ARN
-        # carries the volume ID, not the file system ID.
-        found = client.describe_snapshots(
-            SnapshotIds=[snapshot_id],
-            Filters=[{"Name": "file-system-id", "Values": [FILE_SYSTEM_ID]}],
-        ).get("Snapshots", [])
+        # Not a `file-system-id` filter: combined with another selector it did not narrow
+        # the result (measured 2026-12-01). The snapshot's volume is checked against the
+        # file system instead; IAM cannot, because the snapshot ARN carries the volume ID.
+        found = client.describe_snapshots(SnapshotIds=[snapshot_id]).get("Snapshots", [])
+        snapshot = found[0] if found else None
+        in_file_system = bool(snapshot) and _volume_in_file_system(client, snapshot.get("VolumeId", ""))
+        # DescribeSnapshots did not return Tags for FSx for ONTAP snapshots (measured
+        # 2026-12-01), so ownership is read with ListTagsForResource.
+        owned = in_file_system and _portal_tag(client, snapshot.get("ResourceARN", ""))
     except Exception as exc:  # noqa: BLE001
         code = _error_code(exc)
-        logger.error("DescribeSnapshots failed before delete: %s: %s", code, exc)
+        logger.error("Reading the snapshot before delete failed: %s: %s", code, exc)
         _audit(event, "deleteSnapshot", snapshot_id, f"error:{code}")
         return {"success": False, "error": code}
-    if not found:
+    if not snapshot or not in_file_system:
         _audit(event, "deleteSnapshot", snapshot_id, "error:SnapshotNotFound")
         return {"success": False, "error": "SnapshotNotFound"}
-    snapshot = found[0]
-    tags = {t.get("Key"): t.get("Value") for t in snapshot.get("Tags") or []}
-    if tags.get(MANAGED_BY_TAG) != MANAGED_BY_VALUE:
+    if not owned:
         # IAM would refuse this too; checking first lets the screen say why instead of
         # showing AccessDeniedException.
         _audit(event, "deleteSnapshot", snapshot_id, "refused:NotCreatedByPortal")

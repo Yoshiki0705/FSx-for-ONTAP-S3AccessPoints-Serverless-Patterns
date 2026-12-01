@@ -1600,6 +1600,7 @@ arpResponseSweepNote: "阻止会在设定的期限过后自动解除。如需提
   fsxSnapColActions: "操作",
   fsxSnapOriginPortal: "门户",
   fsxSnapOriginOutside: "在门户之外创建",
+  fsxSnapOriginNeedsVolume: "输入卷 ID 可查看创建者，并删除由门户创建的快照",
   fsxSnapDeleteBtn: "删除",
   fsxSnapDeleteConfirm: "删除快照 {id}？此操作无法撤销。",
   fsxSnapNotCreatedByPortal: "该快照是在门户之外创建的，无法从此处删除。",
