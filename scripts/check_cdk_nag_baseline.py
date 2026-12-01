@@ -142,7 +142,12 @@ REASONS: list[tuple[str, str]] = [
         "The handler sends one filter that keeps the read to the file system (or checks the "
         "volume's file system first) and unit tests fail without it. "
         "`fsx:ListTagsForResource` is on `snapshot/*/*`: snapshot ARNs carry the volume ID, "
-        "not the file system ID, and DescribeSnapshots omitted the tags (measured).",
+        "not the file system ID, and DescribeSnapshots omitted the tags (measured). "
+        "`fsx:DescribeClusterPeers` and `fsx:DescribeStorageVirtualMachinePeers` define no "
+        "resource type either (Service Authorization Reference, read 2026-12-01): the handler "
+        "sends one `file-system-id` filter and drops rows of other file systems, and unit "
+        "tests fail without that. The peer ARNs for ListTagsForResource end in `/*` and `/*/*` "
+        "(the peer IDs), inside the configured file system's ID.",
     ),
     (
         "data/FsxSnapshotWriteFunction",
@@ -167,6 +172,20 @@ REASONS: list[tuple[str, str]] = [
         "it is fixed. `states:StartExecution` names the one configured state machine. The "
         "AppSync data source's `<function ARN>:*` is the version/alias suffix of the one "
         "function it invokes.",
+    ),
+    (
+        "data/FsxPeerWriteFunction",
+        "`fsx:DescribeClusterPeers`, `fsx:DescribeStorageVirtualMachinePeers` and "
+        "`fsx:DescribeStorageVirtualMachines` define no resource type, so they stay `*`; "
+        "the handler reads a peer or an SVM by ID and compares its file system, and unit "
+        "tests fail without that. The ARNs ending in `/*` are the peer IDs and the SVM IDs of "
+        "the one configured file system (`cluster-peer/<fs>/*`, `svm-peer/<fs>/*/*`, "
+        "`storage-virtual-machine/<fs>/*`), which cannot be known in advance; delete and "
+        "update are bound by `aws:ResourceTag/ManagedBy` and tagging by "
+        "`aws:RequestTag/ManagedBy`. `secret:fsx-peer-passphrase/*` is the fixed prefix of the "
+        "secrets this function creates, each with a random name of its own; the role has no "
+        "`GetSecretValue`. The AppSync data source's `<function ARN>:*` is the version/alias "
+        "suffix of the one function it invokes.",
     ),
     (
         "data/AgentChatLambdaRole",

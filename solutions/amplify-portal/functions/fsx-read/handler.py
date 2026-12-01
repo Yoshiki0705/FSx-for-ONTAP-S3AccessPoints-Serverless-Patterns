@@ -11,6 +11,12 @@ Actions:
     listSnapshots - Snapshots of the configured file system (optionally one volume), from
         ``DescribeSnapshots``. Each row says whether the portal created it (``ManagedBy``
         tag) and whether it is locked, so the screen can show why a delete is refused.
+    listClusterPeers - Cluster peers of the configured file system, from
+        ``DescribeClusterPeers``, with the ONTAP error of a peer that did not form.
+    listSvmPeers - SVM peers of the configured file system, from
+        ``DescribeStorageVirtualMachinePeers``. Both peer lists say whether the portal
+        created the peer (``ManagedBy`` tag), which is what lets the screen explain a
+        refused delete.
 
 Environment:
     FSX_FILE_SYSTEM_ID: The file system (fs-...) the screens operate on. Unset makes
@@ -234,6 +240,136 @@ def _list_snapshots(event: dict[str, Any]) -> dict[str, Any]:
     return {"configured": True, "fileSystemId": FILE_SYSTEM_ID, "snapshots": shaped}
 
 
+def _describe_peers(client: Any, operation: str, result_key: str, file_system_id: str) -> list[dict[str, Any]]:
+    """Return the cluster peers or SVM peers of one file system, following pages.
+
+    One filter only, ``file-system-id``: the measured finding for ``DescribeSnapshots``
+    (combined filters did not narrow) is why this does not add a second selector. Rows
+    that still belong to another file system are dropped, because the two peer
+    ``Describe*`` actions define no resource type, so IAM cannot keep the call to one file
+    system and the filter is the only thing that does.
+
+    Args:
+        client: The FSx client.
+        operation: ``describe_cluster_peers`` or ``describe_storage_virtual_machine_peers``.
+        result_key: ``ClusterPeers`` or ``StorageVirtualMachinePeers``.
+        file_system_id: The configured file system.
+    """
+    rows: list[dict[str, Any]] = []
+    token: str | None = None
+    for _ in range(_MAX_PAGES):
+        request: dict[str, Any] = {"Filters": [{"Name": "file-system-id", "Values": [file_system_id]}]}
+        if token:
+            request["NextToken"] = token
+        response = getattr(client, operation)(**request)
+        rows.extend(response.get(result_key, []))
+        token = response.get("NextToken")
+        if not token:
+            break
+    else:
+        logger.warning("%s stopped after %d pages", operation, _MAX_PAGES)
+    return [row for row in rows if row.get("FileSystemId") == file_system_id]
+
+
+def _reason(item: dict[str, Any]) -> dict[str, str]:
+    """The lifecycle transition reason, with the ONTAP error code kept apart.
+
+    ONTAP's own code is what the operator searches for (for example 9895996 when an SVM
+    peer application is refused), so it is returned as ONTAP wrote it and not summarised.
+    """
+    reason = item.get("LifecycleTransitionReason") or {}
+    ontap = reason.get("OntapError") or {}
+    return {
+        "message": str(reason.get("Message") or ""),
+        "ontapCode": str(ontap.get("Code") or ""),
+        "ontapMessage": str(ontap.get("Message") or ""),
+    }
+
+
+def _shape_cluster_peer(item: dict[str, Any], managed_by_portal: bool | None) -> dict[str, Any]:
+    """Reduce one cluster peer to the fields the screen shows."""
+    auth = item.get("AuthenticationStatus") or {}
+    return {
+        "id": item.get("ClusterPeerId", ""),
+        "lifecycle": item.get("Lifecycle", ""),
+        "reason": _reason(item),
+        "peerClusterName": item.get("PeerClusterName", ""),
+        "peerAddresses": list(item.get("PeerAddresses") or []),
+        "allowedSvmMode": item.get("AllowedSvmMode", ""),
+        "allowedSvmIds": list(item.get("AllowedSvmIds") or []),
+        "status": item.get("Status", ""),
+        "authenticationState": auth.get("State", ""),
+        "authenticationInUse": auth.get("InUse", ""),
+        # The secret's ARN is not the secret. It is how the operator finds the passphrase
+        # they must enter on the other cluster.
+        "passphraseSecretArn": item.get("PassphraseSecretArn", ""),
+        "managedByPortal": managed_by_portal,
+    }
+
+
+def _shape_svm_peer(item: dict[str, Any], managed_by_portal: bool | None) -> dict[str, Any]:
+    """Reduce one SVM peer to the fields the screen shows."""
+    return {
+        "id": item.get("StorageVirtualMachinePeerId", ""),
+        "svmId": item.get("StorageVirtualMachineId", ""),
+        "lifecycle": item.get("Lifecycle", ""),
+        "reason": _reason(item),
+        "state": item.get("State", ""),
+        "peerSvmName": item.get("PeerSvmName", ""),
+        "peerSvmAlias": item.get("PeerSvmAlias", ""),
+        "peerClusterName": item.get("PeerClusterName", ""),
+        "applications": list(item.get("Applications") or []),
+        "managedByPortal": managed_by_portal,
+    }
+
+
+def _managed_by_portal(client: Any, item: dict[str, Any]) -> bool | None:
+    """Whether the peer carries ``ManagedBy=portal``; None when the tags could not be read.
+
+    Read with ``ListTagsForResource`` because ``Describe*`` did not return the tags of
+    FSx for ONTAP snapshots (measured 2026-12-01) and nothing says peers differ. One call
+    per peer; a file system has few.
+    """
+    arn = item.get("ResourceARN")
+    if not arn:
+        return None
+    try:
+        return _portal_tag(client, arn)
+    except Exception as exc:  # noqa: BLE001 - a missing tag read must not hide the row
+        code = getattr(exc, "response", {}).get("Error", {}).get("Code", type(exc).__name__)
+        logger.warning("Reading peer tags failed: %s", code)
+        return None
+
+
+def _list_peers(kind: str) -> dict[str, Any]:
+    """List cluster peers (``kind == "cluster"``) or SVM peers (anything else)."""
+    key = "clusterPeers" if kind == "cluster" else "svmPeers"
+    if not FILE_SYSTEM_ID:
+        return {
+            "configured": False,
+            "reason": "FSX_FILE_SYSTEM_ID is not set; set fsxFileSystemId in portal-config.ts",
+            key: [],
+        }
+    try:
+        client = _client()
+        if kind == "cluster":
+            items = _describe_peers(client, "describe_cluster_peers", "ClusterPeers", FILE_SYSTEM_ID)
+            shaped = [_shape_cluster_peer(i, _managed_by_portal(client, i)) for i in items]
+        else:
+            items = _describe_peers(
+                client, "describe_storage_virtual_machine_peers", "StorageVirtualMachinePeers", FILE_SYSTEM_ID
+            )
+            shaped = [_shape_svm_peer(i, _managed_by_portal(client, i)) for i in items]
+    except AttributeError as exc:
+        logger.error("The SDK in this function does not know the peer operations: %s", exc)
+        return {"configured": True, "error": "SdkTooOld", key: []}
+    except Exception as exc:  # noqa: BLE001 - report the AWS error to the admin, not a stack trace
+        code = getattr(exc, "response", {}).get("Error", {}).get("Code", type(exc).__name__)
+        logger.error("Peer listing failed: %s: %s", code, exc)
+        return {"configured": True, "error": code, key: []}
+    return {"configured": True, "fileSystemId": FILE_SYSTEM_ID, key: shaped}
+
+
 def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
     """Route a dispatch call.
 
@@ -249,4 +385,8 @@ def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
         return _list_snapmirror_relationships()
     if action == "listSnapshots":
         return _list_snapshots(event)
+    if action == "listClusterPeers":
+        return _list_peers("cluster")
+    if action == "listSvmPeers":
+        return _list_peers("svm")
     return {"error": f"Unknown action: {action}"}

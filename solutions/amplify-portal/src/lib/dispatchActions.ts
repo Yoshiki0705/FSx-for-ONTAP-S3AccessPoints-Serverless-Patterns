@@ -1112,10 +1112,14 @@ export interface PlatformDiscoveryActionParams {
 /** Actions of functions/fsx-read, reached by `fsxReadQuery`. */
 export interface FsxReadActionParams {
   /** No parameters. */
+  listClusterPeers: Record<string, never>;
+  /** No parameters. */
   listSnapmirrorRelationships: Record<string, never>;
   listSnapshots: {
     volumeId?: string;
   };
+  /** No parameters. */
+  listSvmPeers: Record<string, never>;
 }
 
 /** Actions of functions/fsx-snapshot-write, reached by `fsxSnapshotMutation`. */
@@ -1146,6 +1150,36 @@ export interface FsxCloneActionParams {
   };
 }
 
+/** Actions of functions/fsx-peer-write, reached by `fsxPeerMutation`. */
+export interface FsxPeerWriteActionParams {
+  createClusterPeer: {
+    allowedSvmMode: string;
+    peerAddresses: string[];
+    allowedSvmIds?: string[];
+    peerClusterName?: string;
+    requestId?: string;
+  };
+  createSvmPeer: {
+    applications: string[];
+    peerSvmName: string;
+    svmId: string;
+    peerClusterName?: string;
+    requestId?: string;
+  };
+  deleteClusterPeer: {
+    clusterPeerId: string;
+    confirm?: boolean;
+  };
+  deleteSvmPeer: {
+    svmPeerId: string;
+    confirm?: boolean;
+  };
+  updateSvmPeer: {
+    applications: string[];
+    svmPeerId: string;
+  };
+}
+
 /**
  * Which action map each endpoint uses.
  *
@@ -1163,6 +1197,7 @@ export type DispatchParams = {
   fileQuery: ListFilesActionParams;
   fsxCloneMutation: FsxCloneActionParams;
   fsxCloneQuery: FsxCloneActionParams;
+  fsxPeerMutation: FsxPeerWriteActionParams;
   fsxReadQuery: FsxReadActionParams;
   fsxSnapshotMutation: FsxSnapshotWriteActionParams;
   platformQuery: PlatformDiscoveryActionParams;

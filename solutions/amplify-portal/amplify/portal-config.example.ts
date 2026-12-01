@@ -152,6 +152,16 @@ export interface PortalConfig {
   fsxCloneFileSystemUser: string;
   // Must equal the template's AccessPointNamePrefix (default "devclone-").
   fsxCloneAccessPointPrefix: string;
+  // Cluster peer and SVM peer screen (screen 4). A peer connects the file system to an ONTAP
+  // cluster outside this AWS account, so creating one needs both values below. Either empty:
+  // the screen lists peers and deletes portal-created ones, every create is refused, and the
+  // write role gets no create permission. Other screens are not affected.
+  // CIDRs the peer cluster's intercluster LIF addresses must lie in. Empty list refuses every
+  // create. A /0 is refused at synth.
+  fsxPeerAllowedCidrs: string[];
+  // Customer managed KMS key (key ARN, not an alias) that encrypts the passphrase secrets the
+  // portal creates. FSx refused a secret under the AWS managed key (measured 2026-11-22).
+  fsxPeerPassphraseKmsKeyArn: string;
   ontapVolumeName: string;
 
   // AWS Backup recovery-point listing (#459, read-only).
@@ -753,6 +763,13 @@ export const config: PortalConfig = {
   fsxCloneFileSystemUser: process.env.FSX_CLONE_FILE_SYSTEM_USER || "",
   /** Access point name prefix; must equal the template's AccessPointNamePrefix. */
   fsxCloneAccessPointPrefix: process.env.FSX_CLONE_ACCESS_POINT_PREFIX || "devclone-",
+  /** CIDRs the peer addresses must lie in (comma-separated in the environment). Empty: no create. */
+  fsxPeerAllowedCidrs: (process.env.FSX_PEER_ALLOWED_CIDRS || "")
+    .split(",")
+    .map((cidr) => cidr.trim())
+    .filter((cidr) => cidr !== ""),
+  /** Key ARN for the passphrase secrets. Empty: no create. */
+  fsxPeerPassphraseKmsKeyArn: process.env.FSX_PEER_PASSPHRASE_KMS_KEY_ARN || "",
 
   /** Default volume name for snapshot/lock operations */
   ontapVolumeName: process.env.ONTAP_VOLUME_NAME || "",

@@ -9,9 +9,15 @@ import {
   glueAnyDatabaseArns,
   glueReadArns,
   fsxCloneConfigProblem,
+  fsxClusterPeerArns,
+  fsxFileSystemArn,
   fsxFileSystemIdProblem,
+  fsxPeerConfigProblem,
+  fsxPeerPassphraseSecretArns,
+  fsxSvmPeerArns,
   stateMachineExecutionArns,
   fsxSnapshotArns,
+  fsxStorageVirtualMachineArns,
   fsxVolumeArns,
   ontapSecretArn,
   s3UriBucketArns,
@@ -252,6 +258,24 @@ const fsxCloneIssue = fsxCloneConfigProblem({
 if (fsxCloneIssue) {
   throw new Error(`FSx clone configuration: ${fsxCloneIssue}`);
 }
+// Screen 4 (cluster peers and SVM peers). Same cast, same reason. Unset is not an error: the
+// screen lists peers and deletes portal-created ones, every create is refused, and the write
+// role gets no create permission. A malformed value stops synth, because it would widen the
+// allow list or name a key the role cannot be granted.
+const fsxPeerConfig = config as {
+  fsxPeerAllowedCidrs?: string[];
+  fsxPeerPassphraseKmsKeyArn?: string;
+};
+const fsxPeerAllowedCidrs = (fsxPeerConfig.fsxPeerAllowedCidrs ?? []).map((cidr) => cidr.trim()).filter((cidr) => cidr !== "");
+const fsxPeerKmsKeyArn = (fsxPeerConfig.fsxPeerPassphraseKmsKeyArn ?? "").trim();
+const fsxPeerIssue = fsxPeerConfigProblem({
+  allowedCidrs: fsxPeerAllowedCidrs,
+  passphraseKmsKeyArn: fsxPeerKmsKeyArn,
+});
+if (fsxPeerIssue) {
+  throw new Error(`FSx peering configuration: ${fsxPeerIssue}`);
+}
+const fsxPeerCreateEnabled = fsxPeerAllowedCidrs.length > 0 && fsxPeerKmsKeyArn !== "";
 const directS3Issues = directS3Problems(Object.keys(authResources.groups));
 if (directS3Issues.length > 0) {
   throw new Error(`Direct S3 access configuration: ${directS3Issues.join("; ")}`);
@@ -1885,7 +1909,7 @@ if (config.discoveryRoleName && config.discoveryAccounts.length > 0) {
 api.addLambdaDataSource("PlatformDiscoveryLambdaDataSource", platformDiscoveryFunction);
 // --- Read-only FSx API views -------------------------------------------------
 //
-// Provides: fsxReadQuery (listSnapmirrorRelationships, listSnapshots)
+// Provides: fsxReadQuery (listSnapmirrorRelationships, listSnapshots, listClusterPeers, listSvmPeers)
 //
 // Outside the VPC and holding no ONTAP credential, for the reason the inventory above
 // gives. A separate function from the inventory: that one is open to every signed-in
@@ -1913,7 +1937,16 @@ const fsxReadFunction = new lambda.Function(dataStack, "FsxReadFunction", {
 fsxReadFunction.addToRolePolicy(
   new iam.PolicyStatement({
     effect: iam.Effect.ALLOW,
-    actions: ["fsx:DescribeSnapmirrorRelationships", "fsx:DescribeSnapshots", "fsx:DescribeVolumes"],
+    actions: [
+      "fsx:DescribeSnapmirrorRelationships",
+      "fsx:DescribeSnapshots",
+      "fsx:DescribeVolumes",
+      // Screen 4. Neither defines a resource type in the Service Authorization Reference
+      // (read 2026-12-01), so `*` is all IAM offers; the handler sends one `file-system-id`
+      // filter and drops rows of other file systems, and unit tests fail without that.
+      "fsx:DescribeClusterPeers",
+      "fsx:DescribeStorageVirtualMachinePeers",
+    ],
     resources: ["*"],
   })
 );
@@ -1924,7 +1957,12 @@ fsxReadFunction.addToRolePolicy(
   new iam.PolicyStatement({
     effect: iam.Effect.ALLOW,
     actions: ["fsx:ListTagsForResource"],
-    resources: fsxSnapshotArns("*", DEPLOYMENT),
+    // Peers too (screen 4): their ARNs carry the file system ID, so this part is narrowed to it.
+    resources: [
+      ...fsxSnapshotArns("*", DEPLOYMENT),
+      ...fsxClusterPeerArns(fsxFileSystemId, DEPLOYMENT),
+      ...fsxSvmPeerArns(fsxFileSystemId, DEPLOYMENT),
+    ],
   })
 );
 api.addLambdaDataSource("FsxReadLambdaDataSource", fsxReadFunction);
@@ -2077,6 +2115,146 @@ if (fsxCloneStateMachineArn) {
   );
 }
 api.addLambdaDataSource("FsxCloneLambdaDataSource", fsxCloneFunction);
+
+// --- FSx API cluster peers and SVM peers (screen 4) --------------------------------
+//
+// Provides: fsxPeerMutation (createClusterPeer, createSvmPeer, updateSvmPeer,
+// deleteClusterPeer, deleteSvmPeer). Listing is fsxReadQuery.
+//
+// A cluster peer is an entry to an ONTAP cluster outside this AWS account, so this is its own
+// function and role (the snapshot role must not be able to open a transfer path out), and the
+// endpoint answers only to `peering-admin`, not to `storage-admin`. Outside the VPC, no ONTAP
+// credential. The role can create a Secrets Manager secret under one name prefix, encrypted
+// with one configured key, and cannot read any secret value: no `GetSecretValue`. The
+// operator reads the passphrase with their own IAM; the portal never shows it.
+const fsxPeerWriteFunction = new lambda.Function(dataStack, "FsxPeerWriteFunction", {
+  runtime: lambda.Runtime.PYTHON_3_13,
+  architecture: lambda.Architecture.ARM_64,
+  handler: "handler.handler",
+  code: functionCode("functions/fsx-peer-write"),
+  // The peer operations are newer than the runtime's bundled boto3; see `fsxSdkLayer`.
+  layers: [fsxSdkLayer],
+  environment: {
+    FSX_FILE_SYSTEM_ID: fsxFileSystemId,
+    FSX_PEER_ALLOWED_CIDRS: JSON.stringify(fsxPeerAllowedCidrs),
+    FSX_PEER_PASSPHRASE_KMS_KEY_ARN: fsxPeerKmsKeyArn,
+  },
+  memorySize: 256,
+  timeout: Duration.seconds(30),
+  description: "Creates, changes and deletes FSx for ONTAP cluster peers and SVM peers (portal-owned only)",
+});
+// The IAM below follows docs/ja/portal-fsx-api-authz-design.md, screen 4. What it does and
+// does not establish:
+//  - Resource types are from the Service Authorization Reference for Amazon FSx (read
+//    2026-12-01): CreateClusterPeer names cluster-peer and file-system; CreateStorageVirtualMachinePeer
+//    names storage-virtual-machine and svm-peer; Delete*/Update* name the peer; the Describe
+//    actions name none. Whether the `aws:RequestTag` condition is evaluated on the tags of a
+//    Create call through fsx:TagResource follows the snapshot screen's design and is NOT
+//    verified in a real account for peers. The handler always sends the tag.
+//  - Everything that creates is added only when both fsxPeerAllowedCidrs and
+//    fsxPeerPassphraseKmsKeyArn are set. Unset, the role can only delete and update peers the
+//    portal created, and the function answers `configured: false` to a create.
+//  - The peer address allow list and AllowedSvmMode are request parameters, not IAM condition
+//    keys; the handler checks them (and refuses ALL), unit tests fail without those checks.
+const fsxPeerFileSystemArn = fsxFileSystemArn(fsxFileSystemId, DEPLOYMENT);
+const fsxPeerClusterPeerArns = fsxClusterPeerArns(fsxFileSystemId, DEPLOYMENT);
+const fsxPeerSvmPeerArns = fsxSvmPeerArns(fsxFileSystemId, DEPLOYMENT);
+if (fsxPeerCreateEnabled) {
+  fsxPeerWriteFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["fsx:CreateClusterPeer"],
+      resources: [fsxPeerFileSystemArn, ...fsxPeerClusterPeerArns],
+    })
+  );
+  fsxPeerWriteFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["fsx:CreateStorageVirtualMachinePeer"],
+      resources: [...fsxStorageVirtualMachineArns(fsxFileSystemId, DEPLOYMENT), ...fsxPeerSvmPeerArns],
+    })
+  );
+  fsxPeerWriteFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["fsx:TagResource"],
+      resources: [...fsxPeerClusterPeerArns, ...fsxPeerSvmPeerArns],
+      conditions: { StringEquals: { "aws:RequestTag/ManagedBy": "portal" } },
+    })
+  );
+  // The passphrase secret: the fixed name prefix only. TagResource is what a CreateSecret
+  // that carries tags needs.
+  fsxPeerWriteFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["secretsmanager:CreateSecret", "secretsmanager:TagResource"],
+      resources: fsxPeerPassphraseSecretArns(DEPLOYMENT),
+      conditions: { StringEquals: { "aws:RequestTag/ManagedBy": "portal" } },
+    })
+  );
+  // Only to discard a secret the same call created when FSx refused the peer. No
+  // GetSecretValue anywhere in this role.
+  fsxPeerWriteFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["secretsmanager:DeleteSecret"],
+      resources: fsxPeerPassphraseSecretArns(DEPLOYMENT),
+    })
+  );
+  // What Secrets Manager does with a customer managed key on behalf of the caller. ASSUMPTION,
+  // not verified in a real account: the Secrets Manager key policy example lists Encrypt,
+  // Decrypt, DescribeKey and GenerateDataKey for principals using the key through the
+  // service, and this grants those four on the one key, only through Secrets Manager in this
+  // Region. If CreateSecret is refused for a missing KMS action, the refusal names it.
+  // Decrypt cannot read a secret without GetSecretValue, which this role does not have.
+  // Whether FSx itself can read a secret under this key (a key policy statement for FSx) is
+  // NOT confirmed and is deliberately not invented here.
+  fsxPeerWriteFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["kms:GenerateDataKey", "kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"],
+      resources: [fsxPeerKmsKeyArn],
+      conditions: { StringEquals: { "kms:ViaService": `secretsmanager.${Aws.REGION}.amazonaws.com` } },
+    })
+  );
+}
+fsxPeerWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:DeleteClusterPeer"],
+    resources: fsxPeerClusterPeerArns,
+    conditions: { StringEquals: { "aws:ResourceTag/ManagedBy": "portal" } },
+  })
+);
+fsxPeerWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:DeleteStorageVirtualMachinePeer", "fsx:UpdateStorageVirtualMachinePeer"],
+    resources: fsxPeerSvmPeerArns,
+    conditions: { StringEquals: { "aws:ResourceTag/ManagedBy": "portal" } },
+  })
+);
+fsxPeerWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    // None of these defines a resource type, so `*` is all IAM offers. The handler reads a
+    // peer or an SVM by ID and compares its file system; unit tests fail without that.
+    actions: [
+      "fsx:DescribeClusterPeers",
+      "fsx:DescribeStorageVirtualMachinePeers",
+      "fsx:DescribeStorageVirtualMachines",
+    ],
+    resources: ["*"],
+  })
+);
+fsxPeerWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:ListTagsForResource"],
+    resources: [...fsxPeerClusterPeerArns, ...fsxPeerSvmPeerArns],
+  })
+);
+api.addLambdaDataSource("FsxPeerWriteLambdaDataSource", fsxPeerWriteFunction);
 
 // Provides: Volume CRUD, Export Policy, QoS Policy, SnapLock, Quota, Qtree,
 // CIFS share, ARP admin, snapshot policy, SMB local users/groups, name mapping,

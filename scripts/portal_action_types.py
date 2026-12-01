@@ -60,6 +60,7 @@ HANDLER_MAPS = {
     "fsx-read": "FsxReadActionParams",
     "fsx-snapshot-write": "FsxSnapshotWriteActionParams",
     "fsx-clone": "FsxCloneActionParams",
+    "fsx-peer-write": "FsxPeerWriteActionParams",
 }
 
 # Parameter name -> branded type. A branded type is a string or number that plain
@@ -216,6 +217,10 @@ LISTS: dict[str, str] = {
     # create off auto-provisioning, which is what makes `constituentsPerAggregate`
     # readable and `useTieredAggregate` invalid.
     "aggregates": "string[]",
+    # IP addresses of the peer cluster's intercluster LIFs, and the IDs of the SVMs a cluster
+    # peer preauthorizes. The handler checks the first against the configured allow list.
+    "peerAddresses": "string[]",
+    "allowedSvmIds": "string[]",
     # A page of object keys, rendered in one call rather than one call per row.
     "keys": "string[]",
     # Opaque IDs of the files a chat answer drew on, carried back with its rating.

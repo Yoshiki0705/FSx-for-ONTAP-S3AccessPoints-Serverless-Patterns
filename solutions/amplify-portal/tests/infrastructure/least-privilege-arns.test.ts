@@ -23,7 +23,12 @@ import {
   fsxFileSystemArn,
   fsxCloneConfigProblem,
   fsxFileSystemIdProblem,
+  fsxClusterPeerArns,
+  FSX_PEER_SECRET_PREFIX,
   fsxPeerArns,
+  fsxPeerConfigProblem,
+  fsxPeerPassphraseSecretArns,
+  fsxSvmPeerArns,
   stateMachineExecutionArns,
   fsxSnapmirrorRelationshipArns,
   fsxSnapshotArns,
@@ -298,4 +303,45 @@ describe("the clone screen's configuration", () => {
     }
     expect(fsxCloneConfigProblem({ ...ok, accessPointPrefix: "x".repeat(21) })).toBeUndefined();
   });
+});
+
+describe("the peering screen's ARNs and configuration", () => {
+  const FS = "fs-0123456789abcdef0";
+  const P = "arn:aws:fsx:ap-northeast-1:123456789012";
+  it("splits the peer ARNs without changing the combined list", () => {
+    expect(fsxClusterPeerArns(FS, HERE)).toEqual([`${P}:cluster-peer/${FS}/*`]);
+    expect(fsxSvmPeerArns(FS, HERE)).toEqual([`${P}:svm-peer/${FS}/*/*`]);
+    expect(fsxPeerArns(FS, HERE)).toEqual([`${P}:file-system/${FS}`, ...fsxClusterPeerArns(FS, HERE), ...fsxSvmPeerArns(FS, HERE)]);
+  });
+  it("names the passphrase secrets by the fixed prefix and nothing wider", () => {
+    expect(FSX_PEER_SECRET_PREFIX).toBe("fsx-peer-passphrase/");
+    expect(fsxPeerPassphraseSecretArns(HERE)).toEqual([
+      "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:fsx-peer-passphrase/*",
+    ]);
+  });
+  const KEY = "arn:aws:kms:ap-northeast-1:123456789012:key/00000000-0000-0000-0000-000000000000";
+  it("accepts an unset configuration, so the other screens keep working", () => {
+    expect(fsxPeerConfigProblem({ allowedCidrs: [], passphraseKmsKeyArn: "" })).toBeUndefined();
+    expect(fsxPeerConfigProblem({ allowedCidrs: ["198.51.100.0/24"], passphraseKmsKeyArn: "" })).toBeUndefined();
+  });
+  it("accepts IPv4 and IPv6 ranges and a key ARN", () => {
+    expect(fsxPeerConfigProblem({ allowedCidrs: ["198.51.100.0/24", "2001:db8::/32", "192.0.2.7/32"], passphraseKmsKeyArn: KEY })).toBeUndefined();
+    expect(fsxPeerConfigProblem({ allowedCidrs: [], passphraseKmsKeyArn: "arn:aws:kms:us-east-1:123456789012:key/mrk-0123456789abcdef0123456789abcdef" })).toBeUndefined();
+  });
+  it("refuses a range that allows every address", () => {
+    expect(fsxPeerConfigProblem({ allowedCidrs: ["0.0.0.0/0"], passphraseKmsKeyArn: KEY })).toMatch(/every address/);
+    expect(fsxPeerConfigProblem({ allowedCidrs: ["::/0"], passphraseKmsKeyArn: KEY })).toMatch(/every address/);
+  });
+  it.each(["198.51.100.0", "198.51.100.0/33", "198.51.100.999/24", "not-a-cidr", "198.51.100.0/24/1", "2001:db8::/129", "fe80::1%eth0/64", "198.51.100.0/"])(
+    "refuses %s",
+    (cidr) => {
+      expect(fsxPeerConfigProblem({ allowedCidrs: [cidr], passphraseKmsKeyArn: KEY })).toMatch(/not a CIDR/);
+    }
+  );
+  it.each(["alias/peer", "arn:aws:kms:ap-northeast-1:123456789012:alias/peer", "00000000-0000-0000-0000-000000000000", "arn:aws:kms:ap-northeast-1:123456789012:key/short"])(
+    "refuses the key %s",
+    (key) => {
+      expect(fsxPeerConfigProblem({ allowedCidrs: ["198.51.100.0/24"], passphraseKmsKeyArn: key })).toMatch(/KMS key ARN/);
+    }
+  );
 });

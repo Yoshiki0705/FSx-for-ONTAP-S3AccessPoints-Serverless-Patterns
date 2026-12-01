@@ -141,6 +141,9 @@ export const fsxCloneQuery = <T,>(call: DispatchCall<"fsxCloneQuery">) =>
 /** Start a clone with S3 Access Points (`functions/fsx-clone`). */
 export const fsxCloneMutate = <T,>(call: DispatchCall<"fsxCloneMutation">) =>
   dispatchFor<T, "fsxCloneMutation">("fsxCloneMutation", call);
+/** Cluster peer and SVM peer create, update and delete (`functions/fsx-peer-write`). `peering-admin` only. */
+export const fsxPeerMutate = <T,>(call: DispatchCall<"fsxPeerMutation">) =>
+  dispatchFor<T, "fsxPeerMutation">("fsxPeerMutation", call);
 export const arpQuery = <T,>(call: DispatchCall<"arpQuery">) => dispatchFor<T, "arpQuery">("arpQuery", call);
 export const arpMutate = <T,>(call: DispatchCall<"arpMutation">) => dispatchFor<T, "arpMutation">("arpMutation", call);
 export const protectionQuery = <T,>(call: DispatchCall<"protectionQuery">) =>
