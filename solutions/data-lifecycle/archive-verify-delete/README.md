@@ -23,6 +23,7 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある
 | 直接呼び出しを確かめる確認で 1 回ずつ確認した（2026-11-26、同じアカウントと Access Point、`selection=MTIME`、`GLACIER`、Fargate なし、256 KiB のファイル 8 つ、`MapConcurrency=1`） | 承認の直後に実行を止めると、`APPROVED` の項目が残った。その項目への `delete` 関数の直接呼び出しは、別の実行の `claim` では `NOT_APPROVED`（`approval not current`）、止めた実行自身の ARN の `claim` でも `NOT_APPROVED`（`claiming execution is not running`）で、どちらも消えなかった。`reconcile` は残った項目を `VERIFIED` に戻した。実行中の実行の通常の削除では、承認した項目がすべて `DELETED` になった。承認の後と拒否の後に、タスクトークンのパラメーターが消えていた。トークンは、スタックの KMS キーで暗号化されていた |
 | 承認と戻しの経路を確かめる確認で 1 回ずつ確認した（2026-11-28、同じ環境、`GLACIER`、2 つ目の写しあり、Fargate あり、`ApprovalTimeoutHours=1`、`ApprovalValidityHours=1`、`ApprovalAlarmHours=1`） | 承認専用の一時の IAM ロールで承認すると、3 ファイル（5.5 GiB を含む）が `DELETED` になった。起動した主体と同じ主体の承認は `APPROVAL_REFUSED` だった。CloudTrail では、`SendTaskSuccess`（管理イベント）の `userIdentity` が、受理した承認では承認用のロール、拒否した承認では起動した主体だった。`DeleteObject`（`resources.type` が `AWS::S3::AccessPoint` のデータイベントのトレイル）は 11 件とも `delete` 関数のロールで、`resources` に `AWS::FSx::Volume`、`AWS::S3::AccessPoint`、`AWS::S3::Object` が入った。5.5 GiB のファイルの戻しは、Fargate のタスクがコピーと戻した後の照合を行い、`RESTORE_VERIFIED` になった（SHA-256 は事前に NFS で記録した値と一致）。実行中の実行の `claim` での削除の再試行は、既に消えたファイルを `DELETED`（`already gone on retry`）にした。`COMPLETED_WITH_ERRORS` で終わった実行を `"resume": true` で起動すると、`reconcile` が消えていた 1 件を `DELETED`、残っていた 1 件を `VERIFIED` にし、承認の後にその 1 件が消えた。承認から 1 時間を過ぎた `APPROVED` の項目は、実行中の実行の `claim` でも `NOT_APPROVED`（`approval not current`）で、承認時刻を直前にした対照は `DELETED` だった。承認待ちが約 69 分続くと `ApprovalPendingAlarm` が `ALARM` になり、通知が届いた。消えたパスに NFS で別のファイルを置いてから戻すと `EXISTS` で、NFS のファイルの SHA-256 は変わらなかった。アーカイブ用バケットの写しを別の内容の版に差し替えて戻すと `RESTORE_MISMATCH` になり、`RestoreMismatchAlarm` が `ALARM` になった。元の版を最新に戻して `"retryMismatched": true` で戻すと `RESTORE_VERIFIED` になった。`touch -d` で atime を 2020 年にした 12 秒後と約 5 分後の `selection=ATIME` の dry run は、どちらも 2 ファイルを選んだ |
 | 承認の署名を確かめる確認で 1 回ずつ確認した（2026-11-29、同じ環境、`selection=MTIME`、`GLACIER`、2 つ目の写しなし、Fargate なし、256 KiB のファイル、`ApprovalSigning=true`） | 署名した承認の記録、削除前の検証、監査ツール、CloudTrail との突き合わせ。詳細は「[AWS での確認結果](#aws-での確認結果)」 |
+| 追加の確認で 1 回ずつ確認した（2026-11-29〜2026-11-30 UTC、断りのない限り同じ環境、`GLACIER`、`ApprovalSigning=true`、`ApprovalTimeoutHours=1`、断りのない限り `MapConcurrency=1`） | 承認待ちが `States.Timeout` で終わることと、ウォッチドッグが残ったタスクトークンを削除すること。`Standard` と `Bulk` の戻し。256 KiB のファイル 1,000 個を `MapConcurrency` 1 と 10 で。ボリュームのスナップショットからの削除済みファイルの読み取りと、削除後に戻る容量。`touch -a` の約 10 秒後の `selection=ATIME` を 10 回。署名した記録と台帳の連鎖の先頭の差し替え・復元・削除。第 2 世代 Multi-AZ、root 以外の UNIX ユーザー、ローカルの Windows ユーザーを使う NTFS スタイルのボリューム。Access Point からバケットへの 51 GiB のコピー。詳細は以下の各節と「[AWS での確認結果](#aws-での確認結果)」 |
 ### 通しの環境と手順ごとの結果
 環境は ap-northeast-1、FSx for ONTAP の第 1 世代 `SINGLE_AZ_1`、ONTAP 9.19.1P4D1、UNIX セキュリティスタイルのボリューム、Access Point のファイルシステムユーザーは UNIX root です。実行日は 2026-11-26（時刻は日本時間）、各手順は 1 回だけ実行しました。構成は `selection=ATIME`、`GLACIER`、2 つ目の写しあり、Fargate は arm64 の 2 vCPU と 8 GiB です。データは小さい 6 ファイル（64 B が 3 つ、8 MiB が 3 つ。所有者 1234:5678、モード 640、mtime と atime は 2020-01-02）と、5,905,580,032 B のファイル 1 つです。
 | 手順 | 結果 | 所要 |
@@ -45,7 +46,7 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある
 | 拒否 | 3 | 16 秒 | 10 + 45 = 55 | 0 回 |
 - Lambda の実行時間の合計（CloudWatch。失敗した実行を含み、4.94 GiB の実行は含まない）: `select` 13 回で 5.9 秒、`ontap_rest` 11 回で 13.4 秒（失敗 2 回）、`record` 17 回で 11.7 秒、`ledger` 34 回で 9.1 秒、`approval` 6 回で 4.3 秒、`delete` 7 回で 5.6 秒、`summarize` 5 回で 5.1 秒、`restore` 26 回で 9.2 秒
 - Fargate は 5 タスクで合計約 416 秒（2 vCPU、8 GiB、arm64）。DynamoDB（オンデマンド）は読み取り 68.5 RCU、書き込み 74 WCU（全実行の合計）。この表の戻しの Fargate の秒数（156 秒）と、手順の表の 5.5 GiB のコピーの所要（2 分 38 秒）は 2 秒ずれています。それぞれの値の取り方を記録していないので、どちらが正しいかは決められません
-- S3 のリクエスト数は測っていません（リクエストメトリクスを有効にしていません）
+- S3 のリクエスト数は、下の 1,000 ファイルの 2 回の実行だけ測りました。それ以外の実行は測っていません（リクエストメトリクスを有効にしていません）
 除外と承認を確かめる通し（2026-11-26、小さいファイル、2 つ目の写しあり、`MapConcurrency=2`）の状態遷移は次のとおりです。1 回ずつの値で、ファイルの大きさと経路で変わります。
 
 | 実行 | 対象のファイル | 所要 | 状態遷移（親 + 子 Map 実行） | 1 ファイルあたり |
@@ -53,6 +54,15 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある
 | dry run | 4 | 66 秒（承認の待ち約 20 秒を含む） | 12 + 60 = 72 | 18 |
 | 本番（3 件削除、1 件 `CHANGED`） | 4 | 45 秒（承認の待ちを含む） | 14 + 64 = 78 | 19.5 |
 | 戻し（Expedited、照合つき、1 件は `EXISTS`） | 4 | 192 秒 | 4 + 52 = 56 | 14 |
+
+256 KiB のファイル 1,000 個、承認を含む本番の実行（2026-11-29〜2026-11-30 UTC、`selection=MTIME`、`GLACIER`）。設定ごとに 1 回です。
+
+| `MapConcurrency` | 開始から承認の依頼まで | 全体の所要 |
+|---|---|---|
+| 1 | 36 分 | 69 分 10 秒 |
+| 10 | 3 分 37 秒 | 7 分 7 秒 |
+
+1 回の実行あたり、Lambda の呼び出しは `record`、`ledger`、`delete` が各 1,000 回でした。Access Point の CloudTrail データイベントは、`GetObject` 2,000、`HeadObject` 3,000（`MapConcurrency` 10 の実行は 2,997。数えた時点で届いていないログファイルがありました）、`DeleteObject` 1,000、`CopyObject` 1,000（コピー元として）、`ListObjects` 2 です。アーカイブ用バケットのリクエストメトリクスは、PUT が約 1,012、HEAD が 1,010〜1,142、GET が 1,007 でした。請求額は読んでいません。`MapConcurrency` 10 は 256 KiB のファイルでしか測っておらず、大きいファイルを高い並列度で読むときのスループットは測っていません。
 ### デプロイと運用の前提条件
 テンプレートとポリシーを作るスクリプトは、次の条件を満たすように書いてあります。テンプレートを変えるときや、別の仕組みに移すときの確認項目です。
 | # | 条件 | 満たさないときの症状 | パターンでの扱い |
@@ -66,20 +76,24 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある
 | 7 | ステートマシンのロールが、`ecs:runTask.sync` の状態に要る `events:PutRule` などを持つ。Fargate を使わない（`FargateImageUri` が空）ときも、定義にこの状態があるので作成時に検査される | デプロイが `is not authorized to create managed-rule` で失敗する | 許可を `UseFargate` の条件の外に置く |
 ### 実機の通しで確かめた挙動
 パターンの設計で前提にしている挙動です。
-- `selection=ATIME` では、このパターン自身の読み取りが `accessed_time` を更新します。`dryRun=true` で一度回すと、ハッシュ計算の読み取りでファイルの atime が実行時刻になり、同じ入力で `dryRun=false` を回しても選ばれないことがあります。0 件で終了したのは 1 回です。別の 7 ファイルの通しでは、dry run の後に atime を戻した記録がないまま、直後の本番が 7 ファイルを選びました。原因は特定していません。dry run の直後に同じ候補で本番を回すなら `selection=MTIME` を使ってください（`LastModified` は読み取りで変わりません）
+- `selection=ATIME` では、このパターン自身の読み取りが `accessed_time` を更新します。`dryRun=true` で一度回すと、ハッシュ計算の読み取りでファイルの atime が実行時刻になり、同じ入力で `dryRun=false` を回しても選ばれないことがあります。0 件で終了したのは 1 回です。別の 7 ファイルの通しでは、dry run の後に atime を戻した記録がないまま、直後の本番が 7 ファイルを選びました。原因は特定していません。dry run の直後に同じ候補で本番を回すなら `selection=MTIME` を使ってください（`LastModified` は読み取りで変わりません）。`touch -a` の約 10 秒後に `selection=ATIME` の dry run を回す確認は、10 回中 10 回とも 2 ファイルを選びました（0 件だった 1 回は再現しませんでした）。dry run のコピーもファイルを読むので、atime はコピーの時刻になります
 - ETag について、公式の記述とこの環境の測定は次のとおりです。公式のページ（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)、2026-11-26 閲覧）は "The ETag reflects changes only to the contents of an object, not its metadata" と書いています。この環境の 1 回の測定では、同じ大きさと同じ mtime を持つ内容の違うファイル 3 つが、同じ ETag を返しました。したがって、消す前の ETag と大きさの確認は、大きさと mtime を変えない内容の変更を検出できない、とこのパターンは扱います。承認待ちの間に大きさが同じまま mtime が更新された書き換えは検出されました（5.5 GiB を含む 7 ファイルの通しの手順 3、除外と承認を確かめる通しの本番） [E-023]
 - Access Point 経由で最後のファイルを消すと、空になった親ディレクトリも消えます（除外と承認を確かめる通しで確認）。戻しの `CopyObject` が親ディレクトリを作り直します
 - 戻したファイルの所有者は 0:1、モードは 644、更新時刻は戻した時刻でした。NFS でボリュームをマウントしたホストで、生成された `reapply.sh` を root として実行すると、元の uid、gid、mode、mtime（1234:5678、640、2020-01-02 03:04:05）に戻り、内容の SHA-256 は変わりませんでした
 - 戻しのステートマシンは、`CHANGED` で残ったファイルにもアーカイブ用バケットの写しがあれば対象に選びます。Access Point に同じキーがあれば `EXISTS` で上書きしません（除外と承認を確かめる通しの戻しで 1 件を確認）
 - 戻しの 5.5 GiB は `Expedited` の要求が受け付けられ、完了も約 4 分以内でした
+- 承認されなかった実行は、`ApprovalTimeoutHours=1` で承認待ちが 1 時間 0 分 11 秒後に `States.Timeout` で終わり、拒否の `summarize` に進んで `SUCCEEDED` で終わりました。項目は `VERIFIED` のまま、ファイルはボリュームに残り、タスクトークンのパラメーターは `summarize` が削除していました
+- 承認待ちの間に止めた実行は、タスクトークンを残しました。`watchdog` 関数は、保存から 2 時間 14 分後（承認のタイムアウト 1 時間に 1 時間を足した時間、スケジュールは 15 分ごと）にそれを削除しました。CloudTrail の `DeleteParameter` イベント（`watchdog` 関数のロールによる）で確認しました
+- 削除の前にボリュームのスナップショットを取っておくと、削除したファイルは NFS では `.snapshot/<name>/<path>`、Access Point ではキー `.snapshot/<name>/<path>` で読めました。NFS で `cp -p` を使って戻すと、所有者、モード、mtime が残りました。Access Point 経由で `.snapshot/...` のキーから `CopyObject` で戻すと、所有者は Access Point のユーザー（0:1、644）、mtime はコピーの時刻になりました。SHA-256 はどちらも一致しました。SnapMirror の宛先は確認していません
+- ファイルを書いた後に取ったスナップショットがなければ、1 GiB のファイルを消すと容量は 10 秒以内に戻りました。そのスナップショットがあると、スナップショットの使用量は 1,253 MiB で、スナップショット用の予約 1,024 MiB を超え、約 229 MiB がボリュームの使用量に食い込みました。約 240 MiB の使用量が残ったことと合います
+- Access Point のファイルシステムユーザーが root 以外の UNIX ユーザー（`pcuser`、uid 65534）の場合、そのユーザーが所有するディレクトリのファイルは消えました。root が所有する 755 のディレクトリでは、コピーはできましたが `DeleteObject` が `AccessDenied` になり、項目は `DELETING` のまま、実行は `SUCCEEDED` で終わって `summarize` の結果は `COMPLETED_WITH_ERRORS`、ファイルは残りました
+- 第 2 世代の Multi-AZ（`MULTI_AZ_2`、HA ペア 1 組、384 MBps、ONTAP 9.19.1P4D1）では、3 ファイルのアーカイブ、承認、削除、`Expedited` の戻しが通り、`RESTORE_VERIFIED` になりました。NTFS スタイルのボリューム（Active Directory に参加していないワークグループの CIFS サーバーのローカル Windows ユーザーを使う Access Point）では、3 ファイルのアーカイブ、削除、`Expedited` の戻しが通り、SHA-256 は元のファイルと一致しました。Active Directory に参加した SVM は確認していません
+- 51 GiB（54,760,833,024 B）のファイルを、Access Point から汎用バケットへ `aws s3 cp` でコピーしました（8 MiB の `UploadPartCopy` 6,528 パートのマルチパートコピー）。3 分 9 秒で、クライアントの NIC を通ったのは 25 MB、コピーの SHA-256 は一致しました。パターン自体を通した確認ではありません。パターンは `allowOversize` がなければ 50 GiB を超えるファイルを除外します
 ### 確認していないこと
-- 多数のファイルでの所要時間と料金。並列度を変えたときのファイルシステムのスループットと、業務のクライアントのレイテンシ
-- `Standard` と `Bulk` の戻しの完了待ち（実機では `Expedited` のみ）
+- 大きいファイルを `MapConcurrency` 1 より高い並列度で読むときのスループット、請求額、実行中の業務のクライアントのレイテンシ
 - S3 の HTTP 503 `SlowDown` を受けたときの再試行（実機では起きていません）。S3 のサービスモデルに `SlowDown` のエラーの型はなく、実機で見たモデルにない 2 つのエラー（409 の復元の二重投入と 412 の前提条件の不一致）はどちらも `S3.S3Exception` で返りました。そのため、S3 の SDK 統合のタスクは `S3.SlowDownException` と並べて `S3.S3Exception` も再試行します（412 も最大 3 回再試行してから、ファイルの `CHANGED` になります）
-- 50 GiB を超えるファイルの写しと戻し（選択から外す動作だけを、疎ファイルで確認）
-- NTFS ボリューム、root 以外のユーザー、第 2 世代、Multi-AZ
-- `touch -d` で atime を戻した約 10 秒後の実行で、候補が 0 件になった例が 1 回あります。2026-11-28 に 12 秒後と約 5 分後で試すと、どちらも選ばれ、再現しませんでした。原因は特定していません
-- 承認の待ちが `ApprovalTimeoutHours` を過ぎて実行が終わることと、ウォッチドッグが残ったタスクトークンを承認のタイムアウトに 1 時間を足した後に消すこと（単体テストのみ）
+- パターンを通した 50 GiB を超えるファイルの写しと戻し（確認したのは、疎ファイルで選択から外す動作と、Access Point からバケットへの `aws s3 cp` によるコピー 1 回）
+- Active Directory に参加した SVM と、SnapMirror の宛先のスナップショットからの復元
 ### 消す前の確認に残る書き込みの窓
 消す前の確認には、書き込みの窓が 1 つ残ります。Access Point の `DeleteObject` は条件付きの削除に対応していないため、`HeadObject` で確かめてから消すまでの間に書き換えられても検出できません。この窓は API 呼び出し 1 往復分です。
 ## 処理の流れ
@@ -123,6 +137,8 @@ Iceberg、Delta、Hive 形式の表のデータファイル、使用中のデー
 
 戻したファイルの所有者は 0:1、モードは 644、更新時刻は戻した時刻でした（上の環境の確認）。元の値は `CopyObject` では戻りません。
 `RESTORE_MISMATCH` のファイルは、既定では戻しの対象に選びません。Access Point にある写しが台帳と一致しなかった項目で、そのまま選ぶと `EXISTS` として残るためです。やり直すときは、戻しの入力に `"retryMismatched": true`（JSON の真偽値）を付けます。この場合に限り、その `runId` の台帳が今 `RESTORE_MISMATCH` の項目だけが対象になり、Access Point にある不一致の写しを、バケットの写しで上書きします。ほかのステータスの項目は、この指定でも既存のファイルを上書きしません。上書きの後は、これまでと同じ読み直しで `RESTORE_VERIFIED` か `RESTORE_MISMATCH` になります。
+
+階層ごとの戻しの待ち（S3 Glacier Flexible Retrieval、1 回に 256 KiB のファイル 2 つ、`MapConcurrency=1`）: `Standard` は、1 つ目のファイルが要求の 3 時間 10 分後、2 つ目が 6 時間 17 分後に戻りました。`Bulk` は、1 つ目のファイルが要求の 5 時間 28 分後に戻り、2 つ目は 10 時間 54 分後に戻りました。戻しのステートマシンは、Map の中で `MaxConcurrency` = `MapConcurrency` として、ファイルごとに復元の要求と完了待ちを行います。既定の 1 では、2 つ目のファイルの復元要求は 1 つ目が戻った後に送られるので、N 個のファイルの実行は復元時間の約 N 倍かかります。この動作が変わるまでは、待ちの長い階層で戻すときに `MapConcurrency` を上げてください。この値はアーカイブのときのコピーの並列度も決めます。
 ### 中断した削除の回復
 削除の途中で Lambda が止まる、再試行が尽きるなどして、台帳に `DELETING` か `APPROVED` が残ることがあります。この状態は結果の `COMPLETED_WITH_ERRORS`、`stuckDeleting`、`notDeleted` と、`FilesStuckDeletingAlarm` で分かります。同じ `runId` に `"resume": true` を付けてアーカイブのステートマシンを起動すると、`reconcile` が次のように整理し、残ったファイルについて改めて承認を求めます。
 | 台帳 | Access Point | 整理の結果 |
@@ -213,6 +229,7 @@ python3 tools/verify_approval_chain.py \
 - アカウントごと消されると、記録、台帳、キーが一緒に消えます。
 - 変更が見つかるのは、そのファイルの次の `delete` 呼び出しか次の監査のときで、変更の時点ではありません。
 - `approver` と `requestedBy` は呼び出す側が申告した値です。署名はその値を固定しますが、正しいことは証明しません。
+- 台帳の連鎖の先頭の項目が消されると、次の承認は受理され、そのファイルは消えます。`delete` 関数は連鎖が続いているかを確かめないためです。その記録の `prevSignature` は空で、`BREAK` を報告するのは監査ツールだけです
 ### AWS での確認結果
 環境: ap-northeast-1、2026-11-29（日本時間では 11-30）、`ApprovalSigning=true` のスタック 1 つ、1 回の実行あたり 256 KiB のファイル 2 つか 3 つ、アーカイブのストレージクラスは S3 Glacier Flexible Retrieval、NFS ボリュームの FSx for ONTAP S3 Access Points。拒否を確かめたケースでは、承認した実行がまだ動いている間に `delete` 関数を直接呼び出しました。
 | 確認した内容 | 結果 |
@@ -223,8 +240,11 @@ python3 tools/verify_approval_chain.py \
 | 署名した記録を削除した場合 | 同じく拒否。記録を戻した後は、同じファイルが削除されました |
 | 監査ツール（`--key-id` と `--offline-public-key` の両方） | 6 件の記録の連鎖で `OK`。中央の記録を書き換えると `BREAK`（`payloadSha256 does not match the payload`）を出して終了コード 1。前後の記録は `OK` |
 | CloudTrail | `SendTaskSuccess` イベント 6 件はすべて承認者によるもので、`approvedBy` と一致しました。`approval` 関数のロールによる `kms:Sign` イベント 6 件は、署名した記録 6 件に対応しました。`delete` 関数のロールによる `DeleteObject` データイベント 8 件は `DELETED` の 8 項目に対応し、拒否したファイルへのイベントはありませんでした。`validate-logs` は、データイベントの証跡のダイジェストファイルとログファイルを有効と報告しました |
+| 1 つの実行の署名した記録を、別の実行の有効な記録の複製に差し替えた場合 | 監査ツールは `BREAK`（`prevSignature` が直前の記録の署名ではない。連鎖の先頭が異なる）を報告し、終了コード 1。前の版のオブジェクトに戻すと `OK` に戻りました |
+| 台帳の連鎖の先頭の項目を削除した場合 | 監査ツールは `BREAK`（連鎖の先頭の項目がない）を報告し、終了コード 1 |
+| その削除の後の次の承認 | 受理され、そのファイルは消えました（`delete` 関数は連鎖の連続を確かめません）。その記録の `prevSignature` は空で、監査ツールはその記録に `BREAK` を報告しました |
 `kms:Sign` と `SendTaskSuccess` のイベントは CloudTrail のイベント履歴から読みました。そのアカウントで管理イベントを記録する証跡は、ログファイルの整合性検証が無効だったためです。突き合わせの手順 1 には、この検証の有効化が必要です。
-単体テスト（moto）だけで確かめた内容: 台帳の `approvedAt`、size、ETag、チェックサムの書き換え、別のキーで作った署名、`kms:Verify` の失敗と到達不能、`ApprovalSigning=false`、同時の承認、中央または最後の記録の削除。確かめていない内容: バケットのバージョニングが有効なときに署名した記録の古いバージョンを戻す操作、`#CHAIN` 項目の削除、`kms:Verify` のスロットリング、4 ファイル以上の実行。
+単体テスト（moto）だけで確かめた内容: 台帳の `approvedAt`、size、ETag、チェックサムの書き換え、別のキーで作った署名、`kms:Verify` の失敗と到達不能、`ApprovalSigning=false`、同時の承認、中央または最後の記録の削除。確かめていない内容: `kms:Verify` のスロットリング、4 ファイル以上の実行。上の表の最後の 3 行は、2026-11-29〜2026-11-30（UTC）に同じ環境で確認しました。
 ## 属性の付け直し
 戻しの最後に、`manifests/<runId>-reapply.sh` が書かれます。NFS でボリュームをマウントしたホストで、root として実行します。
 ```bash
@@ -318,11 +338,11 @@ Step Functions の実行履歴とログ（`/aws/vendedlogs/states/<stack>-archiv
 ## Performance Considerations
 並列度の既定値は、次の 1 回の測定から決めています。それ以外は設計上の要因で、測っていません。
 - 元のファイルは 2 回読まれます。1 回目はハッシュ計算のために Access Point から読み、2 回目は `CopyObject` がサーバー側で読みます。読み取りのリクエスト料金がかかり、容量プールにあるデータには容量プールの読み取り料金もかかります
-- 並列度は `MapConcurrency`（既定 1、アーカイブと戻しの両方）です。1 回の測定で、Lambda が Access Point から 5.3 GB（約 4.94 GiB）を 69.8 秒で読みました。1 本の読み取りで約 76 MB/s で、この環境のスループット容量 128 MBps の約 6 割です。2 本にすると約 152 MB/s で容量を超える計算になり、ファイルは 2 回読まれ、同じボリュームが業務の読み書きも受けるため、既定は 1 にしています。並列での読み取りは測っていません。上げるときは実行中にファイルシステムの `DataReadBytes` と業務のクライアントのレイテンシを見てください
+- 並列度は `MapConcurrency`（既定 1、アーカイブと戻しの両方）です。1 回の測定で、Lambda が Access Point から 5.3 GB（約 4.94 GiB）を 69.8 秒で読みました。1 本の読み取りで約 76 MB/s で、この環境のスループット容量 128 MBps の約 6 割です。2 本にすると約 152 MB/s で容量を超える計算になり、ファイルは 2 回読まれ、同じボリュームが業務の読み書きも受けるため、既定は 1 にしています。大きいファイルの並列での読み取りは測っていません。256 KiB のファイル 1,000 個では、`MapConcurrency` 10 の全体の所要は 7 分 7 秒で、1 の 69 分 10 秒より短くなりました。上げるときは実行中にファイルシステムの `DataReadBytes` と業務のクライアントのレイテンシを見てください
 - `LargeFileThresholdBytes` の既定の 5 GiB は、1 回の `CopyObject` の上限で決まります。上の速度が一定なら Lambda の 15 分で約 63 GiB を読める計算ですが、1 点の測定です
 - 一覧は `ListObjectsV2` の全件を 1 つの Lambda のメモリに載せます。数百万件を超える場合は、`prefix` で分けてください
 - `selection=ATIME` はディレクトリを深さ優先でたどります。走査の上限は 200,000 エントリ（`ONTAP_SCAN_LIMIT`）で、超えたら途中までの結果を返します
-- 戻しの待ち時間はクラスと `tier` で決まります。S3 Glacier Deep Archive は標準で 12 時間以内、大容量で 48 時間以内が AWS の記載です。`RestoreMaxWaitHours` の既定は 72 です。待ちが長いクラスでは `RestorePollMinutes` を大きくすると、ポーリングの状態遷移が減ります
+- 戻しの待ち時間はクラスと `tier` で決まります。S3 Glacier Deep Archive は標準で 12 時間以内、大容量で 48 時間以内が AWS の記載です。`RestoreMaxWaitHours` の既定は 72 です。待ちが長いクラスでは `RestorePollMinutes` を大きくすると、ポーリングの状態遷移が減ります。実測した `Standard` と `Bulk` の戻しでは、1 つ目のファイルが 3 時間 10 分と 5 時間 28 分で、既定の `MapConcurrency` 1 ではファイルごとの待ちが積み上がります（戻しの節）
 - Fargate のタスクは `FargateTimeoutSeconds`（既定 7200 秒）で打ち切ります。各 Task には `TimeoutSeconds` があり、タイムアウトは再試行の対象です
 ## 費用の見積もり
 請求額は測っていません。次は使用量の実測と、公開の単価の記載から見積もるための式です。
@@ -334,6 +354,7 @@ Step Functions の実行履歴とログ（`/aws/vendedlogs/states/<stack>-archiv
 | アーカイブの本番（削除を含む） | 18（127 ÷ 7）、19.5（78 ÷ 4） | 同上 |
 | 戻し（`Expedited`。除外と承認を確かめる通しは戻した後の照合を含む） | 18（107 ÷ 6）、14（56 ÷ 4） | 同上 |
 待ちの長いクラスでは、ポーリング 1 回ごとに状態遷移が増えます。
+1,000 ファイルの実行のリクエスト数は、上の「使用量」にあります。請求額は読んでいません。
 1 オブジェクトあたりの追加の保管（[Amazon S3 のストレージクラスの比較](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare)、2026-11-26 閲覧）:
 
 | クラス | 最小保管期間 | 1 オブジェクトの追加分、最小の課金サイズ |
