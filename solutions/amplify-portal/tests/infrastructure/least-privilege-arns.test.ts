@@ -20,6 +20,13 @@ import {
   bucketAndObjects,
   glueAnyDatabaseArns,
   dynamoTableArn,
+  fsxFileSystemArn,
+  fsxFileSystemIdProblem,
+  fsxPeerArns,
+  fsxSnapmirrorRelationshipArns,
+  fsxSnapshotArns,
+  fsxStorageVirtualMachineArns,
+  fsxVolumeArns,
   glueReadArns,
   ontapSecretArn,
   s3UriBucketArns,
@@ -183,5 +190,49 @@ describe("a bucket and its objects", () => {
     const [bucket, objects] = bucketAndObjects("arn:aws:s3:::example-bucket");
     expect(bucket.endsWith("/*")).toBe(false);
     expect(objects).toBe(`${bucket}/*`);
+  });
+});
+
+describe("the FSx ARNs the FSx API screens will be scoped to", () => {
+  const FS = "fs-0123456789abcdef0";
+  const P = "arn:aws:fsx:ap-northeast-1:123456789012";
+  it("puts the file system ID in the volume, SVM, SnapMirror and peer ARNs", () => {
+    expect(fsxFileSystemArn(FS, HERE)).toBe(`${P}:file-system/${FS}`);
+    expect(fsxVolumeArns(FS, HERE)).toEqual([`${P}:volume/${FS}/*`]);
+    expect(fsxStorageVirtualMachineArns(FS, HERE)).toEqual([
+      `${P}:storage-virtual-machine/${FS}/*`,
+    ]);
+    expect(fsxSnapmirrorRelationshipArns(FS, HERE)).toEqual([
+      `${P}:snapmirror-relationship/${FS}/*/*`,
+    ]);
+    expect(fsxPeerArns(FS, HERE)).toEqual([
+      `${P}:file-system/${FS}`,
+      `${P}:cluster-peer/${FS}/*`,
+      `${P}:svm-peer/${FS}/*/*`,
+    ]);
+  });
+  it("keys a snapshot ARN by the volume ID, which is the one ARN without the file system ID", () => {
+    const arns = fsxSnapshotArns("fsvol-0123456789abcdef0", HERE);
+    expect(arns).toEqual([`${P}:snapshot/fsvol-0123456789abcdef0/*`]);
+    expect(arns[0]).not.toContain("fs-0123");
+  });
+  it("follows the deployment's partition, Region and account", () => {
+    const other: Deployment = { partition: "aws-us-gov", region: "us-gov-west-1", account: "210987654321" };
+    expect(fsxVolumeArns(FS, other)[0]).toBe(`arn:aws-us-gov:fsx:us-gov-west-1:210987654321:volume/${FS}/*`);
+  });
+});
+describe("the configured file system ID", () => {
+  it("accepts fs- and 8 or more hex digits", () => {
+    expect(fsxFileSystemIdProblem("fs-0123456789abcdef0")).toBeUndefined();
+    expect(fsxFileSystemIdProblem("fs-01234567")).toBeUndefined();
+  });
+  it("treats unset as allowed until a screen needs it", () => {
+    expect(fsxFileSystemIdProblem("")).toBeUndefined();
+    expect(fsxFileSystemIdProblem("  ")).toBeUndefined();
+  });
+  it("rejects a volume ID, a short ID and upper case", () => {
+    for (const bad of ["fsvol-0123456789abcdef0", "fs-0123456", "fs-0123456789ABCDEF0", "0123456789"]) {
+      expect(fsxFileSystemIdProblem(bad)).toContain("is not a file system ID");
+    }
   });
 });

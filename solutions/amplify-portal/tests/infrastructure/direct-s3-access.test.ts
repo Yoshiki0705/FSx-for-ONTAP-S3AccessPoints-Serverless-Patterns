@@ -20,7 +20,7 @@ import {
   directS3Problems,
   scopeS3ApArns,
 } from "../../amplify/direct-s3-access";
-import { ALL_PORTAL_GROUPS } from "../../amplify/portal-groups";
+import { ALL_PORTAL_GROUPS, PORTAL_ROLES } from "../../amplify/portal-groups";
 
 const actionsFor = (group: string): string[] =>
   DIRECT_S3_BY_GROUP.find((entry) => entry.group === group)?.actions ?? [];
@@ -96,6 +96,15 @@ describe("which group Cognito selects", () => {
 });
 
 describe("directS3Problems", () => {
+  it("declares peering-admin as a group with the same read-only grant as an ungrouped account", () => {
+    expect([...ALL_PORTAL_GROUPS]).toContain("peering-admin");
+    const entry = DIRECT_S3_BY_GROUP.find((e) => e.group === "peering-admin");
+    expect(entry).toBeDefined();
+    expect(entry!.actions).toEqual(S3_READ_ACTIONS);
+  });
+  it("keeps peering-admin out of the role ladder, so it grants nothing about files", () => {
+    expect([...PORTAL_ROLES] as string[]).not.toContain("peering-admin");
+  });
   it("passes on the groups the portal actually declares", () => {
     expect(directS3Problems([...ALL_PORTAL_GROUPS])).toEqual([]);
   });

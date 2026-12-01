@@ -32,6 +32,7 @@
 
 import {
   ROLE_AUDITOR,
+  ROLE_PEERING_ADMIN,
   ROLE_CONTRIBUTOR,
   ROLE_STORAGE_ADMIN,
   ROLE_VIEWER,
@@ -141,6 +142,9 @@ export const DIRECT_S3_BY_GROUP: DirectS3Grant[] = [
   { group: ROLE_VIEWER, precedence: 3, actions: S3_READ_ACTIONS },
   { group: ROLE_AUDITOR, precedence: 4, actions: S3_READ_ACTIONS },
   { group: SCOPE_INTERNAL, precedence: 5, actions: S3_READ_ACTIONS },
+  // Peering is not a data role. The entry keeps the identity pool's role selection defined
+  // for a member of this group and gives the same read-only grant as an ungrouped account.
+  { group: ROLE_PEERING_ADMIN, precedence: 6, actions: S3_READ_ACTIONS },
 ];
 
 
