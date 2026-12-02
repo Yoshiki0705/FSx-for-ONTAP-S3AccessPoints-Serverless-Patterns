@@ -157,5 +157,6 @@ solutions/amplify-portal/functions/fsx-read
 solutions/amplify-portal/functions/fsx-snapshot-write
 solutions/amplify-portal/functions/fsx-clone
 solutions/amplify-portal/functions/fsx-peer-write
+solutions/amplify-portal/functions/bucket-copy
 infrastructure/shared-backup-vault-lab
 infrastructure/fsx-native-data-management
