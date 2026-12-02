@@ -386,3 +386,86 @@ export function s3UriBucketArns(
 export function bucketAndObjects(bucketArn: string): string[] {
   return [bucketArn, `${bucketArn}/*`];
 }
+
+/** One bucket the file portal may copy to and from (screen 5). */
+export interface BucketCopyTarget {
+  bucket: string;
+  /** Key prefix the copy is confined to. Empty or absent: the whole bucket. */
+  prefix?: string;
+  label: string;
+}
+
+/** Most targets the function's policy lists. Each adds object and bucket ARNs to one policy. */
+export const MAX_BUCKET_COPY_TARGETS = 10;
+
+const BUCKET_NAME = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+
+/** A configured prefix as the function uses it: no leading slash, one trailing slash, or empty. */
+export function normalizeBucketCopyPrefix(prefix: string | undefined): string {
+  const cleaned = (prefix ?? "").trim().replace(/^\/+/, "");
+  return cleaned === "" ? "" : `${cleaned.replace(/\/+$/, "")}/`;
+}
+
+/**
+ * Whether the configured copy targets have a shape the policy and the handler accept.
+ *
+ * Refused here rather than discovered at deploy: a `*` or `?` in a prefix would be read by IAM
+ * as a wildcard and widen the grant, and a `..` segment or an empty segment names no object the
+ * handler would accept.
+ *
+ * @param targets The configured `bucketCopyTargets`.
+ * @returns The reason, or `undefined` when the list is acceptable (an empty list is).
+ */
+export function bucketCopyTargetsProblem(targets: BucketCopyTarget[]): string | undefined {
+  if (targets.length > MAX_BUCKET_COPY_TARGETS) {
+    return `bucketCopyTargets has ${targets.length} entries; at most ${MAX_BUCKET_COPY_TARGETS} are allowed`;
+  }
+  const seen = new Set<string>();
+  for (const [index, target] of targets.entries()) {
+    const where = `bucketCopyTargets[${index}]`;
+    if (!BUCKET_NAME.test(target.bucket ?? "")) {
+      return `${where}.bucket "${target.bucket}" is not a bucket name (3-63 lowercase letters, digits, dots, hyphens)`;
+    }
+    if (!(target.label ?? "").trim() || target.label.length > 40) {
+      return `${where}.label must be 1-40 characters`;
+    }
+    const prefix = normalizeBucketCopyPrefix(target.prefix);
+    if (/[*?]/.test(prefix) || prefix.includes("//") || prefix.split("/").includes("..") || prefix.length > 512) {
+      return `${where}.prefix "${target.prefix}" must not contain * or ?, an empty segment or "..", and is at most 512 characters`;
+    }
+    const identity = `${target.bucket}/${prefix}`;
+    if (seen.has(identity)) return `${where} repeats ${identity}`;
+    seen.add(identity);
+  }
+  return undefined;
+}
+
+/** What the copy function's role may touch in one configured bucket. */
+export interface BucketCopyGrant {
+  bucketArn: string;
+  /** Objects: `bucketAndObjects`' object entry for a whole bucket, `<bucket>/<prefix>*` otherwise. */
+  objectArn: string;
+  /** `<prefix>*` for the `s3:prefix` condition, or `undefined` for a whole bucket. */
+  listPrefix?: string;
+}
+
+/**
+ * The ARNs the bucket side of the copy function needs, one grant per configured target.
+ *
+ * A target without a prefix covers `bucketAndObjects`. A target with one gets the bucket ARN
+ * (for the existence check) and only the objects under the prefix, so the role cannot read or
+ * write the rest of the bucket. One grant per target, so a whole-bucket target does not widen
+ * the condition of another bucket's prefixed target.
+ *
+ * @param targets The configured, already validated, `bucketCopyTargets`.
+ * @param partition The deployment's partition.
+ */
+export function bucketCopyGrants(targets: BucketCopyTarget[], partition: string): BucketCopyGrant[] {
+  return targets.map((target) => {
+    const bucketArn = `arn:${partition}:s3:::${target.bucket}`;
+    const prefix = normalizeBucketCopyPrefix(target.prefix);
+    return prefix === ""
+      ? { bucketArn, objectArn: bucketAndObjects(bucketArn)[1] }
+      : { bucketArn, objectArn: `${bucketArn}/${prefix}*`, listPrefix: `${prefix}*` };
+  });
+}

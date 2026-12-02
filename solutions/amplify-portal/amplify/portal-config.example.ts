@@ -162,6 +162,19 @@ export interface PortalConfig {
   // Customer managed KMS key (key ARN, not an alias) that encrypts the passphrase secrets the
   // portal creates. FSx refused a secret under the AWS managed key (measured 2026-11-22).
   fsxPeerPassphraseKmsKeyArn: string;
+  // Copy between the file portal's S3 Access Points and S3 buckets (screen 5). Each entry is a
+  // bucket the portal may copy to and from; the caller picks an entry by its position and never
+  // names a bucket. Empty list: the feature is off, the function is still created but its role
+  // has no grant on any bucket, and the file explorer shows no copy action. The bucket must be
+  // in the same Region as the Access Point. A bucket with default SSE-KMS encryption also needs
+  // `kms:` permissions for the function's role, which this configuration does not add.
+  //   bucket: bucket name. prefix: optional key prefix the copy is confined to ("" = whole bucket).
+  //   label: what the UI shows.
+  bucketCopyTargets: Array<{ bucket: string; prefix?: string; label: string }>;
+  // Largest object, in GiB, that "copy to bucket" accepts. The copy runs in one Lambda invocation
+  // (15 minutes), and the largest copy measured is 6 GiB, so this is a ceiling you set, not a
+  // measured limit. A multipart copy that runs short of time stops and aborts its upload.
+  bucketCopyMaxGiBToBucket: number;
   ontapVolumeName: string;
 
   // AWS Backup recovery-point listing (#459, read-only).
@@ -770,6 +783,10 @@ export const config: PortalConfig = {
     .filter((cidr) => cidr !== ""),
   /** Key ARN for the passphrase secrets. Empty: no create. */
   fsxPeerPassphraseKmsKeyArn: process.env.FSX_PEER_PASSPHRASE_KMS_KEY_ARN || "",
+  /** Buckets the file portal may copy to and from (screen 5). Empty: the feature is off. */
+  bucketCopyTargets: [],
+  /** Size ceiling for "copy to bucket", in GiB. */
+  bucketCopyMaxGiBToBucket: 50,
 
   /** Default volume name for snapshot/lock operations */
   ontapVolumeName: process.env.ONTAP_VOLUME_NAME || "",
