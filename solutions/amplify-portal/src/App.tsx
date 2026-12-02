@@ -209,6 +209,12 @@ function App() {
   // publisher exists. Defaulting it on would show an inbox that can never fill.
   const [folderWatchEnabled, setFolderWatchEnabled] = useState(false);
   const isStorageAdmin = useStorageAdmin();
+  // A member of peering-admin alone needs access to the Resource Management section to
+  // reach the peer management panels. It is otherwise hidden because nothing else there is
+  // available to them (the panels each gate on storage-admin or peering-admin themselves),
+  // but hiding the section turns access into a support case.
+  // Read after `capabilities` so it is initialized; `isAdminOrPeer` and `isStorageAdmin`
+  // are null while the session is loading and that null propagates correctly.
   // What the server will allow this account. Read here so the sections it decides can
   // be hidden in one place; the controls inside the file explorer read it themselves.
   const capabilities = usePortalRole();
@@ -252,11 +258,12 @@ function App() {
   // grid and an authorization error from each of the twenty panels behind it.
   // `null` means the session has not resolved yet; hide it until it has rather
   // than show the section and take it away.
-  if (isStorageAdmin !== true) hiddenSections.add("resources");
+  const isAdminOrPeer = isStorageAdmin === null ? null : isStorageAdmin || (capabilities?.canManagePeers ?? false);
+  if (isAdminOrPeer !== true) hiddenSections.add("resources");
   // Analytics runs whatever SQL is typed into it, so runAthenaQuery now requires the
   // same group. Hidden here for the same reason as above: without this the section
   // stays in the sidebar and every query comes back as an authorization error.
-  if (isStorageAdmin !== true) hiddenSections.add("analytics");
+  if (isStorageAdmin !== true) hiddenSections.add("analytics"); // analytics needs storage-admin only
   // `queryAuditLog` names `auditor` and `storage-admin` once `enforceRoles` is on, and
   // the section was in the sidebar for everyone, so a viewer opened it and got an
   // authorization error. Left in place while the session is unresolved for the same
@@ -466,7 +473,7 @@ function App() {
             hash, and hiding the button alone left a non-admin on a blank page. */}
         {activeSection === "analytics" && (isStorageAdmin === true ? (
           <AthenaQueryPanel />
-        ) : isStorageAdmin === false ? <AdminOnly /> : <LoadingSkeleton />)}
+        ) : isAdminOrPeer === false ? <AdminOnly /> : <LoadingSkeleton />)}
 
         {/* Data Protection sections */}
         {activeSection === "snapshots" && <VersionHistory mode="browse" />}
@@ -475,7 +482,7 @@ function App() {
         {activeSection === "recovery" && <RecoveryPoints />}
         {/* Guarded again here, not only in the nav: the section is reachable by
             URL hash, and hiding the button alone left a non-admin on a blank page. */}
-        {activeSection === "resources" && (isStorageAdmin === true ? (
+        {activeSection === "resources" && (isAdminOrPeer === true ? (
           <ResourceManagement
             aiSettings={{ aiAgentEnabled, aiSearchEnabled }}
             onAiSettingsChange={(s) => { setAiAgentEnabled(s.aiAgentEnabled); setAiSearchEnabled(s.aiSearchEnabled); }}
