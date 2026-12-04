@@ -49,6 +49,7 @@ AwsSolutions-IAM5[Resource::arn:aws:s3:<AWS::Region>:<AWS::AccountId>:accesspoin
 # `amplify/least-privilege-arns.ts` for the ARNs that replaced the rest, and for which
 # actions were checked against the service authorization reference to establish that
 # they can carry no resource at all.
+AwsSolutions-DDB3	data/BucketCopyStatusTable/Resource
 AwsSolutions-IAM5[Resource::*]	data/ListFilesLambdaRole/DefaultPolicy/Resource
 AwsSolutions-IAM5[Resource::<FolderZipTempBucketC40AC626.Arn>/*]	data/FolderDownloadLambdaRole/Resource
 AwsSolutions-IAM5[Resource::<ThumbnailCacheBucket32BC0835.Arn>/*]	data/ThumbnailsLambdaRole/Resource

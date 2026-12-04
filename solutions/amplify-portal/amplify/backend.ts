@@ -2332,6 +2332,22 @@ for (const [index, grant] of bucketCopyGrants(bucketCopyTargetList, Aws.PARTITIO
     })
   );
 }
+// Records a copy that failed after the start action had already answered, so `copyStatus` can
+// say so. Before this the status of such a copy stayed "pending" for ever and the reason was
+// only in the function's log. Rows expire after a day (`ttl`), which is far longer than a
+// caller polls, so the table does not grow and holds nothing worth retaining or restoring.
+const bucketCopyStatusTable = new dynamodb.Table(dataStack, "BucketCopyStatusTable", {
+  partitionKey: { name: "copyId", type: dynamodb.AttributeType.STRING },
+  billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+  timeToLiveAttribute: "ttl",
+});
+bucketCopyRole.addToPolicy(
+  new iam.PolicyStatement({
+    sid: "CopyStatusRecord",
+    actions: ["dynamodb:PutItem", "dynamodb:GetItem"],
+    resources: [bucketCopyStatusTable.tableArn],
+  })
+);
 const bucketCopyFunction = new lambda.Function(dataStack, "BucketCopyFunction", {
   runtime: lambda.Runtime.PYTHON_3_13,
   architecture: lambda.Architecture.ARM_64,
@@ -2344,6 +2360,7 @@ const bucketCopyFunction = new lambda.Function(dataStack, "BucketCopyFunction", 
     GROUP_PATH_PREFIXES: JSON.stringify(groupPathPrefixes),
     BUCKET_COPY_TARGETS: JSON.stringify(bucketCopyTargetList),
     BUCKET_COPY_MAX_BYTES_TO_BUCKET: String(bucketCopyMaxGiB * 1024 ** 3),
+    BUCKET_COPY_STATUS_TABLE: bucketCopyStatusTable.tableName,
   },
   // `handler.py` imports `shared.portal_path_scope`, `shared.portal_external_policy` and
   // `shared.s3ap_helper`. Without the layer the function fails at import.
@@ -2353,7 +2370,8 @@ const bucketCopyFunction = new lambda.Function(dataStack, "BucketCopyFunction", 
   description: "Copies files between the portal's S3 Access Points and configured S3 buckets",
 });
 // A copy that failed is not retried by Lambda: a second run would start a second multipart
-// upload of the same object. The failure is in the audit log.
+// upload of the same object. The failure is in the audit log and, for `copyStatus`, in the
+// status table.
 bucketCopyFunction.configureAsyncInvoke({ retryAttempts: 0 });
 // The start action invokes this function asynchronously. A separate policy, not
 // addToRolePolicy: the role's own policy depends on the function's ARN here, and the function

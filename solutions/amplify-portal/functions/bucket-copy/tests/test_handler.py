@@ -38,6 +38,7 @@ class FakeS3:
         self.objects: dict[tuple[str, str], dict[str, Any]] = {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.fail_part: int | None = None
+        self.fail_copy: Exception | None = None
 
     def put(self, bucket: str, key: str, size: int, **extra: Any) -> None:
         self.objects[(bucket, key)] = {
@@ -58,6 +59,8 @@ class FakeS3:
 
     def copy_object(self, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(("copy_object", kwargs))
+        if self.fail_copy:
+            raise self.fail_copy
         source = kwargs["CopySource"]
         self.objects[(kwargs["Bucket"], kwargs["Key"])] = dict(self.objects[(source["Bucket"], source["Key"])])
         return {}
@@ -118,6 +121,34 @@ def s3(monkeypatch: pytest.MonkeyPatch) -> FakeS3:
 def fake_lambda(monkeypatch: pytest.MonkeyPatch) -> FakeLambda:
     fake = FakeLambda()
     monkeypatch.setattr(handler, "_lambda_client", lambda: fake)
+    return fake
+
+
+class FakeDynamo:
+    """A DynamoDB client over a dict, for the record of a failed copy."""
+
+    def __init__(self) -> None:
+        self.items: dict[str, dict[str, Any]] = {}
+        self.fail = False
+
+    def put_item(self, TableName: str, Item: dict[str, Any]) -> dict[str, Any]:  # noqa: N803 - boto3's names
+        if self.fail:
+            raise _client_error("ProvisionedThroughputExceededException", "PutItem")
+        self.items[Item["copyId"]["S"]] = Item
+        return {}
+
+    def get_item(self, TableName: str, Key: dict[str, Any], ConsistentRead: bool = False) -> dict[str, Any]:  # noqa: N803
+        if self.fail:
+            raise _client_error("ProvisionedThroughputExceededException", "GetItem")
+        found = self.items.get(Key["copyId"]["S"])
+        return {"Item": found} if found else {}
+
+
+@pytest.fixture
+def dynamo(monkeypatch: pytest.MonkeyPatch) -> FakeDynamo:
+    fake = FakeDynamo()
+    monkeypatch.setenv("BUCKET_COPY_STATUS_TABLE", "copy-status")
+    monkeypatch.setattr(handler, "_dynamodb_client", lambda: fake)
     return fake
 
 
@@ -433,6 +464,80 @@ def test_status_is_pending_then_done(s3: FakeS3) -> None:
     assert run(ask) == {"success": True, "state": "done", "size": 10}
     old = event("copyStatus", direction="toBucket", destinationKey="f.txt", startedAt=started + 3600, expectedSize=10)
     assert run(old)["state"] == "pending"
+
+
+def _start_and_run_a_failing_copy(s3: FakeS3, fake_lambda: FakeLambda) -> str:
+    """Start a copy to the Access Point, then run its asynchronous half with the write denied."""
+    s3.put(BUCKET, "exports/in.txt", 10)
+    started = run(event("copyFromBucket", sourceKey="in.txt", destinationKey="team-a/in.txt", execute=False))
+    payload = json.loads(fake_lambda.invocations[0]["Payload"])
+    assert payload["copyId"] == started["copyId"]
+    s3.fail_copy = _client_error("AccessDenied", "CopyObject")
+    assert run(payload)["code"] == "COPY_FAILED"
+    return started["copyId"]
+
+
+def test_a_failed_asynchronous_copy_is_reported_as_failed(
+    s3: FakeS3, fake_lambda: FakeLambda, dynamo: FakeDynamo
+) -> None:
+    copy_id = _start_and_run_a_failing_copy(s3, fake_lambda)
+    ask = event(
+        "copyStatus",
+        direction="fromBucket",
+        destinationKey="team-a/in.txt",
+        copyId=copy_id,
+        startedAt=0,
+        expectedSize=10,
+    )
+    result = run(ask)
+    assert result["state"] == "failed" and result["code"] == "COPY_FAILED" and "AccessDenied" in result["error"]
+    assert dynamo.items[copy_id]["ttl"]["N"].isdigit()
+
+
+def test_another_users_failure_is_not_returned(s3: FakeS3, fake_lambda: FakeLambda, dynamo: FakeDynamo) -> None:
+    copy_id = _start_and_run_a_failing_copy(s3, fake_lambda)
+    ask = event(
+        "copyStatus",
+        direction="fromBucket",
+        destinationKey="team-a/in.txt",
+        copyId=copy_id,
+        userId="bob",
+        startedAt=0,
+        expectedSize=10,
+    )
+    assert run(ask)["state"] == "pending"
+
+
+def test_a_copy_id_that_is_not_one_the_start_returns_is_ignored(s3: FakeS3, dynamo: FakeDynamo) -> None:
+    dynamo.items["x"] = {"copyId": {"S": "x"}, "userId": {"S": "alice"}, "state": {"S": "failed"}}
+    ask = event(
+        "copyStatus", direction="fromBucket", destinationKey="team-a/in.txt", copyId="x", startedAt=0, expectedSize=10
+    )
+    assert run(ask)["state"] == "pending"
+
+
+def test_a_failure_that_cannot_be_recorded_does_not_hide_the_copy_failure(
+    s3: FakeS3, fake_lambda: FakeLambda, dynamo: FakeDynamo
+) -> None:
+    dynamo.fail = True
+    s3.put(BUCKET, "exports/in.txt", 10)
+    run(event("copyFromBucket", sourceKey="in.txt", destinationKey="team-a/in.txt", execute=False))
+    payload = json.loads(fake_lambda.invocations[0]["Payload"])
+    s3.fail_copy = _client_error("AccessDenied", "CopyObject")
+    assert run(payload)["code"] == "COPY_FAILED"
+
+
+def test_without_a_status_table_a_failed_copy_stays_pending(s3: FakeS3, fake_lambda: FakeLambda) -> None:
+    copy_id = _start_and_run_a_failing_copy(s3, fake_lambda)
+    ask = event(
+        "copyStatus",
+        direction="fromBucket",
+        destinationKey="team-a/in.txt",
+        copyId=copy_id,
+        startedAt=0,
+        expectedSize=10,
+    )
+    assert run(ask)["state"] == "pending"
 
 
 def test_status_applies_the_boundary_to_the_access_point_key(s3: FakeS3) -> None:

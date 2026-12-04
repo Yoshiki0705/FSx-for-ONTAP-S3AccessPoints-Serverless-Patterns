@@ -1391,3 +1391,21 @@ describe("FSx peer write function", () => {
     expect(backendSource).toContain("fsxPeerConfigProblem({");
   });
 });
+
+describe("Bucket copy failure record", () => {
+  const start = backendSource.indexOf('const bucketCopyStatusTable = new dynamodb.Table');
+  const end = backendSource.indexOf('api.addLambdaDataSource("BucketCopyLambdaDataSource"');
+  const block = backendSource.slice(start, end).replace(/\/\/.*$/gm, "");
+  it("keeps the record for a day only: a time-to-live column and no retained removal policy", () => {
+    expect(block).toContain('timeToLiveAttribute: "ttl"');
+    expect(block).not.toContain("RETAIN");
+  });
+  it("lets the function read and write that one table and nothing else in DynamoDB", () => {
+    expect(block).toContain('actions: ["dynamodb:PutItem", "dynamodb:GetItem"]');
+    expect(block).toContain("resources: [bucketCopyStatusTable.tableArn]");
+    expect(block.match(/dynamodb:[A-Za-z]+/g)).toEqual(["dynamodb:PutItem", "dynamodb:GetItem"]);
+  });
+  it("hands the table name to the function", () => {
+    expect(block).toContain("BUCKET_COPY_STATUS_TABLE: bucketCopyStatusTable.tableName");
+  });
+});
