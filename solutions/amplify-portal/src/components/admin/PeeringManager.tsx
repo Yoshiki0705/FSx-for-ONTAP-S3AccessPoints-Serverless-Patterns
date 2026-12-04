@@ -48,7 +48,7 @@ type Tab = "cluster" | "svm" | "lifs";
  * intercluster LIFs, creating the relationship, exchanging the passphrase, and
  * accepting it on the other side.
  */
-export function PeeringManager() {
+export function PeeringManager({ fsxOnly = false }: { fsxOnly?: boolean } = {}) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<Tab>("cluster");
   const [actionError, setActionError] = useState<string | null>(null);
@@ -89,11 +89,15 @@ export function PeeringManager() {
   // cached list immediately instead of refetching from scratch.
   const {
     data: peering,
+    // query-gate-checked: fsxOnly returns before `loading` is read, so a shut gate is never shown as loading
     isPending: loading,
     error: queryError,
     refetch,
   } = useQuery({
     queryKey: ["admin", "peering", tab],
+    // The ONTAP REST views need storage-admin. An account that only holds peering-admin
+    // gets an empty list back, which read as "no peers" next to the six the FSx API shows.
+    enabled: !fsxOnly,
     queryFn: async () => {
       // Written out per branch: a computed action name is unreadable to the
       // parameter check and bypasses the per-action parameter type.
@@ -153,6 +157,13 @@ export function PeeringManager() {
 
   const healthyLifs = lifs.filter((l) => l.enabled && l.state === "up").length;
 
+  if (fsxOnly) {
+    return (
+      <div className="peering-manager">
+        <FsxPeerManager />
+      </div>
+    );
+  }
   return (
     <div className="peering-manager">
       <div className="lu-tabs">
