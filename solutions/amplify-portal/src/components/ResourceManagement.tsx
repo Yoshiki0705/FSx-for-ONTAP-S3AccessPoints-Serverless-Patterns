@@ -154,7 +154,7 @@ export function ResourceManagement({ aiSettings, onAiSettingsChange, peeringOnly
           <h2><Icon name="link" className="icon-lead" />{t("rmPeering")}</h2>
         </div>
         <div className="rm-detail-content">
-          <PeeringManager />
+          <PeeringManager fsxOnly />
         </div>
       </div>
     );
