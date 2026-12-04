@@ -39,6 +39,8 @@ Environment:
     S3_AP_ALIAS, GROUP_AP_MAPPING, GROUP_PATH_PREFIXES: the same values ``list-files`` reads.
     BUCKET_COPY_TARGETS: JSON list of ``{"bucket", "prefix", "label"}``. Empty: the feature is off.
     BUCKET_COPY_MAX_BYTES_TO_BUCKET: refusal threshold for ``copyToBucket``.
+    BUCKET_COPY_STATUS_TABLE: DynamoDB table that records a copy that failed, so ``copyStatus``
+        can say so. Empty: a failed copy is only in the audit log and its status stays ``pending``.
 
 Audit: every attempt writes one JSON log line with ``userId``, ``invokedVia`` (set by the
 AppSync resolver), ``action``, ``source``, ``destination`` and ``outcome``. A call that did
@@ -51,6 +53,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import secrets
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -91,6 +95,10 @@ ARCHIVE_STATUSES = ("ARCHIVE_ACCESS", "DEEP_ARCHIVE_ACCESS")
 # A start returns the time it accepted the copy; status counts an object as the copy's
 # result when it was written after that, less this much clock difference between the two.
 STATUS_CLOCK_TOLERANCE_SECONDS = 5
+
+# How long the record of a failed copy is kept. The caller polls for minutes, not days.
+STATUS_RECORD_TTL_SECONDS = 24 * 60 * 60
+_COPY_ID = re.compile(r"^[0-9a-f]{32}$")
 
 ACTIONS = ("listTargets", "copyToBucket", "copyFromBucket", "copyStatus")
 _COPY_ACTIONS = ("copyToBucket", "copyFromBucket")
@@ -170,6 +178,74 @@ def _helper(bucket: str) -> S3ApHelper:
 def _lambda_client() -> Any:
     """The Lambda client used to start the asynchronous copy. A function so tests replace it."""
     return boto3.client("lambda")
+
+
+def _status_table() -> str:
+    """The failure-record table name, read when used so tests can set it."""
+    return os.environ.get("BUCKET_COPY_STATUS_TABLE", "")
+
+
+def _dynamodb_client() -> Any:
+    """The DynamoDB client for the failure record. A function so tests replace it."""
+    return boto3.client("dynamodb")
+
+
+def _record_failure(event: dict[str, Any], code: str, message: str) -> None:
+    """Record that an asynchronous copy failed, so ``copyStatus`` can report it.
+
+    Without this a failed copy leaves nothing at the destination and the status stays
+    ``pending`` for ever. A failure to write the record is logged and not raised: the copy has
+    already failed and the audit line carries the reason.
+    """
+    copy_id = event.get("copyId")
+    table = _status_table()
+    if not table or not isinstance(copy_id, str) or not _COPY_ID.match(copy_id):
+        return
+    try:
+        _dynamodb_client().put_item(
+            TableName=table,
+            Item={
+                "copyId": {"S": copy_id},
+                "userId": {"S": str(event.get("userId") or "")},
+                "state": {"S": "failed"},
+                "code": {"S": code},
+                "error": {"S": message[:1000]},
+                "ttl": {"N": str(int(_now()) + STATUS_RECORD_TTL_SECONDS)},
+            },
+        )
+    except Exception as error:  # noqa: BLE001 - never mask the copy's own failure
+        logger.warning("could not record the failed copy %s: %s", copy_id, type(error).__name__)
+
+
+def _read_failure(event: dict[str, Any]) -> dict[str, Any] | None:
+    """The failure recorded for ``copyId`` if it belongs to the caller, else None.
+
+    Another user's record is not returned, and a lookup that fails is the same as no record:
+    the destination check that follows still answers.
+    """
+    copy_id = event.get("copyId")
+    table = _status_table()
+    if not table or not isinstance(copy_id, str) or not _COPY_ID.match(copy_id):
+        return None
+    try:
+        item = (
+            _dynamodb_client()
+            .get_item(TableName=table, Key={"copyId": {"S": copy_id}}, ConsistentRead=True)
+            .get("Item")
+        )
+    except Exception as error:  # noqa: BLE001
+        logger.warning("could not read the copy record %s: %s", copy_id, type(error).__name__)
+        return None
+    if not item or item.get("userId", {}).get("S") != str(event.get("userId") or ""):
+        return None
+    if item.get("state", {}).get("S") != "failed":
+        return None
+    return {
+        "success": True,
+        "state": "failed",
+        "code": item.get("code", {}).get("S", "COPY_FAILED"),
+        "error": item.get("error", {}).get("S", "The copy failed"),
+    }
 
 
 def _audit(event: dict[str, Any], action: str, source: str, destination: str, outcome: str, **detail: object) -> None:
@@ -401,11 +477,12 @@ def _start(event: dict[str, Any], context: Any) -> dict[str, Any]:
     except Refusal as refusal:
         _audit(event, action, str(event.get("sourceKey")), str(event.get("destinationKey")), f"refused:{refusal.code}")
         return _refusal_response(refusal)
+    copy_id = secrets.token_hex(16)
     try:
         _lambda_client().invoke(
             FunctionName=getattr(context, "function_name", "") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME", ""),
             InvocationType="Event",
-            Payload=json.dumps({**event, "execute": True}).encode("utf-8"),
+            Payload=json.dumps({**event, "execute": True, "copyId": copy_id}).encode("utf-8"),
         )
     except Exception as error:  # noqa: BLE001 - reported to the caller and the audit line
         code = getattr(error, "response", {}).get("Error", {}).get("Code", type(error).__name__)
@@ -420,6 +497,7 @@ def _start(event: dict[str, Any], context: Any) -> dict[str, Any]:
         "api": plan.api,
         "parts": plan.parts,
         "startedAt": _now(),
+        "copyId": copy_id,
     }
 
 
@@ -439,6 +517,7 @@ def _run(event: dict[str, Any], context: Any) -> dict[str, Any]:
         plan = plan_copy(event)
     except Refusal as refusal:
         _audit(event, action, str(event.get("sourceKey")), str(event.get("destinationKey")), f"refused:{refusal.code}")
+        _record_failure(event, refusal.code, refusal.message)
         return _refusal_response(refusal)
     remaining = getattr(context, "get_remaining_time_in_millis", None)
     try:
@@ -459,7 +538,12 @@ def _run(event: dict[str, Any], context: Any) -> dict[str, Any]:
             f"error:{error.error_code or 'Unknown'}",
             size=plan.size,
         )
+        _record_failure(event, "COPY_FAILED", str(error))
         return {"success": False, "code": "COPY_FAILED", "error": str(error)}
+    except Exception as error:  # noqa: BLE001 - an asynchronous run has no caller to raise to
+        _audit(event, action, plan.source_uri, plan.destination_uri, f"error:{type(error).__name__}", size=plan.size)
+        _record_failure(event, "COPY_FAILED", f"The copy failed unexpectedly: {type(error).__name__}")
+        return {"success": False, "code": "COPY_FAILED", "error": "The copy failed unexpectedly"}
     _audit(event, action, plan.source_uri, plan.destination_uri, "completed", size=plan.size, api=result["api"])
     return {
         "success": True,
@@ -475,7 +559,9 @@ def _status(event: dict[str, Any]) -> dict[str, Any]:
 
     A multipart copy creates its object only at ``CompleteMultipartUpload``, so an object
     written after ``startedAt`` with the expected size is the copy's result. A copy that
-    failed leaves nothing, so this stays ``pending``; the reason is in the audit log.
+    failed leaves nothing at the destination, so the failure is recorded under the ``copyId``
+    the start returned and reported here as ``failed``. Without a ``copyId``, or when the
+    record cannot be read, a failed copy stays ``pending`` and the reason is in the audit log.
     """
     groups = event.get("groups")
     groups = groups if isinstance(groups, list) else []
@@ -483,6 +569,9 @@ def _status(event: dict[str, Any]) -> dict[str, Any]:
         if is_external(groups):
             raise Refusal("EXTERNAL", "Copying to or from a bucket is not available to external users")
         _, target = _target(event)
+        failure = _read_failure(event)
+        if failure is not None:
+            return failure
         if event.get("direction") == "toBucket":
             bucket, key = target["bucket"], _bucket_key(target, event.get("destinationKey"), "destinationKey")
         else:

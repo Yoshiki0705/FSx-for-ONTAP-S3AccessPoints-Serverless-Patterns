@@ -1183,12 +1183,14 @@ export interface FsxPeerWriteActionParams {
 /** Actions of functions/bucket-copy, reached by `bucketCopyMutation`. */
 export interface BucketCopyActionParams {
   copyFromBucket: {
+    copyId?: string;
     destinationKey?: string;
     overwrite?: true;
     sourceKey?: string;
     targetIndex?: number;
   };
   copyStatus: {
+    copyId?: string;
     destinationKey?: string;
     direction?: string;
     expectedSize?: number;
@@ -1198,12 +1200,14 @@ export interface BucketCopyActionParams {
     targetIndex?: number;
   };
   copyToBucket: {
+    copyId?: string;
     destinationKey?: string;
     overwrite?: true;
     sourceKey?: string;
     targetIndex?: number;
   };
   listTargets: {
+    copyId?: string;
     destinationKey?: string;
     overwrite?: true;
     sourceKey?: string;
