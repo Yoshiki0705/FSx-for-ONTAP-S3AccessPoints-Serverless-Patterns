@@ -64,6 +64,11 @@ interface PanelDef {
 interface ResourceManagementProps {
   aiSettings?: { aiAgentEnabled: boolean; aiSearchEnabled: boolean };
   onAiSettingsChange?: (settings: { aiAgentEnabled: boolean; aiSearchEnabled: boolean }) => void;
+  /**
+   * The account belongs to peering-admin but not storage-admin. Every other panel would
+   * answer with an authorization error, so only the peering panel is shown.
+   */
+  peeringOnly?: boolean;
 }
 
 /**
@@ -88,7 +93,7 @@ function readRedirectPanel(): AdminPanel | null {
  *
  * All operations require the "storage-admin" Cognito group.
  */
-export function ResourceManagement({ aiSettings, onAiSettingsChange }: ResourceManagementProps) {
+export function ResourceManagement({ aiSettings, onAiSettingsChange, peeringOnly = false }: ResourceManagementProps) {
   const { t } = useTranslation();
   // Auto-open sub-panel if redirected from Lock panel. Reading the handoff in
   // the initialiser means the first render already shows the right panel; an
@@ -142,6 +147,18 @@ export function ResourceManagement({ aiSettings, onAiSettingsChange }: ResourceM
     { key: "services", label: t("rmCatServices"), icon: "bot" },
   ] as const;
 
+  if (peeringOnly) {
+    return (
+      <div className="resource-management">
+        <div className="rm-detail-header">
+          <h2><Icon name="link" className="icon-lead" />{t("rmPeering")}</h2>
+        </div>
+        <div className="rm-detail-content">
+          <PeeringManager />
+        </div>
+      </div>
+    );
+  }
   // Render the detail panel when one is selected
   if (activePanel) {
     const current = panels.find(p => p.id === activePanel);

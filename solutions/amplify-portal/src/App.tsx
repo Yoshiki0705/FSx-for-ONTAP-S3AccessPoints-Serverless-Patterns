@@ -252,7 +252,10 @@ function App() {
   // grid and an authorization error from each of the twenty panels behind it.
   // `null` means the session has not resolved yet; hide it until it has rather
   // than show the section and take it away.
-  if (isStorageAdmin !== true) hiddenSections.add("resources");
+  // A member of peering-admin alone reaches Resource Management to manage peers; the
+  // section then shows the peering panel only. `null` while the session is loading.
+  const isAdminOrPeer = isStorageAdmin === null ? null : isStorageAdmin || (capabilities?.canManagePeers ?? false);
+  if (isAdminOrPeer !== true) hiddenSections.add("resources");
   // Analytics runs whatever SQL is typed into it, so runAthenaQuery now requires the
   // same group. Hidden here for the same reason as above: without this the section
   // stays in the sidebar and every query comes back as an authorization error.
@@ -475,8 +478,9 @@ function App() {
         {activeSection === "recovery" && <RecoveryPoints />}
         {/* Guarded again here, not only in the nav: the section is reachable by
             URL hash, and hiding the button alone left a non-admin on a blank page. */}
-        {activeSection === "resources" && (isStorageAdmin === true ? (
+        {activeSection === "resources" && (isAdminOrPeer === true ? (
           <ResourceManagement
+            peeringOnly={isStorageAdmin !== true}
             aiSettings={{ aiAgentEnabled, aiSearchEnabled }}
             onAiSettingsChange={(s) => { setAiAgentEnabled(s.aiAgentEnabled); setAiSearchEnabled(s.aiSearchEnabled); }}
           />
