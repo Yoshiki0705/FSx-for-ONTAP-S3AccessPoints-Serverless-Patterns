@@ -7152,6 +7152,7 @@ button[type="submit"]:disabled {
 }
 
 .fl-new-folder-panel input,
+.fl-copy-move-panel select,
 .fl-copy-move-panel input {
   width: 100%;
   padding: 0.35rem 0.5rem;
@@ -7339,3 +7340,43 @@ button[type="submit"]:disabled {
 .ft-check { display: flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; }
 .ft-file-input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .ai-panel-tools { display: flex; flex-wrap: wrap; gap: 0.4rem; padding: 0.5rem 0.75rem; }
+
+/* Copies between the Access Point and a configured bucket: one line each, newest first. */
+.bucket-copy-jobs {
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+  font-size: 0.85rem;
+}
+
+.bucket-copy-job {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.6rem;
+  margin-bottom: 0.25rem;
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+
+.bucket-copy-job.done {
+  border-color: var(--color-success);
+}
+
+.bucket-copy-job.failed,
+.bucket-copy-job.timeout {
+  border-color: var(--color-error);
+}
+
+.bucket-copy-job-line {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.bucket-copy-job-error {
+  flex-basis: 100%;
+  color: var(--color-error-text);
+  overflow-wrap: anywhere;
+}
