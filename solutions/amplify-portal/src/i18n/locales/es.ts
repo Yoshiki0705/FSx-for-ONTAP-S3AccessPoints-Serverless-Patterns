@@ -2405,4 +2405,13 @@ arpResponseSweepNote: "Los bloqueos se levantan por sí solos al vencer el plazo
   bcFailed: "Fallida",
   bcTimeout: "No se confirmó el final en 15 minutos. La copia puede seguir en curso",
   bcDismiss: "Cerrar esta línea",
+  bcBrowse: "Elegir en el bucket",
+  bcBrowseHide: "Cerrar el selector",
+  bcRoot: "Raíz del bucket",
+  bcUp: "Subir un nivel",
+  bcLoading: "Cargando",
+  bcListFailed: "No se pudo cargar la lista",
+  bcListEmpty: "Esta carpeta está vacía",
+  bcArchived: "Archivado (restaurar primero)",
+  bcLoadMore: "Cargar más",
 };

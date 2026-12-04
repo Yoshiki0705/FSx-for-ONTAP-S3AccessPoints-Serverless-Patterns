@@ -294,6 +294,62 @@ class S3ApHelper:
 
         return all_objects
 
+    def list_page(
+        self,
+        prefix: str = "",
+        delimiter: str = "/",
+        max_keys: int = 200,
+        continuation_token: str | None = None,
+    ) -> dict:
+        """One page of a folder-style listing: objects directly under ``prefix`` and its sub-folders.
+
+        Unlike :meth:`list_objects`, this does not follow the pagination: a caller that shows
+        a folder asks for one page and keeps the token for the next.
+
+        Args:
+            prefix: Folder to list, empty or ending in the delimiter.
+            delimiter: Separator that groups deeper keys into sub-folders.
+            max_keys: Most entries in the page (objects and sub-folders together).
+            continuation_token: ``next_token`` of the previous page.
+
+        Returns:
+            dict with ``objects`` (``Key``, ``Size``, ``LastModified`` as ISO text,
+            ``StorageClass``), ``prefixes`` (sub-folder keys, full) and ``next_token``
+            (None on the last page).
+
+        Raises:
+            S3ApHelperError: If the S3 call fails.
+        """
+        kwargs: dict = {"Bucket": self.bucket_param, "MaxKeys": max_keys, "Delimiter": delimiter}
+        if prefix:
+            kwargs["Prefix"] = prefix
+        if continuation_token:
+            kwargs["ContinuationToken"] = continuation_token
+        try:
+            response = self._s3_client.list_objects_v2(**kwargs)
+        except ClientError as e:
+            error_code = e.response.get("Error", {}).get("Code", "Unknown")
+            raise S3ApHelperError(
+                f"Failed to list '{prefix}' in '{self._access_point}': {e}",
+                error_code=error_code,
+            ) from e
+        objects = [
+            {
+                "Key": obj["Key"],
+                "Size": obj["Size"],
+                "LastModified": obj["LastModified"].isoformat()
+                if hasattr(obj["LastModified"], "isoformat")
+                else str(obj["LastModified"]),
+                "StorageClass": obj.get("StorageClass", "STANDARD"),
+            }
+            for obj in response.get("Contents", [])
+        ]
+        return {
+            "objects": objects,
+            "prefixes": [p["Prefix"] for p in response.get("CommonPrefixes", [])],
+            "next_token": response.get("NextContinuationToken") if response.get("IsTruncated") else None,
+        }
+
     def get_object(self, key: str) -> dict:
         """オブジェクト取得
 

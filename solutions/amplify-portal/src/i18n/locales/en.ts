@@ -2437,4 +2437,13 @@ arpResponseSweepNote: "Blocks lift themselves once their expiry passes. To lift 
   bcFailed: "Failed",
   bcTimeout: "Completion was not confirmed within 15 minutes. The copy may still be running",
   bcDismiss: "Dismiss this line",
+  bcBrowse: "Choose from the bucket",
+  bcBrowseHide: "Close the chooser",
+  bcRoot: "Top of the bucket",
+  bcUp: "Up one level",
+  bcLoading: "Loading",
+  bcListFailed: "The list could not be loaded",
+  bcListEmpty: "Nothing in this folder",
+  bcArchived: "Archived (restore first)",
+  bcLoadMore: "Load more",
 };

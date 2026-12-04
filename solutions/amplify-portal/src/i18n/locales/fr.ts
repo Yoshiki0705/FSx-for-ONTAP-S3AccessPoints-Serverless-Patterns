@@ -2406,4 +2406,13 @@ arpResponseSweepNote: "Les blocages se lèvent d'eux-mêmes à l'échéance. Pou
   bcFailed: "Échec",
   bcTimeout: "La fin n'a pas été confirmée en 15 minutes. La copie peut encore être en cours",
   bcDismiss: "Fermer cette ligne",
+  bcBrowse: "Choisir dans le bucket",
+  bcBrowseHide: "Fermer le sélecteur",
+  bcRoot: "Racine du bucket",
+  bcUp: "Remonter d'un niveau",
+  bcLoading: "Chargement",
+  bcListFailed: "La liste n'a pas pu être chargée",
+  bcListEmpty: "Ce dossier est vide",
+  bcArchived: "Archivé (à restaurer d'abord)",
+  bcLoadMore: "Charger la suite",
 };

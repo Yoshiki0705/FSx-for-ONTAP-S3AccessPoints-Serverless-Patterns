@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const bucketCopyMutate = vi.fn();
 vi.mock("../../src/lib/dispatch", () => ({
@@ -25,7 +26,12 @@ const ACCEPTED = {
   copyId: COPY_ID,
 };
 
-const ui = (node: React.ReactElement) => render(<I18nProvider>{node}</I18nProvider>);
+const ui = (node: React.ReactElement) =>
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <I18nProvider>{node}</I18nProvider>
+    </QueryClientProvider>
+  );
 const button = (name: string) => screen.getByRole("button", { name });
 const field = (label: string) => screen.getByLabelText(label);
 
@@ -173,5 +179,98 @@ describe("BucketCopyJobs", () => {
     ui(<BucketCopyJobs jobs={[job({})]} onDismiss={onDismiss} />);
     fireEvent.click(button(t.bcDismiss));
     expect(onDismiss).toHaveBeenCalledWith(COPY_ID);
+  });
+});
+
+
+describe("choosing the object to bring in", () => {
+  beforeEach(() => bucketCopyMutate.mockReset());
+
+  const listing = (over: Record<string, unknown>) => ({
+    success: true,
+    folders: [],
+    files: [],
+    nextToken: null,
+    ...over,
+  });
+  const openPicker = () => {
+    ui(<BucketCopyFromButton currentPrefix="reports/" targets={TARGETS} onStarted={vi.fn()} />);
+    fireEvent.click(button(t.bcFromBucket));
+    fireEvent.click(button(t.bcBrowse));
+  };
+
+  it("lists the top of the chosen bucket by index and puts a picked file's key in the field", async () => {
+    bucketCopyMutate.mockResolvedValue(
+      listing({
+        folders: ["inbox/"],
+        files: [{ key: "a.txt", size: 2048, lastModified: null, storageClass: "STANDARD" }],
+      })
+    );
+    openPicker();
+    expect(await screen.findByText("inbox/")).toBeTruthy();
+    expect(bucketCopyMutate).toHaveBeenCalledWith({
+      action: "listBucketObjects",
+      params: { targetIndex: 0, prefix: "" },
+    });
+    fireEvent.click(screen.getByText("a.txt"));
+    expect((field(t.bcKeyFrom) as HTMLInputElement).value).toBe("a.txt");
+    // The chooser closes once something is picked.
+    expect(screen.queryByText("2.0 KB")).toBeNull();
+  });
+
+  it("opens a folder, shows names without the folder and goes back up", async () => {
+    bucketCopyMutate.mockResolvedValueOnce(listing({ folders: ["inbox/"] }));
+    bucketCopyMutate.mockResolvedValueOnce(
+      listing({ files: [{ key: "inbox/in.txt", size: 5, lastModified: null, storageClass: "STANDARD" }] })
+    );
+    bucketCopyMutate.mockResolvedValue(listing({ folders: ["inbox/"] }));
+    openPicker();
+    fireEvent.click(await screen.findByText("inbox/"));
+    expect(await screen.findByText("in.txt")).toBeTruthy();
+    expect(bucketCopyMutate).toHaveBeenLastCalledWith({
+      action: "listBucketObjects",
+      params: { targetIndex: 0, prefix: "inbox/" },
+    });
+    fireEvent.click(button(t.bcUp));
+    expect(await screen.findByText("inbox/")).toBeTruthy();
+  });
+
+  it("shows an archived file but does not let it be picked", async () => {
+    bucketCopyMutate.mockResolvedValue(
+      listing({ files: [{ key: "old.txt", size: 1, lastModified: null, storageClass: "GLACIER" }] })
+    );
+    openPicker();
+    const item = (await screen.findByText("old.txt")).closest("button") as HTMLButtonElement;
+    expect(item.disabled).toBe(true);
+    expect(screen.getAllByText(t.bcArchived).length).toBeGreaterThan(0);
+  });
+
+  it("asks for the next page with the token", async () => {
+    bucketCopyMutate.mockResolvedValueOnce(
+      listing({ files: [{ key: "a.txt", size: 1, lastModified: null, storageClass: "STANDARD" }], nextToken: "tok" })
+    );
+    bucketCopyMutate.mockResolvedValueOnce(
+      listing({ files: [{ key: "b.txt", size: 1, lastModified: null, storageClass: "STANDARD" }] })
+    );
+    openPicker();
+    fireEvent.click(await screen.findByRole("button", { name: t.bcLoadMore }));
+    expect(await screen.findByText("b.txt")).toBeTruthy();
+    expect(bucketCopyMutate).toHaveBeenLastCalledWith({
+      action: "listBucketObjects",
+      params: { targetIndex: 0, prefix: "", continuationToken: "tok" },
+    });
+    expect(screen.queryByRole("button", { name: t.bcLoadMore })).toBeNull();
+  });
+
+  it("says so when the list cannot be loaded, and when the folder is empty", async () => {
+    bucketCopyMutate.mockResolvedValueOnce({ success: false, code: "LIST_FAILED", error: "AccessDenied" });
+    openPicker();
+    expect(await screen.findByText(new RegExp(`${t.bcListFailed}: AccessDenied`))).toBeTruthy();
+  });
+
+  it("says when the folder is empty", async () => {
+    bucketCopyMutate.mockResolvedValue(listing({}));
+    openPicker();
+    expect(await screen.findByText(t.bcListEmpty)).toBeTruthy();
   });
 });

@@ -14,7 +14,7 @@ import { useState } from "react";
 import { bucketCopyMutate } from "../lib/dispatch";
 import { useTranslation } from "../i18n";
 import { Icon } from "./Icon";
-import type { BucketCopyTarget, CopyJob, NewCopyJob } from "../hooks/useBucketCopy";
+import { useBucketListing, type BucketCopyTarget, type BucketObject, type CopyJob, type NewCopyJob } from "../hooks/useBucketCopy";
 
 interface StartResponse {
   success?: boolean;
@@ -190,6 +190,90 @@ export function BucketCopyToButton({ fileKey, fileName, targets, onStarted }: To
   );
 }
 
+const ARCHIVE_CLASSES = ["GLACIER", "DEEP_ARCHIVE"];
+
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+/**
+ * Folders and files of one configured bucket, to pick the object to bring in.
+ *
+ * Keys are relative to the target's prefix, which is what the copy takes, so a picked file's key
+ * goes into the key field as it is. A file in an archive storage class is shown but cannot be
+ * picked: the copy would be refused until it is restored in the bucket.
+ */
+export function BucketObjectPicker({
+  targetIndex,
+  onPick,
+}: {
+  targetIndex: number;
+  onPick: (key: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [folder, setFolder] = useState("");
+  const listing = useBucketListing(targetIndex, folder, true);
+  const pages = listing.data?.pages ?? [];
+  const folders = pages.flatMap((page) => page.folders ?? []);
+  const files: BucketObject[] = pages.flatMap((page) => page.files ?? []);
+  const parent = folder.replace(/[^/]+\/$/, "");
+  return (
+    <div className="bucket-picker">
+      <div className="bucket-picker-path">
+        <code>{`${t("bcRoot")}${folder ? ` / ${folder}` : ""}`}</code>
+        {folder && (
+          <button className="rm-btn-sm" onClick={() => setFolder(parent)}>
+            {t("bcUp")}
+          </button>
+        )}
+      </div>
+      {listing.isPending && <p className="rm-hint">{t("bcLoading")}</p>}
+      {listing.error && (
+        <div className="error-message">
+          {t("bcListFailed")}: {listing.error.message}
+        </div>
+      )}
+      {listing.data && folders.length === 0 && files.length === 0 && <p className="rm-hint">{t("bcListEmpty")}</p>}
+      <ul className="bucket-picker-list">
+        {folders.map((name) => (
+          <li key={name}>
+            <button className="bucket-picker-item" onClick={() => setFolder(name)}>
+              <Icon name="folder" className="icon-lead" />
+              {name.slice(folder.length)}
+            </button>
+          </li>
+        ))}
+        {files.map((file) => {
+          const archived = ARCHIVE_CLASSES.includes(file.storageClass);
+          return (
+            <li key={file.key}>
+              <button
+                className="bucket-picker-item"
+                onClick={() => onPick(file.key)}
+                disabled={archived}
+                title={archived ? t("bcArchived") : undefined}
+              >
+                <Icon name="file" className="icon-lead" />
+                <span>{file.key.slice(folder.length)}</span>
+                <span className="bucket-picker-size">{formatSize(file.size)}</span>
+                {archived && <span className="bucket-picker-size">{t("bcArchived")}</span>}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {listing.hasNextPage && (
+        <button className="rm-btn-sm" onClick={() => void listing.fetchNextPage()} disabled={listing.isFetchingNextPage}>
+          {t("bcLoadMore")}
+        </button>
+      )}
+    </div>
+  );
+}
+
 interface FromBucketProps extends PanelProps {
   currentPrefix: string;
 }
@@ -200,6 +284,7 @@ export function BucketCopyFromButton({ currentPrefix, targets, onStarted }: From
   const [open, setOpen] = useState(false);
   const [sourceKey, setSourceKey] = useState("");
   const [folder, setFolder] = useState(currentPrefix);
+  const [browsing, setBrowsing] = useState(false);
   const { target, targetIndex, setTargetIndex, busy, error, occupied, start } = useStart(
     "fromBucket",
     targets,
@@ -236,6 +321,19 @@ export function BucketCopyFromButton({ currentPrefix, targets, onStarted }: From
           />
           <label htmlFor="bc-from-key">{t("bcKeyFrom")}</label>
           <input id="bc-from-key" type="text" value={sourceKey} onChange={(e) => setSourceKey(e.target.value)} />
+          <button className="rm-btn-sm" onClick={() => setBrowsing((v) => !v)} aria-expanded={browsing}>
+            {browsing ? t("bcBrowseHide") : t("bcBrowse")}
+          </button>
+          {browsing && (
+            <BucketObjectPicker
+              key={targetIndex}
+              targetIndex={targetIndex}
+              onPick={(key) => {
+                setSourceKey(key);
+                setBrowsing(false);
+              }}
+            />
+          )}
           <label htmlFor="bc-from-folder">{t("bcSaveFolder")}</label>
           <input id="bc-from-folder" type="text" value={folder} onChange={(e) => setFolder(e.target.value)} />
           {!unusable && (

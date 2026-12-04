@@ -9,7 +9,7 @@
  * The copies are held in memory only. A reload forgets them, and the copy keeps running.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { bucketCopyMutate } from "../lib/dispatch";
 
 /** A configured bucket as the function shows it: label and key prefix, never the bucket name. */
@@ -175,4 +175,48 @@ export function useBucketCopyJobs(onDone?: (job: CopyJob) => void) {
   }, []);
 
   return { jobs, add, dismiss };
+}
+
+/** An object in a configured bucket, with its key relative to the target's prefix. */
+export interface BucketObject {
+  key: string;
+  size: number;
+  lastModified: string | null;
+  storageClass: string;
+}
+
+interface ListObjectsResponse {
+  success?: boolean;
+  error?: string;
+  folders?: string[];
+  files?: BucketObject[];
+  nextToken?: string | null;
+}
+
+/**
+ * A folder of a configured bucket, a page at a time.
+ *
+ * @param targetIndex Which configured bucket.
+ * @param prefix The folder, relative to the target's prefix: empty for its top, otherwise ending in `/`.
+ * @param enabled False until the picker is open, so a closed panel asks nothing.
+ */
+export function useBucketListing(targetIndex: number, prefix: string, enabled: boolean) {
+  return useInfiniteQuery({
+    queryKey: ["bucketCopy", "list", targetIndex, prefix],
+    enabled,
+    retry: false,
+    staleTime: 15_000,
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam }) => {
+      const response = await bucketCopyMutate<ListObjectsResponse>({
+        action: "listBucketObjects",
+        params: { targetIndex, prefix, ...(pageParam ? { continuationToken: pageParam } : {}) },
+      });
+      if (!response || response.error || response.success === false) {
+        throw new Error(response?.error || "The bucket could not be listed");
+      }
+      return response;
+    },
+    getNextPageParam: (last) => last.nextToken ?? undefined,
+  });
 }

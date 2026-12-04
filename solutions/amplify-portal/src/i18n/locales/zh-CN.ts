@@ -2395,4 +2395,13 @@ arpResponseSweepNote: "阻止会在设定的期限过后自动解除。如需提
   bcFailed: "失败",
   bcTimeout: "15 分钟内未能确认完成。复制可能仍在进行",
   bcDismiss: "关闭此行",
+  bcBrowse: "从存储桶中选择",
+  bcBrowseHide: "关闭选择界面",
+  bcRoot: "存储桶顶层",
+  bcUp: "返回上一级",
+  bcLoading: "加载中",
+  bcListFailed: "无法获取列表",
+  bcListEmpty: "此文件夹为空",
+  bcArchived: "已归档（需先恢复）",
+  bcLoadMore: "加载更多",
 };

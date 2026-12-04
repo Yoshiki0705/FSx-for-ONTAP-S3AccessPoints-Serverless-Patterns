@@ -39,6 +39,7 @@ class FakeS3:
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.fail_part: int | None = None
         self.fail_copy: Exception | None = None
+        self.fail_list: Exception | None = None
 
     def put(self, bucket: str, key: str, size: int, **extra: Any) -> None:
         self.objects[(bucket, key)] = {
@@ -64,6 +65,51 @@ class FakeS3:
         source = kwargs["CopySource"]
         self.objects[(kwargs["Bucket"], kwargs["Key"])] = dict(self.objects[(source["Bucket"], source["Key"])])
         return {}
+
+    def list_objects_v2(self, **kwargs: Any) -> dict[str, Any]:
+        """A listing with a delimiter and a continuation token that is the offset of the next entry."""
+        self.calls.append(("list_objects_v2", kwargs))
+        if self.fail_list:
+            raise self.fail_list
+        prefix = kwargs.get("Prefix", "")
+        delimiter = kwargs.get("Delimiter")
+        entries: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        for (bucket, key), meta in sorted(self.objects.items()):
+            if bucket != kwargs["Bucket"] or not key.startswith(prefix):
+                continue
+            rest = key[len(prefix) :]
+            if delimiter and delimiter in rest:
+                folder = prefix + rest.split(delimiter)[0] + delimiter
+                if folder not in seen:
+                    seen.add(folder)
+                    entries.append(("folder", folder))
+            else:
+                entries.append(("object", key))
+        start = int(kwargs.get("ContinuationToken", 0))
+        page = entries[start : start + kwargs["MaxKeys"]]
+        more = start + kwargs["MaxKeys"] < len(entries)
+        response: dict[str, Any] = {
+            "Contents": [
+                {
+                    "Key": k,
+                    "Size": self.objects[(kwargs["Bucket"], k)]["ContentLength"],
+                    "LastModified": self.objects[(kwargs["Bucket"], k)]["LastModified"],
+                    **(
+                        {"StorageClass": self.objects[(kwargs["Bucket"], k)]["StorageClass"]}
+                        if "StorageClass" in self.objects[(kwargs["Bucket"], k)]
+                        else {}
+                    ),
+                }
+                for kind, k in page
+                if kind == "object"
+            ],
+            "CommonPrefixes": [{"Prefix": k} for kind, k in page if kind == "folder"],
+            "IsTruncated": more,
+        }
+        if more:
+            response["NextContinuationToken"] = str(start + kwargs["MaxKeys"])
+        return response
 
     def get_object_tagging(self, **kwargs: Any) -> dict[str, Any]:
         self.calls.append(("get_object_tagging", kwargs))
@@ -571,3 +617,91 @@ def test_a_call_that_did_not_come_through_appsync_is_a_warning(s3: FakeS3, caplo
 
 def test_unknown_action_is_refused() -> None:
     assert run({"action": "deleteBucket"})["success"] is False
+
+
+# --- listing a configured bucket ------------------------------------------------------------
+
+
+def _seed_bucket(s3: FakeS3) -> None:
+    s3.put(BUCKET, "exports/", 0)
+    s3.put(BUCKET, "exports/a.txt", 3, StorageClass="GLACIER")
+    s3.put(BUCKET, "exports/sub/b.txt", 5)
+    s3.put(BUCKET, "exports/sub/deeper/c.txt", 7)
+    s3.put(BUCKET, "outside.txt", 1)
+    s3.put("second", "root.txt", 2)
+
+
+def test_listing_shows_the_folders_and_files_under_the_prefix_with_relative_keys(s3: FakeS3) -> None:
+    _seed_bucket(s3)
+    result = run(event("listBucketObjects"))
+    assert result["success"] is True
+    assert result["folders"] == ["sub/"]
+    assert [(f["key"], f["size"], f["storageClass"]) for f in result["files"]] == [("a.txt", 3, "GLACIER")]
+    assert result["nextToken"] is None and result["prefix"] == ""
+
+
+def test_listing_a_sub_folder_and_asking_without_the_trailing_slash(s3: FakeS3) -> None:
+    _seed_bucket(s3)
+    for asked in ("sub/", "sub"):
+        result = run(event("listBucketObjects", prefix=asked))
+        assert result["prefix"] == "sub/"
+        assert result["folders"] == ["sub/deeper/"]
+        assert [f["key"] for f in result["files"]] == ["sub/b.txt"]
+
+
+def test_a_target_without_a_prefix_lists_the_bucket_root(s3: FakeS3) -> None:
+    _seed_bucket(s3)
+    result = run(event("listBucketObjects", targetIndex=1))
+    assert [f["key"] for f in result["files"]] == ["root.txt"]
+
+
+def test_the_listing_is_of_the_configured_bucket_whatever_the_request_names(s3: FakeS3) -> None:
+    _seed_bucket(s3)
+    run(event("listBucketObjects", bucket=OTHER_BUCKET, prefix="sub/"))
+    listed = [call for name, call in s3.calls if name == "list_objects_v2"]
+    assert [c["Bucket"] for c in listed] == [BUCKET] and listed[0]["Prefix"] == "exports/sub/"
+
+
+@pytest.mark.parametrize("prefix", ["../", "sub/../../", "/sub/", "a//b/", 5])
+def test_a_folder_that_leaves_the_prefix_or_is_malformed_is_refused_and_nothing_is_listed(
+    s3: FakeS3, prefix: Any
+) -> None:
+    _seed_bucket(s3)
+    result = run(event("listBucketObjects", prefix=prefix))
+    assert result["success"] is False and result["code"] == "INVALID_KEY"
+    assert "list_objects_v2" not in s3.names()
+
+
+def test_an_external_caller_cannot_list(s3: FakeS3) -> None:
+    _seed_bucket(s3)
+    result = run(event("listBucketObjects", groups=["contributor", "external"]))
+    assert result["code"] == "EXTERNAL" and s3.calls == []
+
+
+def test_listing_names_a_configured_target_only(s3: FakeS3) -> None:
+    assert run(event("listBucketObjects", targetIndex=9))["code"] == "UNKNOWN_TARGET"
+
+
+def test_a_page_carries_a_token_that_asks_for_the_next(s3: FakeS3, monkeypatch: pytest.MonkeyPatch) -> None:
+    for number in range(5):
+        s3.put(BUCKET, f"exports/f{number}.txt", number)
+    monkeypatch.setattr(handler, "LIST_PAGE_SIZE", 2)
+    first = run(event("listBucketObjects"))
+    assert [f["key"] for f in first["files"]] == ["f0.txt", "f1.txt"] and first["nextToken"] == "2"
+    second = run(event("listBucketObjects", continuationToken=first["nextToken"]))
+    assert [f["key"] for f in second["files"]] == ["f2.txt", "f3.txt"]
+    last = run(event("listBucketObjects", continuationToken=second["nextToken"]))
+    assert [f["key"] for f in last["files"]] == ["f4.txt"] and last["nextToken"] is None
+
+
+@pytest.mark.parametrize("token", [5, ["x"], "t" * 2000])
+def test_a_token_that_is_not_a_token_is_refused(s3: FakeS3, token: Any) -> None:
+    assert run(event("listBucketObjects", continuationToken=token))["code"] == "INVALID_KEY"
+
+
+def test_a_listing_that_s3_refuses_reports_it(s3: FakeS3, caplog: pytest.LogCaptureFixture) -> None:
+    s3.fail_list = _client_error("AccessDenied", "ListObjectsV2")
+    with caplog.at_level(logging.INFO):
+        result = run(event("listBucketObjects"))
+    assert result["code"] == "LIST_FAILED" and "AccessDenied" in result["error"]
+    assert any('"outcome": "error:AccessDenied"' in r.getMessage() for r in caplog.records)
