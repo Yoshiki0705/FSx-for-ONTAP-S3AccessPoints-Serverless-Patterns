@@ -257,9 +257,9 @@ export function BucketObjectPicker({
                 title={archived ? t("bcArchived") : undefined}
               >
                 <Icon name="file" className="icon-lead" />
-                <span>{file.key.slice(folder.length)}</span>
+                <span className="bucket-picker-name">{file.key.slice(folder.length)}</span>
                 <span className="bucket-picker-size">{formatSize(file.size)}</span>
-                {archived && <span className="bucket-picker-size">{t("bcArchived")}</span>}
+                {archived && <span className="bucket-picker-note">{t("bcArchived")}</span>}
               </button>
             </li>
           );
