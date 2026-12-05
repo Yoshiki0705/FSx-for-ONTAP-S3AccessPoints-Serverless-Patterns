@@ -7408,6 +7408,7 @@ button[type="submit"]:disabled {
 
 .bucket-picker-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.35rem;
   width: 100%;
@@ -7435,4 +7436,18 @@ button[type="submit"]:disabled {
   color: var(--color-text-secondary);
   font-size: 0.8rem;
   white-space: nowrap;
+}
+
+/* The name takes what the size leaves and wraps; without a minimum width the note beside it
+   squeezed a file name to one character per line in a long language. */
+.bucket-picker-name {
+  flex: 1 1 6rem;
+  min-width: 0;
+}
+
+.bucket-picker-note {
+  flex-basis: 100%;
+  padding-left: 1.5rem;
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
 }
