@@ -2398,4 +2398,13 @@ arpResponseSweepNote: "차단은 지정한 기한이 지나면 자동으로 해�
   bcFailed: "실패",
   bcTimeout: "15분 안에 완료를 확인하지 못했습니다. 복사는 계속 진행 중일 수 있습니다",
   bcDismiss: "이 줄 닫기",
+  bcBrowse: "버킷에서 선택",
+  bcBrowseHide: "선택 화면 닫기",
+  bcRoot: "버킷 최상위",
+  bcUp: "한 단계 위로",
+  bcLoading: "불러오는 중",
+  bcListFailed: "목록을 가져오지 못했습니다",
+  bcListEmpty: "이 폴더에는 아무것도 없습니다",
+  bcArchived: "보관됨(먼저 복원 필요)",
+  bcLoadMore: "더 불러오기",
 };

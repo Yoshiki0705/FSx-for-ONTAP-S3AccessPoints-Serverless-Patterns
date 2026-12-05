@@ -2395,4 +2395,13 @@ arpResponseSweepNote: "封鎖會在設定的期限過後自動解除。如需提
   bcFailed: "失敗",
   bcTimeout: "15 分鐘內未能確認完成。複製可能仍在進行",
   bcDismiss: "關閉此列",
+  bcBrowse: "從儲存貯體中選擇",
+  bcBrowseHide: "關閉選擇畫面",
+  bcRoot: "儲存貯體最上層",
+  bcUp: "回上一層",
+  bcLoading: "載入中",
+  bcListFailed: "無法取得清單",
+  bcListEmpty: "此資料夾是空的",
+  bcArchived: "已封存（需先還原）",
+  bcLoadMore: "載入更多",
 };

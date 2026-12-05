@@ -14,6 +14,7 @@ limit and has no grant on any bucket.
 
 Actions:
     listTargets - the configured buckets (label and key prefix only) and the size limits.
+    listBucketObjects - one page of a folder of a configured bucket, for choosing what to copy.
     copyToBucket - a file of the caller's Access Point to one configured bucket.
     copyFromBucket - an object of one configured bucket into the caller's Access Point.
     copyStatus - whether the destination object has appeared, for polling after a start.
@@ -96,11 +97,16 @@ ARCHIVE_STATUSES = ("ARCHIVE_ACCESS", "DEEP_ARCHIVE_ACCESS")
 # result when it was written after that, less this much clock difference between the two.
 STATUS_CLOCK_TOLERANCE_SECONDS = 5
 
+# Entries (objects and sub-folders) in one page of listBucketObjects.
+LIST_PAGE_SIZE = 200
+# S3 continuation tokens are short; a longer value is not one.
+MAX_TOKEN_LENGTH = 1024
+
 # How long the record of a failed copy is kept. The caller polls for minutes, not days.
 STATUS_RECORD_TTL_SECONDS = 24 * 60 * 60
 _COPY_ID = re.compile(r"^[0-9a-f]{32}$")
 
-ACTIONS = ("listTargets", "copyToBucket", "copyFromBucket", "copyStatus")
+ACTIONS = ("listTargets", "listBucketObjects", "copyToBucket", "copyFromBucket", "copyStatus")
 _COPY_ACTIONS = ("copyToBucket", "copyFromBucket")
 
 
@@ -612,6 +618,69 @@ def _list_targets(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _list_bucket_objects(event: dict[str, Any]) -> dict[str, Any]:
+    """One page of a folder of a configured bucket, with keys relative to the target's prefix.
+
+    The folder is checked like any bucket key: it cannot leave the configured prefix, and the
+    bucket is the target's, never one the request names. The role's list permission carries the
+    same prefix as a condition, so a request that got past this check would still be refused by
+    IAM. Nothing here is limited by the caller's groups: the bucket side has no per-group
+    boundary, only the configured prefix.
+    """
+    groups = event.get("groups")
+    groups = groups if isinstance(groups, list) else []
+    try:
+        if is_external(groups):
+            raise Refusal("EXTERNAL", "Copying to or from a bucket is not available to external users")
+        _, target = _target(event)
+        relative = event.get("prefix") or ""
+        token = event.get("continuationToken")
+        if not isinstance(relative, str) or (
+            token is not None and (not isinstance(token, str) or len(token) > MAX_TOKEN_LENGTH)
+        ):
+            raise Refusal("INVALID_KEY", "prefix and continuationToken must be text")
+        if relative and not relative.endswith("/"):
+            relative += "/"
+        folder = f"{target['prefix']}{relative}"
+        if relative:
+            problem = reject_key(folder, [target["prefix"]] if target["prefix"] else [], field="prefix")
+            if problem:
+                raise Refusal("INVALID_KEY", problem["error"])
+        try:
+            page = _helper(target["bucket"]).list_page(
+                folder, "/", LIST_PAGE_SIZE, token if isinstance(token, str) and token else None
+            )
+        except S3ApHelperError as error:
+            _audit(
+                event,
+                "listBucketObjects",
+                f"s3://{target['bucket']}/{folder}",
+                "",
+                f"error:{error.error_code or 'Unknown'}",
+            )
+            return {"success": False, "code": "LIST_FAILED", "error": str(error)}
+    except Refusal as refusal:
+        return _refusal_response(refusal)
+    cut = len(target["prefix"])
+    _audit(event, "listBucketObjects", f"s3://{target['bucket']}/{folder}", "", "listed")
+    return {
+        "success": True,
+        "prefix": relative,
+        "folders": [name[cut:] for name in page["prefixes"]],
+        "files": [
+            {
+                "key": obj["Key"][cut:],
+                "size": obj["Size"],
+                "lastModified": obj["LastModified"],
+                "storageClass": obj["StorageClass"],
+            }
+            for obj in page["objects"]
+            if not obj["Key"].endswith("/")
+        ],
+        "nextToken": page["next_token"],
+    }
+
+
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """Route a dispatch call.
 
@@ -629,6 +698,8 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         return {"success": False, "error": f"Unknown action: {action}"}
     if action == "listTargets":
         return _list_targets(event)
+    if action == "listBucketObjects":
+        return _list_bucket_objects(event)
     if action == "copyStatus":
         return _status(event)
     if event.get("execute") is True:

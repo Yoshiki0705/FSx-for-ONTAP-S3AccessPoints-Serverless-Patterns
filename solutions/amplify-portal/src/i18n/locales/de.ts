@@ -2410,4 +2410,13 @@ arpResponseSweepNote: "Sperren heben sich nach Ablauf der Frist selbst auf. Für
   bcFailed: "Fehlgeschlagen",
   bcTimeout: "Der Abschluss wurde innerhalb von 15 Minuten nicht bestätigt. Die Kopie läuft möglicherweise noch",
   bcDismiss: "Diese Zeile schließen",
+  bcBrowse: "Aus dem Bucket wählen",
+  bcBrowseHide: "Auswahl schließen",
+  bcRoot: "Oberste Ebene des Buckets",
+  bcUp: "Eine Ebene hoch",
+  bcLoading: "Wird geladen",
+  bcListFailed: "Die Liste konnte nicht geladen werden",
+  bcListEmpty: "In diesem Ordner ist nichts",
+  bcArchived: "Archiviert (zuerst wiederherstellen)",
+  bcLoadMore: "Mehr laden",
 };

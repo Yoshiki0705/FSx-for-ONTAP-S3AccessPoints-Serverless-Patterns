@@ -2452,6 +2452,15 @@ arpResponseSweepNote: "ブロックは指定した期限が過ぎると自動で
   bcFailed: "失敗",
   bcTimeout: "15 分以内に完了を確認できませんでした。コピーは続いている可能性があります",
   bcDismiss: "この表示を閉じる",
+  bcBrowse: "バケットから選ぶ",
+  bcBrowseHide: "選ぶ画面を閉じる",
+  bcRoot: "バケットの先頭",
+  bcUp: "1 つ上へ",
+  bcLoading: "読み込み中",
+  bcListFailed: "一覧を取得できませんでした",
+  bcListEmpty: "このフォルダには何もありません",
+  bcArchived: "アーカイブ（復元が必要）",
+  bcLoadMore: "さらに読み込む",
 } as const;
 
 export type TranslationKeys = keyof typeof ja;

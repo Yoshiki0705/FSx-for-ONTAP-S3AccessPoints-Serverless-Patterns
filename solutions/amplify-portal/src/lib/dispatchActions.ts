@@ -1206,6 +1206,15 @@ export interface BucketCopyActionParams {
     sourceKey?: string;
     targetIndex?: number;
   };
+  listBucketObjects: {
+    continuationToken?: string;
+    copyId?: string;
+    destinationKey?: string;
+    overwrite?: true;
+    prefix?: string;
+    sourceKey?: string;
+    targetIndex?: number;
+  };
   listTargets: {
     copyId?: string;
     destinationKey?: string;

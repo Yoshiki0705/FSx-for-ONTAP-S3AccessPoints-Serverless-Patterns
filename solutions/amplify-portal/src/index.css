@@ -7380,3 +7380,59 @@ button[type="submit"]:disabled {
   color: var(--color-error-text);
   overflow-wrap: anywhere;
 }
+
+/* The chooser of an object in a configured bucket, inside the bring-in panel. */
+.bucket-picker {
+  margin: 0.5rem 0;
+  padding: 0.5rem;
+  max-height: 14rem;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface-subtle);
+}
+
+.bucket-picker-path {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.25rem;
+}
+
+.bucket-picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.bucket-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  width: 100%;
+  padding: 0.25rem 0.35rem;
+  background: none;
+  border: none;
+  border-radius: var(--radius);
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.bucket-picker-item:hover:not(:disabled) {
+  background: var(--color-surface);
+}
+
+.bucket-picker-item:disabled {
+  color: var(--color-text-secondary);
+  cursor: not-allowed;
+}
+
+.bucket-picker-size {
+  margin-left: auto;
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}

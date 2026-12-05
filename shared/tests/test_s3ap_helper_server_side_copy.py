@@ -115,3 +115,64 @@ def test_no_part_is_copied_when_the_reserve_is_already_gone() -> None:
         )
     assert caught.value.error_code == "TimeBudgetExceeded"
     assert "upload_part_copy" not in [n for n, _ in client.calls]
+
+
+class ListingClient:
+    """Answers list_objects_v2 with canned pages and records what it was asked."""
+
+    def __init__(self, pages: list[dict[str, Any]], error: str | None = None) -> None:
+        self.pages = list(pages)
+        self.requests: list[dict[str, Any]] = []
+        self.error = error
+
+    def list_objects_v2(self, **kwargs: Any) -> dict[str, Any]:
+        self.requests.append(kwargs)
+        if self.error:
+            raise ClientError({"Error": {"Code": self.error, "Message": "x"}}, "ListObjectsV2")
+        return self.pages.pop(0)
+
+
+def _listing_helper(client: ListingClient) -> S3ApHelper:
+    helper = S3ApHelper.__new__(S3ApHelper)
+    helper._access_point = "bucket"
+    helper._s3_client = client
+    return helper
+
+
+def test_list_page_asks_for_one_page_with_a_delimiter_and_returns_the_token() -> None:
+    import datetime
+
+    when = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+    client = ListingClient(
+        [
+            {
+                "Contents": [{"Key": "exports/a.txt", "Size": 3, "LastModified": when, "StorageClass": "GLACIER"}],
+                "CommonPrefixes": [{"Prefix": "exports/sub/"}],
+                "IsTruncated": True,
+                "NextContinuationToken": "tok",
+            }
+        ]
+    )
+    page = _listing_helper(client).list_page("exports/", max_keys=50, continuation_token="prev")
+    assert client.requests == [
+        {"Bucket": "bucket", "MaxKeys": 50, "Delimiter": "/", "Prefix": "exports/", "ContinuationToken": "prev"}
+    ]
+    assert page["prefixes"] == ["exports/sub/"]
+    assert page["next_token"] == "tok"
+    assert page["objects"] == [
+        {"Key": "exports/a.txt", "Size": 3, "LastModified": when.isoformat(), "StorageClass": "GLACIER"}
+    ]
+
+
+def test_list_page_has_no_token_on_the_last_page_and_defaults_the_class() -> None:
+    client = ListingClient([{"Contents": [{"Key": "k", "Size": 1, "LastModified": "t"}], "IsTruncated": False}])
+    page = _listing_helper(client).list_page()
+    assert page["next_token"] is None
+    assert page["objects"][0]["StorageClass"] == "STANDARD"
+    assert "Prefix" not in client.requests[0]
+
+
+def test_list_page_wraps_a_failure_with_its_code() -> None:
+    with pytest.raises(S3ApHelperError) as raised:
+        _listing_helper(ListingClient([], error="AccessDenied")).list_page("x/")
+    assert raised.value.error_code == "AccessDenied"
