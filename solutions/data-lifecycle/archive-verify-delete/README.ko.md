@@ -24,6 +24,7 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 | 승인과 복원 경로를 확인한 점검에서 1회씩 확인함(2026-11-28, 같은 환경, `GLACIER`, 두 번째 복사 있음, Fargate 있음, `ApprovalTimeoutHours=1`, `ApprovalValidityHours=1`, `ApprovalAlarmHours=1`) | 승인 전용 임시 IAM 역할로 승인하자 3개 파일(5.5 GiB 포함)이 `DELETED`가 되었다. 시작한 주체와 같은 주체의 승인은 `APPROVAL_REFUSED`였다. CloudTrail에서 `SendTaskSuccess`(관리 이벤트)의 `userIdentity`는 수락된 승인에서는 승인용 역할, 거부된 승인에서는 시작한 주체였다. `DeleteObject`(`resources.type`이 `AWS::S3::AccessPoint`인 데이터 이벤트 트레일) 11건은 모두 `delete` 함수의 역할에서 발생했고, `resources`에 `AWS::FSx::Volume`, `AWS::S3::AccessPoint`, `AWS::S3::Object`가 들어 있었다. 5.5 GiB 파일의 복원은 Fargate 태스크가 복사와 복원 후 검증을 수행하여 `RESTORE_VERIFIED`가 되었다(SHA-256은 사전에 NFS에서 기록한 값과 일치). 실행 중인 실행의 `claim`으로 삭제를 재시도하자 이미 없어진 파일이 `DELETED`(`already gone on retry`)가 되었다. `COMPLETED_WITH_ERRORS`로 끝난 실행을 `"resume": true`로 시작하자 `reconcile`이 없어진 항목을 `DELETED`, 남아 있던 항목을 `VERIFIED`로 만들었고, 그 항목은 승인 후에 삭제되었다. 승인 후 1시간이 지난 `APPROVED` 항목은 실행 중인 실행의 `claim`으로도 `NOT_APPROVED`(`approval not current`)였고, 승인 시각을 직전으로 한 대조는 `DELETED`였다. 승인 대기가 약 69분 이어지자 `ApprovalPendingAlarm`이 `ALARM`이 되었고 알림이 도착했다. 삭제된 경로에 NFS로 다른 파일을 둔 뒤 복원하면 `EXISTS`였고, NFS 파일의 SHA-256은 변하지 않았다. 아카이브 버킷의 복사본을 내용이 다른 버전으로 교체한 뒤 복원하면 `RESTORE_MISMATCH`가 되었고 `RestoreMismatchAlarm`이 `ALARM`이 되었다. 원래 버전을 다시 최신으로 되돌리고 `"retryMismatched": true`로 복원하자 `RESTORE_VERIFIED`가 되었다. `touch -d`로 atime을 2020년으로 만든 12초 뒤와 약 5분 뒤의 `selection=ATIME` dry run은 모두 2개 파일을 선택했다 |
 | 승인 서명을 확인한 점검에서 1회씩 확인함(2026-11-29, 같은 환경, `selection=MTIME`, `GLACIER`, 두 번째 복사 없음, Fargate 없음, 256 KiB 파일, `ApprovalSigning=true`) | 서명한 승인 기록, 삭제 전 검증, 감사 도구, CloudTrail과의 대조. 자세한 내용은 「[AWS에서의 확인 결과](#aws에서의-확인-결과)」 |
 | 추가 점검에서 1회씩 확인함(2026-11-29~2026-11-30 UTC, 별도 표기가 없으면 같은 환경, `GLACIER`, `ApprovalSigning=true`, `ApprovalTimeoutHours=1`, 별도 표기가 없으면 `MapConcurrency=1`) | 승인 대기가 `States.Timeout`으로 끝나는 것과, 워치독이 남은 태스크 토큰을 삭제하는 것. `Standard`와 `Bulk` 복원. 256 KiB 파일 1,000개를 `MapConcurrency` 1과 10으로. 볼륨 스냅샷에서 삭제된 파일을 읽는 것과 삭제 후 돌아오는 용량. `touch -a` 약 10초 뒤의 `selection=ATIME` 10회. 서명한 기록과 원장 체인 선두 항목의 교체, 복원, 삭제. 2세대 Multi-AZ, root 이외의 UNIX 사용자, 로컬 Windows 사용자를 쓰는 NTFS 스타일 볼륨. Access Point에서 버킷으로 51 GiB 복사. 자세한 내용은 아래 각 절과 「[AWS에서의 확인 결과](#aws에서의-확인-결과)」 |
+| 구성 변경 점검에서 1회씩 확인함(2026-12-06 UTC, ap-northeast-1, 같은 1세대 `SINGLE_AZ_1` 파일 시스템, 128 MBps, ONTAP 9.19.1P4D1, UNIX 스타일 볼륨, 별도 표기가 없으면 Access Point 사용자는 UNIX root, `ApprovalSigning=true`) | Access Point 정책이 없는 상태의 통합 실행(같은 계정, 256 KiB 파일 2개, `DEEP_ARCHIVE`). 2 GiB 파일 4개의 dry run(`GLACIER`)을 `MapConcurrency` 4와 1로 실행하고, 같은 볼륨의 NFSv3 프로브로 지연을 측정. SnapMirror 대상(같은 SVM 안, `MirrorAllSnapshots`)에서의 복원과, 삭제한 파일이 대상에 남는 기간. Active Directory에 가입한 SVM(AWS Managed Microsoft AD, NTFS 스타일 볼륨)에서의 통합 실행과, 도메인 컨트롤러에 도달할 수 없을 때의 오류. `allowOversize: true`로 51 GiB 파일의 선택, 해시 계산, 복사, 승인 후 삭제. 2026-11-30 UTC의 1,000개 파일 실행 2회의 청구(Cost Explorer). 자세한 내용은 아래 각 절 |
 ### 환경과 단계별 결과
 환경은 ap-northeast-1, FSx for ONTAP 1세대 `SINGLE_AZ_1`, ONTAP 9.19.1P4D1, UNIX 보안 스타일 볼륨이며, Access Point의 파일 시스템 사용자는 UNIX root입니다. 실행일은 2026-11-26(시각은 일본 표준시)이고 각 단계는 1회만 실행했습니다. 구성은 `selection=ATIME`, `GLACIER`, 두 번째 복사 있음, Fargate는 arm64의 2 vCPU와 8 GiB입니다. 데이터는 작은 파일 6개(64 B 3개, 8 MiB 3개. 소유자 1234:5678, 모드 640, mtime과 atime은 2020-01-02)와 5,905,580,032 B 파일 1개입니다.
 | 단계 | 결과 | 소요 시간 |
@@ -62,7 +63,7 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 | 1 | 36분 | 69분 10초 |
 | 10 | 3분 37초 | 7분 7초 |
 
-1회 실행당 Lambda 호출은 `record`, `ledger`, `delete`가 각각 1,000회였습니다. Access Point의 CloudTrail 데이터 이벤트는 `GetObject` 2,000, `HeadObject` 3,000(`MapConcurrency` 10 실행은 2,997. 집계 시점에 전달되지 않은 로그 파일이 있었습니다), `DeleteObject` 1,000, `CopyObject` 1,000(복사 원본으로), `ListObjects` 2였습니다. 아카이브용 버킷의 요청 메트릭은 PUT 약 1,012, HEAD 1,010~1,142, GET 1,007이었습니다. 청구 금액은 읽지 않았습니다. `MapConcurrency` 10은 256 KiB 파일로만 측정했으며, 큰 파일을 높은 병렬도로 읽을 때의 처리량은 측정하지 않았습니다.
+1회 실행당 Lambda 호출은 `record`, `ledger`, `delete`가 각각 1,000회였습니다. Access Point의 CloudTrail 데이터 이벤트는 `GetObject` 2,000, `HeadObject` 3,000(`MapConcurrency` 10 실행은 2,997. 집계 시점에 전달되지 않은 로그 파일이 있었습니다), `DeleteObject` 1,000, `CopyObject` 1,000(복사 원본으로), `ListObjects` 2였습니다. 아카이브용 버킷의 요청 메트릭은 PUT 약 1,012, HEAD 1,010~1,142, GET 1,007이었습니다. 청구 금액은 「비용 추정」에 있습니다. `MapConcurrency` 10은 256 KiB 파일로 측정했습니다. 큰 파일을 높은 병렬도로 읽은 결과는 「Performance Considerations」에 있습니다.
 ### 배포와 운영의 전제 조건
 템플릿과 정책을 만드는 스크립트는 이 조건을 만족하도록 작성되어 있습니다. 템플릿을 변경하거나 설계를 다른 방식으로 옮길 때 확인하세요.
 | # | 조건 | 충족되지 않을 때의 증상 | 이 패턴의 대응 |
@@ -74,6 +75,7 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 | 5 | `delete`와 `restore` 함수에 `s3:ListBucket`이 있다. 이 권한이 없는 호출자는 존재하지 않는 키에 대한 `HeadObject`에서 404가 아니라 403을 받는다 | 삭제 후의 재시도와 `reconcile`이 403으로 실패한다 | `s3:ListBucket`을 IAM과 Access Point 정책 양쪽에서 허용한다 |
 | 6 | CloudWatch 알람이 KMS로 암호화된 토픽에 게시할 수 있다. 키 정책과 토픽 정책 모두 `cloudwatch.amazonaws.com`을 허용해야 한다 | 알람 알림이 `CloudWatch Alarms is not authorized to perform: SNS:Publish`로 실패한다 | 두 정책 모두 해당 스테이트먼트를 갖는다 |
 | 7 | 스테이트 머신의 역할이 `ecs:runTask.sync` 상태에 필요한 `events:PutRule` 등의 권한을 갖는다. Fargate 없이(`FargateImageUri`가 비어 있음)도 정의에는 이 상태가 있으므로 생성 시에 검사된다 | 배포가 `is not authorized to create managed-rule`로 실패한다 | 권한이 `UseFargate` 조건 밖에 있다 |
+| 8 | Active Directory에 가입한 SVM의 Access Point는 데이터 작업을 위해 AD 도메인 컨트롤러에 도달할 수 있어야 한다 | 도메인 컨트롤러에 도달할 수 없으면 약 3~5분 뒤부터 Access Point에 대한 `ListObjectsV2`, `GetObject`, `PutObject`가 `AccessDenied`가 아니라 `InvalidBucketState`("The request is not valid for the current state of the bucket")로 실패하고, `HeadBucket`은 성공과 `409 Conflict`를 번갈아 반환한다(ONTAP 9.19.1P4D1, 2회 관측). 규칙을 되돌리자 5분 이내에 복구되었다 | 이 패턴에는 전용 처리가 없다. 도메인 컨트롤러로 가는 경로(보안 그룹)를 열어 둔다. `HeadBucket`의 성공은 도달 가능하다는 증거가 되지 않는다 |
 ### 실기 통합 실행에서 확인한 동작
 이 패턴의 설계는 다음 동작을 전제로 합니다.
 - `selection=ATIME`에서는 이 패턴 자신의 읽기가 `accessed_time`을 갱신합니다. `dryRun=true`로 한 번 돌리면 해시 계산을 위한 읽기로 파일의 atime이 실행 시각이 되어, 같은 입력으로 `dryRun=false`를 돌려도 아무것도 선택되지 않을 수 있습니다. 0건으로 종료된 것은 한 번입니다. 다른 7개 파일 실행에서는 dry run과 실제 실행 사이에 atime을 되돌린 기록이 없는데도 dry run 직후의 실제 실행이 7개 파일을 선택했습니다. 원인은 특정하지 못했습니다. dry run 직후에 같은 후보로 실제 실행을 하려면 `selection=MTIME`을 사용하세요(`LastModified`는 읽기로 바뀌지 않습니다). `touch -a` 약 10초 뒤에 `selection=ATIME`을 실행하는 점검은 10회 중 10회 모두 두 파일을 선택했습니다(후보가 0건이던 1회는 재현되지 않았습니다). dry run의 복사도 파일을 읽으므로 atime은 복사 시각이 됩니다
@@ -84,16 +86,21 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 - 5.5 GiB 파일의 `Expedited` 복원 요청이 접수되었고 약 4분 이내에 완료되었습니다
 - 승인되지 않은 실행은 `ApprovalTimeoutHours=1`에서 승인 대기가 1시간 0분 11초 뒤에 `States.Timeout`으로 끝나고, 거부 쪽 `summarize`로 가서 `SUCCEEDED`로 끝났습니다. 항목은 `VERIFIED` 그대로, 파일은 볼륨에 남았고, 태스크 토큰 파라미터는 `summarize`가 삭제했습니다
 - 승인 대기 중에 멈춘 실행은 태스크 토큰을 남겼습니다. `watchdog` 함수는 저장된 지 2시간 14분 뒤(승인 타임아웃 1시간에 1시간을 더한 시간, 스케줄은 15분마다)에 그것을 삭제했습니다. CloudTrail의 `DeleteParameter` 이벤트(`watchdog` 함수의 역할이 수행)로 확인했습니다
-- 삭제 전에 볼륨 스냅샷을 만들어 두면, 삭제한 파일은 NFS에서는 `.snapshot/<name>/<path>`, Access Point에서는 키 `.snapshot/<name>/<path>`로 읽을 수 있었습니다. NFS에서 `cp -p`로 되돌리면 소유자, 모드, mtime이 유지되었습니다. Access Point를 통해 `.snapshot/...` 키에서 `CopyObject`로 되돌리면 소유자는 Access Point 사용자(0:1, 644), mtime은 복사 시각이 되었습니다. SHA-256은 두 경우 모두 일치했습니다. SnapMirror 대상은 확인하지 않았습니다
+- 삭제 전에 볼륨 스냅샷을 만들어 두면, 삭제한 파일은 NFS에서는 `.snapshot/<name>/<path>`, Access Point에서는 키 `.snapshot/<name>/<path>`로 읽을 수 있었습니다. NFS에서 `cp -p`로 되돌리면 소유자, 모드, mtime이 유지되었습니다. Access Point를 통해 `.snapshot/...` 키에서 `CopyObject`로 되돌리면 소유자는 Access Point 사용자(0:1, 644), mtime은 복사 시각이 되었습니다. SHA-256은 두 경우 모두 일치했습니다.
 - 파일을 쓴 뒤에 만든 스냅샷이 없으면 1 GiB 파일을 삭제했을 때 용량이 10초 안에 돌아왔습니다. 그 스냅샷이 있으면 스냅샷 사용량은 1,253 MiB로 스냅샷 예약 1,024 MiB를 넘었고, 약 229 MiB가 볼륨의 사용량으로 넘어갔습니다. 사용량이 약 240 MiB 남은 것과 일치합니다
 - Access Point의 파일 시스템 사용자가 root 이외의 UNIX 사용자(`pcuser`, uid 65534)인 경우, 그 사용자가 소유한 디렉터리의 파일은 삭제되었습니다. root가 소유한 755 디렉터리에서는 복사는 되었지만 `DeleteObject`가 `AccessDenied`가 되어 항목은 `DELETING`으로 남고, 실행은 `SUCCEEDED`로 끝났으며 `summarize`의 결과는 `COMPLETED_WITH_ERRORS`, 파일은 남았습니다
-- 2세대 Multi-AZ(`MULTI_AZ_2`, HA 쌍 1개, 384 MBps, ONTAP 9.19.1P4D1)에서는 3개 파일의 아카이브, 승인, 삭제, `Expedited` 복원이 통과해 `RESTORE_VERIFIED`가 되었습니다. NTFS 스타일 볼륨(Active Directory에 가입하지 않은 워크그룹 CIFS 서버의 로컬 Windows 사용자를 쓰는 Access Point)에서는 3개 파일의 아카이브, 삭제, `Expedited` 복원이 통과했고 SHA-256은 원본과 일치했습니다. Active Directory에 가입한 SVM은 확인하지 않았습니다
+- 2세대 Multi-AZ(`MULTI_AZ_2`, HA 쌍 1개, 384 MBps, ONTAP 9.19.1P4D1)에서는 3개 파일의 아카이브, 승인, 삭제, `Expedited` 복원이 통과해 `RESTORE_VERIFIED`가 되었습니다. NTFS 스타일 볼륨(Active Directory에 가입하지 않은 워크그룹 CIFS 서버의 로컬 Windows 사용자를 쓰는 Access Point)에서는 3개 파일의 아카이브, 삭제, `Expedited` 복원이 통과했고 SHA-256은 원본과 일치했습니다.
 - 51 GiB(54,760,833,024 B) 파일을 Access Point에서 범용 버킷으로 `aws s3 cp`로 복사했습니다(8 MiB `UploadPartCopy` 6,528개 파트의 멀티파트 복사). 3분 9초가 걸렸고 클라이언트의 NIC를 지난 것은 25 MB, 복사본의 SHA-256은 일치했습니다. 패턴 자체를 거친 확인은 아닙니다. 패턴은 `allowOversize`가 없으면 50 GiB를 넘는 파일을 제외합니다
+- Access Point 정책이 없어도(`NoSuchAccessPointPolicy`) 같은 계정에서는 스택의 IAM 역할만으로 승인, 선택, 복사, `HeadObject`, 삭제가 통과했습니다(256 KiB 파일 2개, `DEEP_ARCHIVE`, 2026-12-06 UTC, 1회). 따라서 `tools/render_access_point_policy.py`가 만드는 정책은 같은 계정 안에서는 필수가 아니라 권한을 더 좁히는 추가 제한입니다
+- SnapMirror 대상(같은 SVM 안, 정책 `MirrorAllSnapshots`, DP 볼륨). 패턴이 3개 파일을 삭제한 뒤에도 다음 업데이트까지는 대상에 그 파일이 남아 있었습니다. NFS에서 `cp -p`로 되돌리자 소유자, 모드, mtime이 유지되었고 SHA-256은 일치했습니다. 1회 업데이트한 뒤에는 삭제한 파일이 대상의 활성 파일 시스템에 없었습니다. 직전 SnapMirror 스냅샷에는 있었고 새 스냅샷에는 없었습니다. 따라서 `MirrorAllSnapshots`에서는 삭제한 파일이 대상에 남는 것은 다다음 업데이트까지이며, 그 파일을 포함한 스냅샷을 남기는 방법(볼트 또는 소스에 남기는 스냅샷)이 없으면 사라집니다. 보존 정책은 시도하지 않았습니다(1회)
+- Active Directory에 가입한 SVM(AWS Managed Microsoft AD, `FileSystemAdministratorsGroup`은 "Domain Admins", 중간 OU 포함, NTFS 스타일 볼륨, Access Point 사용자는 도메인 사용자)에서 3개 파일의 아카이브, 승인, 삭제, `Expedited` 복원이 통과해 `RESTORE_VERIFIED`가 되었고 SHA-256은 일치했습니다. 디렉터리 컨트롤러의 보안 그룹의 인바운드 규칙을 모두 취소해 도메인 컨트롤러에 도달할 수 없게 하자, 약 3~5분은 작업이 계속 통과했고 그 뒤에는 해당 Access Point에 대한 `ListObjectsV2`, `GetObject`, `PutObject`가 `AccessDenied`가 아니라 `InvalidBucketState`("The request is not valid for the current state of the bucket")로 실패했으며, `HeadBucket`은 성공과 `409 Conflict`를 번갈아 반환했습니다. 같은 파일 시스템에서 AD에 가입하지 않은 SVM의 Access Point는 계속 동작했습니다(대조). 규칙을 되돌리자 5분 이내에 복구되었습니다. 하나의 세션에서 2회 관측했습니다(ONTAP 9.19.1P4D1)
+- `allowOversize: true`로 51 GiB(54,760,833,024 B) 파일을 패턴에 통과시켰습니다(Fargate arm64, 2 vCPU, 8 GiB, `GLACIER`). 선택, 해시 계산, 복사는 Fargate에서 수행되었고 시작부터 승인 요청까지 13분이었습니다. 원장의 SHA-256은 NFS에서 계산한 값과 일치했고, 아카이브용 버킷의 오브젝트는 길이가 같고 CRC64NVME가 있었으며, 승인 뒤 `DELETED`가 되었습니다(1회). 이 파일의 복원은 측정 중이라 아직 결과가 없습니다
 ### 확인하지 않은 것
-- 큰 파일을 `MapConcurrency` 1보다 높은 병렬도로 읽을 때의 처리량, 실행의 청구 금액, 실행 중인 업무 클라이언트의 지연
-- S3의 HTTP 503 `SlowDown`을 받았을 때의 재시도(실행 중에는 발생하지 않았습니다). S3 서비스 모델에 `SlowDown` 오류 형식은 없으며, 실제 실행에서 본 모델에 없는 오류 2개(복원 요청 중복의 409, 전제 조건 불일치의 412)는 모두 `S3.S3Exception`으로 반환되었습니다. 그래서 S3 SDK 통합 태스크는 `S3.SlowDownException`과 함께 `S3.S3Exception`도 재시도합니다(412도 최대 3회 재시도한 뒤 파일이 `CHANGED`가 됩니다)
-- 패턴을 거친 50 GiB를 넘는 파일의 복사와 복원(확인한 것은 스파스 파일로 선택에서 제외되는 동작과, Access Point에서 버킷으로 `aws s3 cp`로 복사한 1회뿐)
-- Active Directory에 가입한 SVM, 그리고 SnapMirror 대상의 스냅샷에서의 복원
+- S3의 HTTP 503 `SlowDown`을 받았을 때의 재시도(실행 중에는 발생하지 않았습니다). S3 서비스 모델에 `SlowDown` 오류 형식은 없으며, 실제 실행에서 본 모델에 없는 오류 2개(복원 요청 중복의 409, 전제 조건 불일치의 412)는 모두 `S3.S3Exception`으로 반환되었습니다. 그래서 S3 SDK 통합 태스크는 `S3.SlowDownException`과 함께 `S3.S3Exception`도 재시도합니다(412도 최대 3회 재시도한 뒤 파일이 `CHANGED`가 됩니다). 사유 구분: 기술적으로 어려움(의도적으로 일으킬 수 없음)
+- `kms:Verify`의 스로틀링. 사유 구분: 기술적으로 어려움(KMS 할당량을 넘는 요청 속도가 필요함)
+- 패턴을 거친 S3 Glacier Deep Archive의 복원과, 50 GiB를 넘는 파일의 복원. 사유 구분: 시간(측정 진행 중)
+- Windows 클라이언트의 SMB. 사유 구분: 범위 외(이 패턴은 SMB를 사용하지 않음)
+- SNS와 Parameter Store 이외의 승인 경로. 사유 구분: 범위 외(패턴이 구현하지 않음)
 ### 삭제 전 확인에 남는 쓰기 구간
 삭제 전 확인에는 쓰기 구간이 하나 남습니다. Access Point의 `DeleteObject`는 조건부 삭제를 지원하지 않으므로, `HeadObject`로 확인한 뒤 삭제하기까지 사이에 덮어써도 검출되지 않습니다. 이 구간은 API 호출 1회 왕복 분량입니다.
 ## 처리 흐름
@@ -254,7 +261,7 @@ MOUNT_ROOT=/mnt/<volume> sh reapply.sh
 ## 배포
 ### 전제
 - Access Point의 별칭과 ARN 모두(IAM에 두 형식이 모두 필요합니다. 별칭만 있는 정책은 배포할 수 있어도 실행 시 거부됩니다)
-- Access Point 정책. 이 스택은 Access Point를 만들지 않고(기존 Access Point를 파라미터로 받음) 그 정책도 관리하지 않으므로, 배포 후 아래 절차로 붙입니다. 붙이지 않으면 첫 S3 호출이 실행 시에 거부됩니다
+- Access Point 정책. 이 스택은 Access Point를 만들지 않고(기존 Access Point를 파라미터로 받음) 그 정책도 관리하지 않으므로, 배포 후 아래 절차로 붙입니다. 붙이지 않아도 같은 계정에서는 스택의 IAM 역할만으로 통과했습니다(「실기 통합 실행에서 확인한 동작」 참조). 이 정책은 권한을 더 좁히는 추가 제한이므로 최소 권한을 위해 붙이세요
 - 아카이브용 버킷의 이름(스택이 생성합니다. `DeletionPolicy: Retain`, Block Public Access, 기본 SSE-S3, KMS는 선택, EventBridge 알림 활성화, TLS 필수)
 - `selection=ATIME`과 속성 기록을 사용할 때만: VPC, 서브넷, ONTAP 자격 증명을 담은 시크릿, 관리 엔드포인트, 볼륨 UUID, `OntapVerifySsl`. FSx for ONTAP 관리 엔드포인트의 인증서는 공인 CA의 서명이 아니므로 기본값은 `false`(검증하지 않음)이며, 이 경우 ONTAP 자격 증명은 상대를 인증하지 않는 연결로 전송됩니다(경로는 VPC 내부). `true`로 하면 검증에 실패하여 선택 단계에서 멈췄습니다(실기에서 관측). VPC 내 Lambda에서 Secrets Manager와 S3로 가는 경로(VPC 엔드포인트 또는 NAT)가 필요합니다
 - 5 GiB를 초과하는 파일을 다룰 때만: ECR에 둔 이미지. Access Point가 인터넷 기점이므로 Fargate의 서브넷에는 NAT 게이트웨이 또는 공인 IP가 필요합니다
@@ -338,14 +345,15 @@ Step Functions 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archive`�
 ## Performance Considerations
 기본 병렬도는 아래의 1회 측정에 근거합니다. 나머지는 설계상의 요인이며 측정하지 않았습니다.
 - 원본 파일은 2회 읽힙니다. 1회째는 해시 계산을 위해 Access Point에서 읽고, 2회째는 `CopyObject`가 서버 측에서 읽습니다. 읽기 요청 요금이 발생하며, 용량 풀에 있는 데이터에는 용량 풀의 읽기 요금도 발생합니다
-- 병렬도는 `MapConcurrency`입니다(기본값 1, 아카이브와 복원 공통). 1회 측정에서 Lambda 함수가 Access Point를 통해 5.3 GB(약 4.94 GiB)를 69.8초에 읽었으며, 스트림 하나에서 약 76 MB/s입니다. 이는 이 환경의 처리량 용량 128 MBps의 약 60%에 해당합니다. 스트림이 2개이면 약 152 MB/s로 용량을 넘습니다. 각 파일은 2회 읽히고 같은 볼륨을 이용자도 사용하므로 기본값을 1로 했습니다. 큰 파일의 병렬 읽기는 측정하지 않았습니다. 256 KiB 파일 1,000개에서 `MapConcurrency` 10의 전체 소요는 7분 7초로, 1의 69분 10초보다 짧았습니다. 올리기 전에 실행 중의 파일 시스템 `DataReadBytes`와 클라이언트 지연을 확인하세요
+- 병렬도는 `MapConcurrency`입니다(기본값 1, 아카이브와 복원 공통). 1회 측정에서 Lambda 함수가 Access Point를 통해 5.3 GB(약 4.94 GiB)를 69.8초에 읽었으며, 스트림 하나에서 약 76 MB/s입니다. 이는 이 환경의 처리량 용량 128 MBps의 약 60%에 해당합니다. 스트림이 2개이면 약 152 MB/s로 용량을 넘습니다. 각 파일은 2회 읽히고 같은 볼륨을 이용자도 사용하므로 기본값을 1로 했습니다. 큰 파일을 높은 병렬도로 읽은 결과는 다음 항목입니다. 256 KiB 파일 1,000개에서 `MapConcurrency` 10의 전체 소요는 7분 7초로, 1의 69분 10초보다 짧았습니다. 올리기 전에 실행 중의 파일 시스템 `DataReadBytes`와 클라이언트 지연을 확인하세요
+- 2 GiB 파일 4개(`GLACIER`, 해시 계산과 복사까지 하는 dry run)를, 같은 볼륨의 NFSv3 프로브(0.5초마다 4 KiB를 `O_DIRECT`로 읽고 4 KiB를 `O_DSYNC`로 쓰는 작업)와 함께 측정했습니다(2026-12-06 UTC, 1세대 `SINGLE_AZ_1`, 128 MBps, 설정마다 1회). 두 실행 모두 16 GiB를 읽었습니다. 각 파일이 2회 읽히기 때문입니다. `MapConcurrency` 4에서는 해시 계산과 복사가 1분 19초에 끝났고, 파일 시스템의 읽기는 가장 바쁜 1분에 약 286 MB/s, `NetworkThroughputUtilization`은 최대 113 %, CPU는 최대 43 %였습니다. 프로브의 읽기 지연은 p90 6.0 ms, p99 554 ms, 최대 575 ms로 올랐습니다(대기 중 p50은 0.9 ms). 쓰기는 p99 8.3 ms였습니다. `MapConcurrency` 1에서는 4분 30초였고, 읽기는 약 72 MB/s, 사용률은 최대 58 %, CPU는 최대 18 %, 프로브의 읽기는 p99 2.7 ms, 최대 4.3 ms였습니다. 128 MBps 파일 시스템에서 큰 파일을 읽을 때 `MapConcurrency`를 1보다 올리면, 다른 클라이언트의 읽기 지연이 수백 ms가 될 수 있습니다. 실행 중에는 `DataReadBytes`, `NetworkThroughputUtilization`, 클라이언트의 지연을 확인하세요
 - `LargeFileThresholdBytes`의 기본값 5 GiB는 `CopyObject`를 1회 요청으로 처리할 수 있는 상한에서 나온 값입니다. 위의 속도라면 Lambda의 15분으로 약 63 GiB를 처리할 수 있지만, 이는 데이터 1점에 근거한 값입니다
 - 목록은 `ListObjectsV2`의 전체 결과를 Lambda 하나의 메모리에 올립니다. 수백만 건을 넘으면 `prefix`로 나누세요
 - `selection=ATIME`은 디렉터리를 깊이 우선으로 탐색합니다. 탐색 상한은 200,000 엔트리(`ONTAP_SCAN_LIMIT`)이며, 넘으면 도중까지의 결과를 반환합니다
 - 복원 대기 시간은 클래스와 `tier`로 정해집니다. S3 Glacier Deep Archive는 Standard에서 12시간 이내, Bulk에서 48시간 이내라고 AWS가 기재하고 있습니다. `RestoreMaxWaitHours`의 기본값은 72입니다. 대기 시간이 긴 클래스에서는 `RestorePollMinutes`를 크게 하면 폴링에 따른 상태 전이가 줄어듭니다. 실측한 `Standard`와 `Bulk` 복원에서는 첫 번째 파일이 3시간 10분과 5시간 28분이 걸렸고, 기본값 `MapConcurrency` 1에서는 파일마다의 대기가 누적됩니다(복원 절)
 - Fargate 태스크는 `FargateTimeoutSeconds`(기본값 7200초)로 제한됩니다. 모든 Task에 `TimeoutSeconds`가 있으며, 타임아웃은 재시도됩니다
 ## 비용 추정
-청구액은 측정하지 않았습니다. 아래는 견적에 사용할 수 있는 측정된 사용량과, 공개된 오브젝트당 조건입니다.
+청구 금액은 256 KiB 파일 1,000개의 실행 2회에 대해 읽었습니다(아래 표). 아래는 견적에 사용할 수 있는 측정된 사용량과, 공개된 오브젝트당 조건입니다.
 두 번의 실행에서의 파일당 상태 전이(각 1회 실행):
 
 | 실행 | 파일당 상태 전이 | 출처 |
@@ -354,7 +362,17 @@ Step Functions 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archive`�
 | 아카이브 실제 실행(삭제 포함) | 18(127 ÷ 7), 19.5(78 ÷ 4) | 같음 |
 | 복원(`Expedited`. 제외와 승인을 확인한 실행은 검증 포함) | 18(107 ÷ 6), 14(56 ÷ 4) | 같음 |
 대기 시간이 긴 클래스에서는 폴링할 때마다 전이가 더해집니다.
-1,000개 파일 실행의 요청 수는 위의 사용량 절에 있습니다. 청구 금액은 읽지 않았습니다.
+1,000개 파일 실행의 요청 수는 위의 사용량 절에 있습니다.
+
+1,000개 파일 실행의 청구입니다(2026-11-30 UTC의 하루 전체, ap-northeast-1, Cost Explorer의 계정 단위 값). S3, Lambda, Step Functions는 리소스 단위 데이터가 없어서 2회 실행에 연결한 값이 아닙니다. 같은 날의 다른 S3 요청에는 다른 작업의 몫이 들어 있어 싣지 않았습니다.
+
+| 사용량 유형 | 수량 | 청구액 |
+|---|---|---|
+| Step Functions 상태 전환 | 32,975 | $0.82 |
+| S3 Glacier Flexible Retrieval로의 PUT 요청 | 2,031 | $0.07 |
+| Lambda | 사용량 유형별 $0.001 미만 | $0.001 미만 |
+
+1,000개 파일당으로는 상태 전환이 약 $0.41(파일당 약 16.5회), Glacier로의 PUT이 약 $0.035입니다. 보관 요금과 최소 보관 기간은 포함하지 않습니다. 직접 견적을 낼 때는 요금 페이지에서 리전과 날짜에 맞는 단가를 가져오세요.
 오브젝트당 보관 조건([Comparing the Amazon S3 storage classes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare), 2026-11-26 열람):
 
 | 클래스 | 최소 보관 기간 | 오브젝트당 오버헤드, 최소 청구 크기 |
