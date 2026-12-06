@@ -99,7 +99,6 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 - S3의 HTTP 503 `SlowDown`을 받았을 때의 재시도(실행 중에는 발생하지 않았습니다). S3 서비스 모델에 `SlowDown` 오류 형식은 없으며, 실제 실행에서 본 모델에 없는 오류 2개(복원 요청 중복의 409, 전제 조건 불일치의 412)는 모두 `S3.S3Exception`으로 반환되었습니다. 그래서 S3 SDK 통합 태스크는 `S3.SlowDownException`과 함께 `S3.S3Exception`도 재시도합니다(412도 최대 3회 재시도한 뒤 파일이 `CHANGED`가 됩니다). 사유 구분: 기술적으로 어려움(의도적으로 일으킬 수 없음)
 - `kms:Verify`의 스로틀링. 사유 구분: 기술적으로 어려움(KMS 할당량을 넘는 요청 속도가 필요함)
 - 패턴을 거친 S3 Glacier Deep Archive의 복원. 사유 구분: 시간(측정 진행 중)
-- 50 GiB를 넘는 파일을 복사하지 않고 버킷에 남기는 복원의 AWS에서의 실행. 테스트와 스테이트 머신의 구조 검사로만 확인했습니다. 사유 구분: 시간
 - Windows 클라이언트의 SMB. 사유 구분: 범위 외(이 패턴은 SMB를 사용하지 않음)
 - SNS와 Parameter Store 이외의 승인 경로. 사유 구분: 범위 외(패턴이 구현하지 않음)
 ### 삭제 전 확인에 남는 쓰기 구간
@@ -143,7 +142,7 @@ Iceberg, Delta, Hive 테이블의 데이터 파일, 가동 중인 데이터베�
 6. 복원된 파일을 Access Point를 통해 다시 읽어 해시를 계산하고, 원장의 SHA-256, CRC64NVME, 크기와 비교한다(5 GiB 초과는 Fargate). 일치하면 `RESTORE_VERIFIED`, 다르면 `RESTORE_MISMATCH`
 7. `RESTORE_VERIFIED`인 파일만을 대상으로, 속성 재설정용 스크립트 `manifests/<runId>-reapply.sh`를 쓴다
 
-50 GiB(Access Point의 업로드 상한)를 넘는 파일은 S3 Glacier 복원을 요청하고, 복원이 끝난 뒤 Access Point로는 복사하지 않습니다. 원장은 `RESTORED_IN_BUCKET`이 되고 이유가 `restoreNote`에 남습니다. 복원된 파일은 아카이브용 버킷의 `archiveKey`에 있으므로 `aws s3 cp s3://<아카이브용 버킷>/<archiveKey> <저장 위치>`로 다운로드합니다(임시 사본은 `days`에 지정한 일수가 지나면 사라집니다). 마지막 단계(`reapply`)의 결과는 `RESTORE_MISMATCH` 파일, `RESTORED`인 채 대조되지 않은 파일, 실패했거나 대기 한도를 넘은 파일(`failed`), 버킷에만 복원한 파일(`restoredInBucketOnly`: 버킷, `archiveKey`, `s3Uri`) 중 하나라도 있으면 `outcome`이 `COMPLETED_WITH_ERRORS`가 되고, 없으면 `COMPLETED`입니다.
+50 GiB(Access Point의 업로드 상한)를 넘는 파일은 S3 Glacier 복원을 요청하고, 복원이 끝난 뒤 Access Point로는 복사하지 않습니다. 원장은 `RESTORED_IN_BUCKET`이 되고 이유가 `restoreNote`에 남습니다. 복원된 파일은 아카이브용 버킷의 `archiveKey`에 있으므로 `aws s3 cp s3://<아카이브용 버킷>/<archiveKey> <저장 위치>`로 다운로드합니다(임시 사본은 `days`에 지정한 일수가 지나면 사라집니다). 마지막 단계(`reapply`)의 결과는 `RESTORE_MISMATCH` 파일, `RESTORED`인 채 대조되지 않은 파일, 실패했거나 대기 한도를 넘은 파일(`failed`), 버킷에만 복원한 파일(`restoredInBucketOnly`: 버킷, `archiveKey`, `s3Uri`) 중 하나라도 있으면 `outcome`이 `COMPLETED_WITH_ERRORS`가 되고, 없으면 `COMPLETED`입니다.AWS에서 1회 확인했습니다(2026-12-06, ap-northeast-1, 51 GiB 파일, `Standard`). 이미 복원된 오브젝트에 대한 복원은 1분 이내에 `RESTORED_IN_BUCKET`으로 끝났고, 결과는 `COMPLETED_WITH_ERRORS`와 `restoredInBucketOnly`의 S3 URI였습니다. 그 오브젝트를 `aws s3 cp`로 NFS 볼륨에 복사하는 데 420초가 걸렸고, SHA-256은 원본 파일과 일치했습니다.
 
 복원된 파일의 소유자는 0:1, 모드는 644, 수정 시각은 복원한 시각이었습니다(위 환경에서 확인). 원래 값은 `CopyObject`로는 복원되지 않습니다.
 `RESTORE_MISMATCH` 파일은 기본적으로 복원 대상으로 선택하지 않습니다. Access Point에 있는 사본이 원장과 일치하지 않은 항목이며, 그대로 선택하면 `EXISTS`로 남기 때문입니다. 다시 하려면 복원 입력에 `"retryMismatched": true`(JSON 불리언)를 지정합니다. 이 경우에만 해당 `runId`의 원장이 지금 `RESTORE_MISMATCH`인 항목만 대상이 되며, Access Point에 있는 불일치 사본을 버킷의 사본으로 덮어씁니다. 다른 상태의 항목은 이 지정을 해도 기존 파일을 덮어쓰지 않습니다. 덮어쓴 뒤에는 기존과 같은 다시 읽기로 `RESTORE_VERIFIED` 또는 `RESTORE_MISMATCH`가 됩니다.

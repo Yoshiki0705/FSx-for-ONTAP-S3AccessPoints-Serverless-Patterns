@@ -99,7 +99,6 @@
 - 收到 S3 的 HTTP 503 `SlowDown` 時的重試（執行中未發生）。S3 服務模型中沒有 `SlowDown` 錯誤類型，實際執行中見到的 2 個未建模錯誤（重複還原請求的 409 與前提條件不符的 412）都以 `S3.S3Exception` 傳回。因此 S3 SDK 整合的任務在 `S3.SlowDownException` 之外也重試 `S3.S3Exception`（412 也會最多重試 3 次，之後檔案變為 `CHANGED`）。原因類別：技術上困難（無法刻意觸發）
 - `kms:Verify` 的節流。原因類別：技術上困難（需要超過 KMS 配額的請求速率）
 - 透過此模式還原 S3 Glacier Deep Archive 的物件。原因類別：時間（測量正在進行）
-- 在 AWS 上還原超過 50 GiB 的檔案並只留在儲存桶中、不複製。目前只用測試和狀態機的結構檢查確認。原因類別：時間
 - Windows 用戶端透過 SMB 存取。原因類別：範圍外（此模式不使用 SMB）
 - SNS 和 Parameter Store 以外的核准管道。原因類別：範圍外（此模式未實作）
 ### 刪除前確認中殘留的寫入視窗
@@ -143,7 +142,7 @@
 6. 透過 Access Point 把恢復的檔案讀回，計算雜湊，與帳本的 SHA-256、CRC64NVME 和大小比較（超過 5 GiB 用 Fargate）。一致則為 `RESTORE_VERIFIED`，不一致則為 `RESTORE_MISMATCH`
 7. 只針對 `RESTORE_VERIFIED` 的檔案，寫出用於重新設定屬性的指令碼 `manifests/<runId>-reapply.sh`
 
-超過 50 GiB（Access Point 的上傳上限）的檔案，會請求 S3 Glacier 還原，還原完成後不複製到 Access Point。帳本變為 `RESTORED_IN_BUCKET`，原因記在 `restoreNote` 中。還原出的檔案位於封存儲存貯體的 `archiveKey`，用 `aws s3 cp s3://<封存儲存貯體>/<archiveKey> <儲存位置>` 下載（暫時副本在 `days` 指定的天數後消失）。最後一步（`reapply`）的結果中，只要有 `RESTORE_MISMATCH` 的檔案、仍為 `RESTORED` 而未核對的檔案、失敗或超過等待上限的檔案（`failed`）、僅還原到儲存桶的檔案（`restoredInBucketOnly`：儲存桶、`archiveKey`、`s3Uri`），`outcome` 就是 `COMPLETED_WITH_ERRORS`；都沒有時為 `COMPLETED`。
+超過 50 GiB（Access Point 的上傳上限）的檔案，會請求 S3 Glacier 還原，還原完成後不複製到 Access Point。帳本變為 `RESTORED_IN_BUCKET`，原因記在 `restoreNote` 中。還原出的檔案位於封存儲存貯體的 `archiveKey`，用 `aws s3 cp s3://<封存儲存貯體>/<archiveKey> <儲存位置>` 下載（暫時副本在 `days` 指定的天數後消失）。最後一步（`reapply`）的結果中，只要有 `RESTORE_MISMATCH` 的檔案、仍為 `RESTORED` 而未核對的檔案、失敗或超過等待上限的檔案（`failed`）、僅還原到儲存桶的檔案（`restoredInBucketOnly`：儲存桶、`archiveKey`、`s3Uri`），`outcome` 就是 `COMPLETED_WITH_ERRORS`；都沒有時為 `COMPLETED`。已在 AWS 上確認 1 次（2026-12-06，ap-northeast-1，51 GiB 的檔案，`Standard`）。對已還原物件的還原在 1 分鐘內以 `RESTORED_IN_BUCKET` 結束，結果為 `COMPLETED_WITH_ERRORS`，`restoredInBucketOnly` 中提供 S3 URI。以 `aws s3 cp` 將該物件複製到 NFS 掛載的磁碟區耗時 420 秒，SHA-256 與原檔案一致。
 
 恢復後的檔案，擁有者為 0:1，模式為 644，修改時間為恢復的時刻（上述環境中的確認）。原來的值無法透過 `CopyObject` 恢復。
 `RESTORE_MISMATCH` 的檔案預設不會被選為恢復對象：Access Point 上的副本與帳本不一致，若直接選中會作為 `EXISTS` 保留。要重做時，在恢復輸入中加上 `"retryMismatched": true`（JSON 布林值）。只有此時，該 `runId` 的帳本目前為 `RESTORE_MISMATCH` 的項目才會被選中，並用儲存桶中的副本覆寫 Access Point 上不一致的副本。其他狀態的項目即使指定了該旗標，也不會覆寫既有檔案。覆寫之後，同樣的回讀會得到 `RESTORE_VERIFIED` 或 `RESTORE_MISMATCH`。

@@ -99,7 +99,6 @@
 - 收到 S3 的 HTTP 503 `SlowDown` 时的重试（运行中未发生）。S3 服务模型中没有 `SlowDown` 错误类型，实际运行中见到的 2 个未建模错误（重复恢复请求的 409 与前提条件不满足的 412）都以 `S3.S3Exception` 返回。因此 S3 SDK 集成的任务在 `S3.SlowDownException` 之外也重试 `S3.S3Exception`（412 也会最多重试 3 次，之后文件变为 `CHANGED`）。原因类别：技术上困难（无法有意触发）
 - `kms:Verify` 的限流。原因类别：技术上困难（需要超过 KMS 配额的请求速率）
 - 通过该模式恢复 S3 Glacier Deep Archive 的对象。原因类别：时间（测量正在进行）
-- 在 AWS 上恢复超过 50 GiB 的文件并只留在存储桶中、不复制。目前只用测试和状态机的结构检查确认。原因类别：时间
 - Windows 客户端通过 SMB 访问。原因类别：范围外（该模式不使用 SMB）
 - SNS 和 Parameter Store 以外的批准渠道。原因类别：范围外（该模式未实现）
 ### 删除前确认中残留的写入窗口
@@ -143,7 +142,7 @@ Iceberg、Delta 或 Hive 表的数据文件、运行中的数据库的文件、�
 6. 通过 Access Point 把恢复的文件读回，计算哈希，并与台账中的 SHA-256、CRC64NVME 和大小比较（超过 5 GiB 用 Fargate）。一致为 `RESTORE_VERIFIED`，不一致为 `RESTORE_MISMATCH`
 7. 仅针对 `RESTORE_VERIFIED` 的文件，写出用于重新设置属性的脚本 `manifests/<runId>-reapply.sh`
 
-超过 50 GiB（Access Point 的上传上限）的文件，会请求 S3 Glacier 恢复，恢复完成后不复制到 Access Point。台账变为 `RESTORED_IN_BUCKET`，原因记在 `restoreNote` 中。恢复出的文件位于归档存储桶的 `archiveKey`，用 `aws s3 cp s3://<归档存储桶>/<archiveKey> <保存位置>` 下载（临时副本在 `days` 指定的天数后消失）。最后一步（`reapply`）的结果中，只要有 `RESTORE_MISMATCH` 的文件、仍为 `RESTORED` 而未核对的文件、失败或超过等待上限的文件（`failed`）、仅恢复到存储桶的文件（`restoredInBucketOnly`：存储桶、`archiveKey`、`s3Uri`），`outcome` 就是 `COMPLETED_WITH_ERRORS`；都没有时为 `COMPLETED`。
+超过 50 GiB（Access Point 的上传上限）的文件，会请求 S3 Glacier 恢复，恢复完成后不复制到 Access Point。台账变为 `RESTORED_IN_BUCKET`，原因记在 `restoreNote` 中。恢复出的文件位于归档存储桶的 `archiveKey`，用 `aws s3 cp s3://<归档存储桶>/<archiveKey> <保存位置>` 下载（临时副本在 `days` 指定的天数后消失）。最后一步（`reapply`）的结果中，只要有 `RESTORE_MISMATCH` 的文件、仍为 `RESTORED` 而未核对的文件、失败或超过等待上限的文件（`failed`）、仅恢复到存储桶的文件（`restoredInBucketOnly`：存储桶、`archiveKey`、`s3Uri`），`outcome` 就是 `COMPLETED_WITH_ERRORS`；都没有时为 `COMPLETED`。已在 AWS 上确认 1 次（2026-12-06，ap-northeast-1，51 GiB 的文件，`Standard`）。对已恢复对象的恢复在 1 分钟内以 `RESTORED_IN_BUCKET` 结束，结果为 `COMPLETED_WITH_ERRORS`，`restoredInBucketOnly` 中给出 S3 URI。用 `aws s3 cp` 将该对象复制到 NFS 挂载的卷耗时 420 秒，SHA-256 与原文件一致。
 
 恢复后的文件，所有者为 0:1，模式为 644，修改时间为恢复的时刻（上述环境中的确认）。原来的值无法通过 `CopyObject` 恢复。
 `RESTORE_MISMATCH` 的文件默认不会被选为恢复对象：Access Point 上的副本与台账不一致，若直接选中会作为 `EXISTS` 保留。要重做时，在恢复输入中加上 `"retryMismatched": true`（JSON 布尔值）。只有此时，该 `runId` 的台账当前为 `RESTORE_MISMATCH` 的条目才会被选中，并用存储桶中的副本覆盖 Access Point 上不一致的副本。其他状态的条目即使指定了该标志，也不会覆盖已有文件。覆盖之后，同样的回读会得到 `RESTORE_VERIFIED` 或 `RESTORE_MISMATCH`。

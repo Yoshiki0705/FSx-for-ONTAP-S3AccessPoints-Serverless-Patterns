@@ -99,7 +99,6 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある
 - S3 の HTTP 503 `SlowDown` を受けたときの再試行（実機では起きていません）。S3 のサービスモデルに `SlowDown` のエラーの型はなく、実機で見たモデルにない 2 つのエラー（409 の復元の二重投入と 412 の前提条件の不一致）はどちらも `S3.S3Exception` で返りました。そのため、S3 の SDK 統合のタスクは `S3.SlowDownException` と並べて `S3.S3Exception` も再試行します（412 も最大 3 回再試行してから、ファイルの `CHANGED` になります）。理由の区分: 技術的に難しい（意図して起こせない）
 - `kms:Verify` のスロットリング。理由の区分: 技術的に難しい（KMS のクォータを超えるリクエスト率が要る）
 - パターンを通した S3 Glacier Deep Archive の戻し。理由の区分: 時間（測定の途中）
-- 50 GiB を超えるファイルを、コピーせずバケットに残す戻しの AWS での実行。テストとステートマシンの構造検査だけで確かめています。理由の区分: 時間
 - Windows クライアントからの SMB。理由の区分: 範囲外（このパターンは SMB を使わない）
 - SNS と Parameter Store 以外の承認の経路。理由の区分: 範囲外（パターンが実装していない）
 ### 消す前の確認に残る書き込みの窓
@@ -143,7 +142,7 @@ Iceberg、Delta、Hive 形式の表のデータファイル、使用中のデー
 6. 戻したファイルを Access Point から読み直してハッシュを計算し、台帳の SHA-256、CRC64NVME、大きさと比べる（5 GiB 超は Fargate）。一致すれば `RESTORE_VERIFIED`、違えば `RESTORE_MISMATCH`
 7. 属性の付け直し用スクリプト `manifests/<runId>-reapply.sh` を書く。対象は `RESTORE_VERIFIED` のファイルだけ
 
-50 GiB（Access Point のアップロード上限）を超えるファイルは、S3 Glacier の復元を要求し、復元が終わった後に Access Point へはコピーしません。台帳は `RESTORED_IN_BUCKET` になり、`reason` に当たる `restoreNote` が残ります。戻したファイルはアーカイブ用バケットの `archiveKey` にあるので、`aws s3 cp s3://<アーカイブ用バケット>/<archiveKey> <保存先>` でダウンロードします（一時コピーは `days` で指定した日数で消えます）。戻し終わった時点の結果（`reapply`）は、`RESTORE_MISMATCH`、`RESTORED` のまま照合されていないファイル、失敗または待ちの上限を超えたファイル（`failed`）、バケットにだけ戻したファイル（`restoredInBucketOnly`、バケット、`archiveKey`、`s3Uri`）のどれかがあれば `outcome` が `COMPLETED_WITH_ERRORS` になり、どれもなければ `COMPLETED` です。
+50 GiB（Access Point のアップロード上限）を超えるファイルは、S3 Glacier の復元を要求し、復元が終わった後に Access Point へはコピーしません。台帳は `RESTORED_IN_BUCKET` になり、`reason` に当たる `restoreNote` が残ります。戻したファイルはアーカイブ用バケットの `archiveKey` にあるので、`aws s3 cp s3://<アーカイブ用バケット>/<archiveKey> <保存先>` でダウンロードします（一時コピーは `days` で指定した日数で消えます）。戻し終わった時点の結果（`reapply`）は、`RESTORE_MISMATCH`、`RESTORED` のまま照合されていないファイル、失敗または待ちの上限を超えたファイル（`failed`）、バケットにだけ戻したファイル（`restoredInBucketOnly`、バケット、`archiveKey`、`s3Uri`）のどれかがあれば `outcome` が `COMPLETED_WITH_ERRORS` になり、どれもなければ `COMPLETED` です。AWS で 1 回確かめました（2026-12-06、ap-northeast-1、51 GiB のファイル、`Standard`）。復元済みのオブジェクトに対する戻しは 1 分以内に `RESTORED_IN_BUCKET` で終わり、結果は `COMPLETED_WITH_ERRORS` と `restoredInBucketOnly` の S3 URI でした。その URI から `aws s3 cp` で NFS のボリュームへ写すと 420 秒かかり、SHA-256 は元のファイルと一致しました。
 
 戻したファイルの所有者は 0:1、モードは 644、更新時刻は戻した時刻でした（上の環境の確認）。元の値は `CopyObject` では戻りません。
 `RESTORE_MISMATCH` のファイルは、既定では戻しの対象に選びません。Access Point にある写しが台帳と一致しなかった項目で、そのまま選ぶと `EXISTS` として残るためです。やり直すときは、戻しの入力に `"retryMismatched": true`（JSON の真偽値）を付けます。この場合に限り、その `runId` の台帳が今 `RESTORE_MISMATCH` の項目だけが対象になり、Access Point にある不一致の写しを、バケットの写しで上書きします。ほかのステータスの項目は、この指定でも既存のファイルを上書きしません。上書きの後は、これまでと同じ読み直しで `RESTORE_VERIFIED` か `RESTORE_MISMATCH` になります。
