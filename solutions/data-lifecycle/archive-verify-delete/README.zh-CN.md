@@ -94,11 +94,11 @@
 - 没有 Access Point 策略（`NoSuchAccessPointPolicy`）时，在同一账户内，仅用堆栈的 IAM 角色，批准、选择、复制、`HeadObject` 和删除都成功了（2 个 256 KiB 的文件，`DEEP_ARCHIVE`，2026-12-06 UTC，1 次）。因此，`tools/render_access_point_policy.py` 生成的策略在同一账户内不是必需的，而是进一步收紧权限的附加限制
 - SnapMirror 目标端（同一 SVM 内，策略 `MirrorAllSnapshots`，DP 卷）。该模式删除 3 个文件之后，到下一次更新为止，目标端仍有这 3 个文件。通过 NFS 用 `cp -p` 复制回去，所有者、模式和 mtime 得以保留，SHA-256 一致。更新 1 次后，目标端的活动文件系统中已没有被删除的文件；前一个 SnapMirror 快照中仍有，较新的快照中没有。因此在 `MirrorAllSnapshots` 下，被删除的文件只会在目标端保留到下下次更新，除非保留了包含该文件的快照（保管库，或在源端保留的快照）。未尝试保留策略（1 次）
 - 加入 Active Directory 的 SVM（AWS Managed Microsoft AD，`FileSystemAdministratorsGroup` 为 "Domain Admins"，含中间的 OU，NTFS 风格的卷，Access Point 用户为域用户）：3 个文件的归档、批准、删除和 `Expedited` 恢复成功，结果为 `RESTORE_VERIFIED`，SHA-256 一致。撤销目录控制器的安全组上的全部入站规则，使域控制器不可达后，操作在约 3 至 5 分钟内仍然正常；之后，对该 Access Point 的 `ListObjectsV2`、`GetObject`、`PutObject` 以 `InvalidBucketState`（"The request is not valid for the current state of the bucket"）失败，而不是 `AccessDenied`，`HeadBucket` 在成功和 `409 Conflict` 之间交替。同一文件系统上未加入 AD 的 SVM 的 Access Point 仍然正常（对照）。恢复规则后，5 分钟内操作恢复。在一个会话中观察到 2 次（ONTAP 9.19.1P4D1）
-- 用 `allowOversize: true` 让 51 GiB（54,760,833,024 B）的文件通过了该模式（Fargate arm64，2 vCPU，8 GiB，`GLACIER`）。选择、哈希计算和复制在 Fargate 中完成，从开始到发出批准请求用了 13 分钟。账本中的 SHA-256 与通过 NFS 计算的 SHA-256 一致，归档存储桶中的对象长度相同并带有 CRC64NVME，批准后变为 `DELETED`（1 次）。该文件的恢复仍在测量中，尚无结果
+- 用 `allowOversize: true` 让 51 GiB（54,760,833,024 B）的文件通过了该模式（Fargate arm64，2 vCPU，8 GiB，`GLACIER`）。选择、哈希计算和复制在 Fargate 中完成，从开始到发出批准请求用了 13 分钟。账本中的 SHA-256 与通过 NFS 计算的 SHA-256 一致，归档存储桶中的对象长度相同并带有 CRC64NVME，批准后变为 `DELETED`（1 次）。用 `Standard`（`GLACIER`）恢复该文件，从请求到恢复完成约 3 小时 5 分钟（1 次）
 ### 未确认的事项
 - 收到 S3 的 HTTP 503 `SlowDown` 时的重试（运行中未发生）。S3 服务模型中没有 `SlowDown` 错误类型，实际运行中见到的 2 个未建模错误（重复恢复请求的 409 与前提条件不满足的 412）都以 `S3.S3Exception` 返回。因此 S3 SDK 集成的任务在 `S3.SlowDownException` 之外也重试 `S3.S3Exception`（412 也会最多重试 3 次，之后文件变为 `CHANGED`）。原因类别：技术上困难（无法有意触发）
 - `kms:Verify` 的限流。原因类别：技术上困难（需要超过 KMS 配额的请求速率）
-- 通过该模式恢复 S3 Glacier Deep Archive 的对象，以及通过该模式恢复超过 50 GiB 的文件。原因类别：时间（测量正在进行）
+- 通过该模式恢复 S3 Glacier Deep Archive 的对象。原因类别：时间（测量正在进行）
 - Windows 客户端通过 SMB 访问。原因类别：范围外（该模式不使用 SMB）
 - SNS 和 Parameter Store 以外的批准渠道。原因类别：范围外（该模式未实现）
 ### 删除前确认中残留的写入窗口
@@ -118,7 +118,7 @@
 | 8. 删除 | 仅限台账中为 `APPROVED` 的文件。逐个文件确认 ETag 和大小，相同则 `DeleteObject`，不同则保留为 `CHANGED` | `delete` |
 | 9. 记录 | `manifests/<runId>-result.json` 和 EMF 指标（件数、字节数、排除数）。仍有 `DELETING` 或 `APPROVED` 的条目时为 `COMPLETED_WITH_ERRORS` | `summarize` |
 即使 `dryRun=true`，也会执行到第 6 步。也就是说会进行复制，并产生归档类别的存储费用（有最短存储期限）。试用时请把 `maxFiles` 设小。不会执行删除。
-台账的状态按 `SELECTED`、`RECORDED`、`COPIED`、`VERIFIED`、`APPROVED`、`DELETING`、`DELETED`、`RESTORED`、`RESTORE_VERIFIED` 的顺序推进，中途的出口是 `CHANGED`、`MISMATCH`、`FAILED`、`SKIPPED_TOO_LARGE` 和 `RESTORE_MISMATCH`。只有 `APPROVED` 的文件（要求第二份副本时，还须其第二份副本也已核对）才能被删除。
+台账的状态按 `SELECTED`、`RECORDED`、`COPIED`、`VERIFIED`、`APPROVED`、`DELETING`、`DELETED`、`RESTORED`、`RESTORE_VERIFIED` 的顺序推进，中途的出口是 `CHANGED`、`MISMATCH`、`FAILED`、`SKIPPED_TOO_LARGE`、`RESTORE_MISMATCH` 和 `RESTORED_IN_BUCKET`。只有 `APPROVED` 的文件（要求第二份副本时，还须其第二份副本也已核对）才能被删除。
 
 已使用过的 `runId` 会成为输入错误。要继续中断的运行，请给出相同的 `runId` 并加上 `"resume": true`（见下文“从中断的删除中恢复”）。归档键中带有 `runId`，因此 dry run 与正式运行之间，或改写后的重新归档，都不会互相覆盖对象。未启用版本控制时，覆盖会删除先前的对象，在有最短存储期限的类别中，这可能产生提前删除费用。
 
@@ -126,7 +126,7 @@
 
 | 条件 | 默认 | 原因 |
 |---|---|---|
-| 超过 50 GiB | 排除，并在台账中记录为 `SKIPPED_TOO_LARGE`。`allowOversize: true` 会将其包含在内 | 官方页面（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)，2026-11-26 阅读）写道 "Maximum object size is 50 GiB for uploads, but you can download objects larger than that"。恢复是通过 Access Point 写入的，因此本模式无法把更大的文件恢复到那里（可以直接从存储桶下载） [E-021] |
+| 超过 50 GiB | 排除，并在台账中记录为 `SKIPPED_TOO_LARGE`。`allowOversize: true` 会将其包含在内 | 官方页面（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)，2026-11-26 阅读）写道 "Maximum object size is 50 GiB for uploads, but you can download objects larger than that"。恢复是通过 Access Point 写入的，因此更大的文件不会复制到那里。会请求 S3 Glacier 恢复，台账记录 `RESTORED_IN_BUCKET`，由操作人员从存储桶的键直接下载 [E-021] |
 | 小于 `MinFileSizeBytes` | 131,072 字节（128 KiB）。可用输入的 `minSizeBytes` 更改 | 根据[Comparing the Amazon S3 storage classes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare)（2026-11-26 阅读），Standard-IA 和 Glacier Instant Retrieval 每个对象至少按 128 KB 计费，Glacier Flexible Retrieval 和 Deep Archive 每个对象另加 40 KB 的元数据（32 KB 按该类别的价格，8 KB 按 Standard 的价格）。对小文件来说，这比数据本身还大 |
 | `ExcludePatterns`（glob）、`ExcludePrefixes` | `ExcludePatterns` 为下面的列表，`ExcludePrefixes` 为空 | 堆栈的值始终适用；输入的 `excludePatterns` 和 `excludePrefixes` 只能追加。请把法律保留的前缀放在这里 |
 
@@ -142,10 +142,12 @@ Iceberg、Delta 或 Hive 表的数据文件、运行中的数据库的文件、�
 6. 通过 Access Point 把恢复的文件读回，计算哈希，并与台账中的 SHA-256、CRC64NVME 和大小比较（超过 5 GiB 用 Fargate）。一致为 `RESTORE_VERIFIED`，不一致为 `RESTORE_MISMATCH`
 7. 仅针对 `RESTORE_VERIFIED` 的文件，写出用于重新设置属性的脚本 `manifests/<runId>-reapply.sh`
 
+超过 50 GiB（Access Point 的上传上限）的文件，会请求 S3 Glacier 恢复，恢复完成后不复制到 Access Point。台账变为 `RESTORED_IN_BUCKET`，原因记在 `restoreNote` 中。恢复出的文件位于归档存储桶的 `archiveKey`，用 `aws s3 cp s3://<归档存储桶>/<archiveKey> <保存位置>` 下载（临时副本在 `days` 指定的天数后消失）。最后一步（`reapply`）的结果中，只要有 `RESTORE_MISMATCH` 的文件、仍为 `RESTORED` 而未核对的文件、失败或超过等待上限的文件（`failed`）、仅恢复到存储桶的文件（`restoredInBucketOnly`：存储桶、`archiveKey`、`s3Uri`），`outcome` 就是 `COMPLETED_WITH_ERRORS`；都没有时为 `COMPLETED`。已在 AWS 上确认 1 次（2026-12-06，ap-northeast-1，51 GiB 的文件，`Standard`）。对已恢复对象的恢复在 1 分钟内以 `RESTORED_IN_BUCKET` 结束，结果为 `COMPLETED_WITH_ERRORS`，`restoredInBucketOnly` 中给出 S3 URI。用 `aws s3 cp` 将该对象复制到 NFS 挂载的卷耗时 420 秒，SHA-256 与原文件一致。
+
 恢复后的文件，所有者为 0:1，模式为 644，修改时间为恢复的时刻（上述环境中的确认）。原来的值无法通过 `CopyObject` 恢复。
 `RESTORE_MISMATCH` 的文件默认不会被选为恢复对象：Access Point 上的副本与台账不一致，若直接选中会作为 `EXISTS` 保留。要重做时，在恢复输入中加上 `"retryMismatched": true`（JSON 布尔值）。只有此时，该 `runId` 的台账当前为 `RESTORE_MISMATCH` 的条目才会被选中，并用存储桶中的副本覆盖 Access Point 上不一致的副本。其他状态的条目即使指定了该标志，也不会覆盖已有文件。覆盖之后，同样的回读会得到 `RESTORE_VERIFIED` 或 `RESTORE_MISMATCH`。
 
-各层级的恢复等待（S3 Glacier Flexible Retrieval，每次运行 2 个 256 KiB 的文件，`MapConcurrency=1`）：`Standard` 的第一个文件在请求 3 小时 10 分后恢复，第二个在 6 小时 17 分后恢复。`Bulk` 的第一个文件在请求 5 小时 28 分后恢复，第二个在 10 小时 54 分后恢复。恢复状态机在 Map 内以 `MaxConcurrency` = `MapConcurrency` 对每个文件发出恢复请求并等待完成。默认值 1 时，第二个文件的恢复请求要等第一个文件恢复后才发送，所以 N 个文件的运行大约需要恢复时间的 N 倍。在这一行为改变之前，恢复等待较长的层级时请调高 `MapConcurrency`。该值也决定归档时的复制并行度。
+各层级的恢复等待（S3 Glacier Flexible Retrieval，每次运行 2 个 256 KiB 的文件，`MapConcurrency=1`）：`Standard` 的第一个文件在请求 3 小时 10 分后恢复，第二个在 6 小时 17 分后恢复。`Bulk` 的第一个文件在请求 5 小时 28 分后恢复，第二个在 10 小时 54 分后恢复。恢复状态机在 Map 内以 `MaxConcurrency` = `MapConcurrency` 对每个文件发出恢复请求并等待完成。默认值 1 时，第二个文件的恢复请求要等第一个文件恢复后才发送，所以 N 个文件的运行大约需要恢复时间的 N 倍。在这一行为改变之前，恢复等待较长的层级时请调高 `MapConcurrency`。该值也决定归档时的复制并行度。 单个 51 GiB（54,760,833,024 B）文件的 `Standard` 恢复（`GLACIER`），在请求约 3 小时 5 分钟后完成（1 次）。
 ### 从中断的删除中恢复
 Lambda 在删除中途停止，或重试次数用尽，可能使台账中的条目留在 `DELETING` 或 `APPROVED`。结果中会显示为 `COMPLETED_WITH_ERRORS`、`stuckDeleting` 和 `notDeleted`，并且 `FilesStuckDeletingAlarm` 会触发。用相同的 `runId` 和 `"resume": true` 启动归档状态机，会运行 `reconcile`，按下表处理这些条目，然后对剩下的文件重新请求批准。
 | 台账 | Access Point | 结果 |
@@ -395,7 +397,7 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 - 在 UNIX 样式的卷上确认。大小和 mtime 都不变的内容变更，无法通过 ETag 和大小的确认检测到（参见“端到端运行中确认的行为”）。`chown` 是否会改变 ETag 尚未确认
 - 属性是通过目录清单获取的。为了一个文件要读取整个父目录，因此对大目录会变慢
 - 归档用存储桶的版本控制不是 Object Lock。版本会保留，但有权限就可以删除版本
-- 超过 50 GiB 的文件默认不会被选择。若用 `allowOversize: true` 将其包含在内，则无法把它们恢复到 Access Point；请从存储桶下载
+- 超过 50 GiB 的文件默认不会被选择。若用 `allowOversize: true` 将其包含在内，恢复时会请求 S3 Glacier 恢复，但不复制到 Access Point，台账为 `RESTORED_IN_BUCKET`；请从存储桶的键直接下载
 - `requestedBy` 和 `approver` 是自行申报的值。请用 IAM 和 CloudTrail 按主体确认职责分离
 ## 相关文档
 - [Architecture (EN)](docs/architecture.en.md)

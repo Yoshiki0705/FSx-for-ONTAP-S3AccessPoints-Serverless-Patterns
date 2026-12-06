@@ -32,7 +32,7 @@ archive: Plan → [resume: ResumeReconcile → ResumeDefaults → PrepareManifes
   → RecordApproval (起動者と承認者の分離、台帳を APPROVED に) → ApprovalRecordedChoice
   → DeleteFiles (Distributed Map、ファイルごとに delete) → Summarize
 restore: Select → RestoreFiles (Distributed Map): Prepare → (復元要求 → 待つ) → copy
-  → Finalize (RESTORED) → 照合 (Lambda、5 GiB 超は Fargate) → RESTORE_VERIFIED / RESTORE_MISMATCH → ReapplyManifest
+  → [50 GiB 超: コピーしない、RESTORED_IN_BUCKET] → Finalize (RESTORED) → 照合 (Lambda、5 GiB 超は Fargate) → RESTORE_VERIFIED / RESTORE_MISMATCH → ReapplyManifest
 ```
 削除の状態に着くには `RequestApproval`、`ApprovalCheck`、`DryRunChoice`、`RecordApproval` のすべてを通る必要があります。この性質はテスト（`test_definitions.py`）で、状態の遷移図から各状態を取り除いて到達できなくなることを確かめています。さらに `delete` 関数自身が、台帳の状態が `APPROVED` でない項目を消しません。関数を直接呼び出しても、承認の記録のない項目は消えません（`test_approval_gate.py`）。
 ## 照合の方式
@@ -45,7 +45,7 @@ restore: Select → RestoreFiles (Distributed Map): Prepare → (復元要求 �
 | 属性 | 内容 |
 |---|---|
 | `runId`（PK）、`key`（SK） | 実行とファイルのキー |
-| `status` | `SELECTED`、`RECORDED`、`COPIED`、`VERIFIED`、`APPROVED`、`DELETING`、`DELETED`、`RESTORED`、`RESTORE_VERIFIED`、`RESTORE_MISMATCH`、`CHANGED`、`MISMATCH`、`FAILED`、`SKIPPED_TOO_LARGE` |
+| `status` | `SELECTED`、`RECORDED`、`COPIED`、`VERIFIED`、`APPROVED`、`DELETING`、`DELETED`、`RESTORED`、`RESTORE_VERIFIED`、`RESTORE_MISMATCH`、`RESTORED_IN_BUCKET`、`CHANGED`、`MISMATCH`、`FAILED`、`SKIPPED_TOO_LARGE` |
 | `size`、`etag`、`lastModified` | 一覧の時点の値。削除の直前に再確認する |
 | `sha256`、`sha256B64`、`crc64nvme` | 5 GiB 以下は Lambda、超える分は Fargate が書く |
 | `archiveBucket`、`archiveKey`、`storageClass` | 写し先（`archiveKey` は `<prefix><runId>/<元のキー>`） |
@@ -85,6 +85,8 @@ Access Point への権限は、IAM のロール側と Access Point のポリシ�
 | 削除の呼び出しの後で例外（タイムアウト、台帳の書き込み失敗） | 項目は `DELETING` と `claimedBy` を残す。再試行が Access Point を見て、無ければ `DELETED`、あれば消す | そのファイル |
 | 再試行が尽きた、または実行が止まって `DELETING`、`APPROVED` が残った | 結果は `COMPLETED_WITH_ERRORS`。`FilesStuckDeletingAlarm` が知らせる。`resume` で整理する（README の「中断した削除の回復」） | そのファイル |
 | 戻したファイルが台帳と違う | `RESTORE_MISMATCH`。`RestoreMismatchAlarm` が知らせる。属性の付け直しの対象から外れる | そのファイル |
+| 戻したファイルが Access Point のアップロード上限（50 GiB）を超える | S3 Glacier の復元は要求し、コピーはせず `RESTORED_IN_BUCKET`。結果の `restoredInBucketOnly` に載り、`outcome` は `COMPLETED_WITH_ERRORS` | そのファイル |
+| 戻しの項目が失敗する、または待ちの上限を超える | 台帳の項目に理由を記録する（`restoreOutcome`、`restoreError`。ステータスは変えない）。結果の `failed` に載り、`outcome` は `COMPLETED_WITH_ERRORS` | そのファイル |
 | 戻し先に同名のファイルがある | `EXISTS` で上書きしない | そのファイル |
 ## ロールバック
 アーカイブは、写した後であれば、承認の前に実行を止めればファイルは消えません。消した後は「戻し」のステートマシンで戻します。`DELETING` や `CHANGED` のまま残った項目も、アーカイブ用バケットに写しがあれば戻しの対象に選ばれます。アーカイブ用バケットのオブジェクトと台帳は、スタックを削除しても残ります（`DeletionPolicy: Retain`）。

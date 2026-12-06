@@ -32,7 +32,7 @@ archive: Plan → [resume: ResumeReconcile → ResumeDefaults → PrepareManifes
   → RecordApproval (separation of starter and approver, ledger to APPROVED) → ApprovalRecordedChoice
   → DeleteFiles (Distributed Map, one delete call per file) → Summarize
 restore: Select → RestoreFiles (Distributed Map): Prepare → (request restore → wait) → copy
-  → Finalize (RESTORED) → verify (Lambda; Fargate above 5 GiB) → RESTORE_VERIFIED / RESTORE_MISMATCH → ReapplyManifest
+  → [above 50 GiB: no copy, RESTORED_IN_BUCKET] → Finalize (RESTORED) → verify (Lambda; Fargate above 5 GiB) → RESTORE_VERIFIED / RESTORE_MISMATCH → ReapplyManifest
 ```
 Reaching the delete state requires passing `RequestApproval`, `ApprovalCheck`, `DryRunChoice` and `RecordApproval`. The tests (`test_definitions.py`) check this by removing each state from the transition graph and confirming delete becomes unreachable. In addition, the `delete` function itself does not delete an item whose ledger status is not `APPROVED`: invoking the function directly deletes nothing that has no approval record (`test_approval_gate.py`).
 ## Verification method
@@ -45,7 +45,7 @@ A `COMPOSITE` result or a missing checksum is not treated as a match; the item b
 | Attribute | Content |
 |---|---|
 | `runId` (PK), `key` (SK) | Run and file key |
-| `status` | `SELECTED`, `RECORDED`, `COPIED`, `VERIFIED`, `APPROVED`, `DELETING`, `DELETED`, `RESTORED`, `RESTORE_VERIFIED`, `RESTORE_MISMATCH`, `CHANGED`, `MISMATCH`, `FAILED`, `SKIPPED_TOO_LARGE` |
+| `status` | `SELECTED`, `RECORDED`, `COPIED`, `VERIFIED`, `APPROVED`, `DELETING`, `DELETED`, `RESTORED`, `RESTORE_VERIFIED`, `RESTORE_MISMATCH`, `RESTORED_IN_BUCKET`, `CHANGED`, `MISMATCH`, `FAILED`, `SKIPPED_TOO_LARGE` |
 | `size`, `etag`, `lastModified` | Values at listing time; re-checked just before deletion |
 | `sha256`, `sha256B64`, `crc64nvme` | Written by Lambda up to 5 GiB, by Fargate above |
 | `archiveBucket`, `archiveKey`, `storageClass` | Destination (`archiveKey` is `<prefix><runId>/<original key>`) |
@@ -85,6 +85,8 @@ Access to the Access Point is allowed twice: in the IAM role and in the Access P
 | An exception after the delete call (timeout, failed ledger write) | The item keeps `DELETING` and `claimedBy`; the retry reads the Access Point and records `DELETED` or deletes | That file |
 | Retries are exhausted, or the execution stopped, leaving `DELETING` or `APPROVED` | Outcome `COMPLETED_WITH_ERRORS`; `FilesStuckDeletingAlarm` fires; settle with `resume` (README, "Recovering from an interrupted delete") | That file |
 | A restored file differs from the ledger | `RESTORE_MISMATCH`; `RestoreMismatchAlarm` fires; left out of the attribute reapply script | That file |
+| A restored file is above the Access Point upload limit (50 GiB) | The S3 Glacier restore is requested, the copy is skipped, `RESTORED_IN_BUCKET`; listed in `restoredInBucketOnly` and the outcome is `COMPLETED_WITH_ERRORS` | That file |
+| A restore item fails or exceeds the wait limit | The reason is recorded on the ledger item (`restoreOutcome`, `restoreError`; the status is unchanged); listed in `failed` and the outcome is `COMPLETED_WITH_ERRORS` | That file |
 | A file with the same name exists at the restore target | `EXISTS`, not overwritten | That file |
 ## Rollback
 After copying, stopping the execution before approval leaves the files in place. After deletion, use the restore state machine. Items left as `DELETING` or `CHANGED` are also selected for restore when the archive bucket holds a copy. The archive bucket's objects and the ledger remain when the stack is deleted (`DeletionPolicy: Retain`).

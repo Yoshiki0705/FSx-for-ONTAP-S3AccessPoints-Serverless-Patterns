@@ -158,7 +158,7 @@
                 "Next": "InitCheck"
               }
             ],
-            "Default": "SizeChoiceR"
+            "Default": "OversizeChoice"
           },
           "InitCheck": {
             "Type": "Pass",
@@ -317,7 +317,7 @@
               {
                 "Variable": "$.check.state",
                 "StringEquals": "READY",
-                "Next": "SizeChoiceR"
+                "Next": "OversizeChoice"
               },
               {
                 "Variable": "$.check.state",
@@ -328,10 +328,106 @@
             "Default": "WaitRestore"
           },
           "ItemTimedOut": {
+            "Type": "Task",
+            "Resource": "${RestoreFunctionArn}",
+            "Parameters": {
+              "action": "item_failed",
+              "runId.$": "$.req.runId",
+              "key.$": "$.item.key",
+              "restoreRunId.$": "$.req.restoreRunId",
+              "outcome": "RESTORE_TIMEOUT"
+            },
+            "ResultPath": "$.recorded",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.recordError",
+                "Next": "ItemTimedOutResult"
+              }
+            ],
+            "Next": "ItemTimedOutResult",
+            "TimeoutSeconds": 330
+          },
+          "ItemTimedOutResult": {
             "Type": "Pass",
             "Parameters": {
               "key.$": "$.item.key",
               "outcome": "RESTORE_TIMEOUT"
+            },
+            "End": true
+          },
+          "OversizeChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.prep.oversize",
+                "BooleanEquals": true,
+                "Next": "RecordInBucket"
+              }
+            ],
+            "Default": "SizeChoiceR"
+          },
+          "RecordInBucket": {
+            "Type": "Task",
+            "Resource": "${RestoreFunctionArn}",
+            "Parameters": {
+              "action": "bucket_only",
+              "runId.$": "$.req.runId",
+              "key.$": "$.item.key",
+              "restoreRunId.$": "$.req.restoreRunId"
+            },
+            "ResultPath": "$.recorded",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ItemFailed"
+              }
+            ],
+            "Next": "ItemInBucket",
+            "TimeoutSeconds": 330
+          },
+          "ItemInBucket": {
+            "Type": "Pass",
+            "Parameters": {
+              "key.$": "$.item.key",
+              "outcome": "RESTORED_IN_BUCKET"
             },
             "End": true
           },
@@ -504,6 +600,46 @@
             "End": true
           },
           "ItemFailed": {
+            "Type": "Task",
+            "Resource": "${RestoreFunctionArn}",
+            "Parameters": {
+              "action": "item_failed",
+              "runId.$": "$.req.runId",
+              "key.$": "$.item.key",
+              "restoreRunId.$": "$.req.restoreRunId",
+              "outcome": "FAILED",
+              "error.$": "States.JsonToString($.error)"
+            },
+            "ResultPath": "$.recorded",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.recordError",
+                "Next": "ItemFailedResult"
+              }
+            ],
+            "Next": "ItemFailedResult",
+            "TimeoutSeconds": 330
+          },
+          "ItemFailedResult": {
             "Type": "Pass",
             "Parameters": {
               "key.$": "$.item.key",

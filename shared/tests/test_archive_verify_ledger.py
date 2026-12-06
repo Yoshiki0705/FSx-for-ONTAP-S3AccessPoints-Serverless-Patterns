@@ -87,3 +87,8 @@ def test_has_items(ledger):
 def test_status_values_for_the_new_states_are_distinct():
     names = [L.APPROVED, L.DELETING, L.SKIPPED_TOO_LARGE, L.RESTORE_VERIFIED, L.RESTORE_MISMATCH]
     assert len(set(names)) == 5
+
+
+def test_restored_in_bucket_is_a_distinct_status():
+    names = [L.RESTORED, L.RESTORE_VERIFIED, L.RESTORE_MISMATCH, L.RESTORED_IN_BUCKET]
+    assert len(set(names)) == 4 and L.RESTORED_IN_BUCKET == "RESTORED_IN_BUCKET"
