@@ -94,11 +94,12 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある
 - Access Point にポリシーがなくても（`NoSuchAccessPointPolicy`）、同じアカウントでは、スタックの IAM ロールだけで承認、選択、コピー、`HeadObject`、削除が通りました（256 KiB のファイル 2 つ、`DEEP_ARCHIVE`、2026-12-06 UTC、1 回）。したがって `tools/render_access_point_policy.py` が作るポリシーは、同じアカウントの中では必須ではなく、権限を絞る追加の制限です
 - SnapMirror の宛先（同じ SVM 内、ポリシー `MirrorAllSnapshots`、DP ボリューム）。パターンが 3 ファイルを削除した後も、次の更新までは宛先にその 3 ファイルが残りました。NFS の `cp -p` で戻すと、所有者、モード、mtime が残り、SHA-256 は一致しました。1 回更新した後は、削除したファイルは宛先のアクティブファイルシステムにありませんでした。直前の SnapMirror スナップショットにはあり、新しいスナップショットにはありませんでした。したがって `MirrorAllSnapshots` では、削除したファイルが宛先に残るのは次の次の更新までで、そのファイルを含むスナップショットを残す仕組み（ボールトか、ソース側で残すスナップショット）がなければ消えます。保持ポリシーは試していません（1 回）
 - Active Directory に参加した SVM（AWS Managed Microsoft AD、`FileSystemAdministratorsGroup` は "Domain Admins"、中間の OU あり、NTFS スタイルのボリューム、Access Point のユーザーはドメインユーザー）で、3 ファイルのアーカイブ、承認、削除、`Expedited` の戻しが通り、`RESTORE_VERIFIED` になって SHA-256 は一致しました。ディレクトリのコントローラーのセキュリティグループの受信規則をすべて取り消してドメインコントローラーに届かなくすると、約 3〜5 分は操作が通り続け、その後はその Access Point への `ListObjectsV2`、`GetObject`、`PutObject` が `AccessDenied` ではなく `InvalidBucketState`（"The request is not valid for the current state of the bucket"）で失敗し、`HeadBucket` は成功と `409 Conflict` を交互に返しました。AD に参加していない同じファイルシステムの SVM の Access Point は動き続けました（対照）。規則を戻すと 5 分以内に回復しました。1 つのセッションで 2 回観測しました（ONTAP 9.19.1P4D1）
-- `allowOversize: true` で、51 GiB（54,760,833,024 B）のファイルをパターンに通しました（Fargate arm64、2 vCPU、8 GiB、`GLACIER`）。選択、ハッシュ計算、コピーは Fargate で行われ、開始から承認の依頼まで 13 分でした。台帳の SHA-256 は NFS で計算した値と一致し、アーカイブ用バケットのオブジェクトは同じ長さで CRC64NVME を持ち、承認の後に `DELETED` になりました（1 回）。このファイルの戻しは測定中で、結果はまだありません
+- `allowOversize: true` で、51 GiB（54,760,833,024 B）のファイルをパターンに通しました（Fargate arm64、2 vCPU、8 GiB、`GLACIER`）。選択、ハッシュ計算、コピーは Fargate で行われ、開始から承認の依頼まで 13 分でした。台帳の SHA-256 は NFS で計算した値と一致し、アーカイブ用バケットのオブジェクトは同じ長さで CRC64NVME を持ち、承認の後に `DELETED` になりました（1 回）。このファイルを `Standard`（`GLACIER`）で戻すと、要求から戻しの完了まで約 3 時間 5 分でした（1 回）
 ### 確認していないこと
 - S3 の HTTP 503 `SlowDown` を受けたときの再試行（実機では起きていません）。S3 のサービスモデルに `SlowDown` のエラーの型はなく、実機で見たモデルにない 2 つのエラー（409 の復元の二重投入と 412 の前提条件の不一致）はどちらも `S3.S3Exception` で返りました。そのため、S3 の SDK 統合のタスクは `S3.SlowDownException` と並べて `S3.S3Exception` も再試行します（412 も最大 3 回再試行してから、ファイルの `CHANGED` になります）。理由の区分: 技術的に難しい（意図して起こせない）
 - `kms:Verify` のスロットリング。理由の区分: 技術的に難しい（KMS のクォータを超えるリクエスト率が要る）
-- パターンを通した S3 Glacier Deep Archive の戻しと、50 GiB を超えるファイルの戻し。理由の区分: 時間（測定の途中）
+- パターンを通した S3 Glacier Deep Archive の戻し。理由の区分: 時間（測定の途中）
+- 50 GiB を超えるファイルを、コピーせずバケットに残す戻しの AWS での実行。テストとステートマシンの構造検査だけで確かめています。理由の区分: 時間
 - Windows クライアントからの SMB。理由の区分: 範囲外（このパターンは SMB を使わない）
 - SNS と Parameter Store 以外の承認の経路。理由の区分: 範囲外（パターンが実装していない）
 ### 消す前の確認に残る書き込みの窓
@@ -118,7 +119,7 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある
 | 8. 消す | 台帳が `APPROVED` のファイルだけ。ファイルごとに ETag と大きさを確かめ、同じなら `DeleteObject`。違えば `CHANGED` で残す | `delete` |
 | 9. 記録する | `manifests/<runId>-result.json` と EMF のメトリクス（件数、バイト数、除外の件数）。`DELETING` か `APPROVED` が残れば `COMPLETED_WITH_ERRORS` | `summarize` |
 `dryRun=true` でも段階 6 までは進みます。つまりコピーは行われ、アーカイブ用のクラスの保管料金（最小保管期間あり）が発生します。試すときは `maxFiles` を小さくしてください。削除は行われません。
-台帳のステータスは `SELECTED`、`RECORDED`、`COPIED`、`VERIFIED`、`APPROVED`、`DELETING`、`DELETED`、`RESTORED`、`RESTORE_VERIFIED` の順に進み、途中の出口が `CHANGED`、`MISMATCH`、`FAILED`、`SKIPPED_TOO_LARGE`、`RESTORE_MISMATCH` です。消せるのは `APPROVED`（2 つ目の写しを必須にした場合は、その照合も済んだもの）だけです。
+台帳のステータスは `SELECTED`、`RECORDED`、`COPIED`、`VERIFIED`、`APPROVED`、`DELETING`、`DELETED`、`RESTORED`、`RESTORE_VERIFIED` の順に進み、途中の出口が `CHANGED`、`MISMATCH`、`FAILED`、`SKIPPED_TOO_LARGE`、`RESTORE_MISMATCH`、`RESTORED_IN_BUCKET` です。消せるのは `APPROVED`（2 つ目の写しを必須にした場合は、その照合も済んだもの）だけです。
 
 使用済みの `runId` は入力エラーになります。中断した実行を続けるときだけ、同じ `runId` に `"resume": true` を付けます（下の「中断した削除の回復」）。アーカイブ用バケットのキーに `runId` が入るので、dry run と本番、書き換えた後の再アーカイブが互いのオブジェクトを上書きしません。上書きはバージョニングがなければ前のオブジェクトの削除になり、最小保管期間のあるクラスでは早期削除の料金がかかりえます。
 
@@ -126,7 +127,7 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある
 
 | 条件 | 既定 | 理由 |
 |---|---|---|
-| 50 GiB を超える | 外して台帳に `SKIPPED_TOO_LARGE` を記録する。`allowOversize: true` で含められる | 公式のページ（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)、2026-11-26 閲覧）が "Maximum object size is 50 GiB for uploads, but you can download objects larger than that" と書いている。戻しは Access Point への書き込みなので、超えたファイルはこのパターンでは戻せない（バケットから直接ダウンロードはできる） [E-021] |
+| 50 GiB を超える | 外して台帳に `SKIPPED_TOO_LARGE` を記録する。`allowOversize: true` で含められる | 公式のページ（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)、2026-11-26 閲覧）が "Maximum object size is 50 GiB for uploads, but you can download objects larger than that" と書いている。戻しは Access Point への書き込みなので、超えたファイルは Access Point へコピーしない。S3 Glacier の復元は要求し、台帳に `RESTORED_IN_BUCKET` を記録して、バケットのキーから直接ダウンロードしてもらう [E-021] |
 | `MinFileSizeBytes` 未満 | 131,072 バイト（128 KiB）。入力の `minSizeBytes` で変えられる | [Amazon S3 のストレージクラスの比較](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare)（2026-11-26 閲覧）によると、Standard-IA と Glacier Instant Retrieval は 1 オブジェクトあたり最低 128 KB で課金し、Glacier Flexible Retrieval と Deep Archive は 1 オブジェクトにつき 40 KB（32 KB はそのクラスの単価、8 KB は Standard の単価）のメタデータを加える。小さなファイルではこの分が実体より大きくなる |
 | `ExcludePatterns`（glob）、`ExcludePrefixes` | `ExcludePatterns` は下の一覧、`ExcludePrefixes` は空 | スタックの値は常に適用し、入力の `excludePatterns`、`excludePrefixes` は追加だけができる。保全（リーガルホールド）の対象のプレフィックスはここに入れる |
 
@@ -142,10 +143,12 @@ Iceberg、Delta、Hive 形式の表のデータファイル、使用中のデー
 6. 戻したファイルを Access Point から読み直してハッシュを計算し、台帳の SHA-256、CRC64NVME、大きさと比べる（5 GiB 超は Fargate）。一致すれば `RESTORE_VERIFIED`、違えば `RESTORE_MISMATCH`
 7. 属性の付け直し用スクリプト `manifests/<runId>-reapply.sh` を書く。対象は `RESTORE_VERIFIED` のファイルだけ
 
+50 GiB（Access Point のアップロード上限）を超えるファイルは、S3 Glacier の復元を要求し、復元が終わった後に Access Point へはコピーしません。台帳は `RESTORED_IN_BUCKET` になり、`reason` に当たる `restoreNote` が残ります。戻したファイルはアーカイブ用バケットの `archiveKey` にあるので、`aws s3 cp s3://<アーカイブ用バケット>/<archiveKey> <保存先>` でダウンロードします（一時コピーは `days` で指定した日数で消えます）。戻し終わった時点の結果（`reapply`）は、`RESTORE_MISMATCH`、`RESTORED` のまま照合されていないファイル、失敗または待ちの上限を超えたファイル（`failed`）、バケットにだけ戻したファイル（`restoredInBucketOnly`、バケット、`archiveKey`、`s3Uri`）のどれかがあれば `outcome` が `COMPLETED_WITH_ERRORS` になり、どれもなければ `COMPLETED` です。
+
 戻したファイルの所有者は 0:1、モードは 644、更新時刻は戻した時刻でした（上の環境の確認）。元の値は `CopyObject` では戻りません。
 `RESTORE_MISMATCH` のファイルは、既定では戻しの対象に選びません。Access Point にある写しが台帳と一致しなかった項目で、そのまま選ぶと `EXISTS` として残るためです。やり直すときは、戻しの入力に `"retryMismatched": true`（JSON の真偽値）を付けます。この場合に限り、その `runId` の台帳が今 `RESTORE_MISMATCH` の項目だけが対象になり、Access Point にある不一致の写しを、バケットの写しで上書きします。ほかのステータスの項目は、この指定でも既存のファイルを上書きしません。上書きの後は、これまでと同じ読み直しで `RESTORE_VERIFIED` か `RESTORE_MISMATCH` になります。
 
-階層ごとの戻しの待ち（S3 Glacier Flexible Retrieval、1 回に 256 KiB のファイル 2 つ、`MapConcurrency=1`）: `Standard` は、1 つ目のファイルが要求の 3 時間 10 分後、2 つ目が 6 時間 17 分後に戻りました。`Bulk` は、1 つ目のファイルが要求の 5 時間 28 分後に戻り、2 つ目は 10 時間 54 分後に戻りました。戻しのステートマシンは、Map の中で `MaxConcurrency` = `MapConcurrency` として、ファイルごとに復元の要求と完了待ちを行います。既定の 1 では、2 つ目のファイルの復元要求は 1 つ目が戻った後に送られるので、N 個のファイルの実行は復元時間の約 N 倍かかります。この動作が変わるまでは、待ちの長い階層で戻すときに `MapConcurrency` を上げてください。この値はアーカイブのときのコピーの並列度も決めます。
+階層ごとの戻しの待ち（S3 Glacier Flexible Retrieval、1 回に 256 KiB のファイル 2 つ、`MapConcurrency=1`）: `Standard` は、1 つ目のファイルが要求の 3 時間 10 分後、2 つ目が 6 時間 17 分後に戻りました。`Bulk` は、1 つ目のファイルが要求の 5 時間 28 分後に戻り、2 つ目は 10 時間 54 分後に戻りました。戻しのステートマシンは、Map の中で `MaxConcurrency` = `MapConcurrency` として、ファイルごとに復元の要求と完了待ちを行います。既定の 1 では、2 つ目のファイルの復元要求は 1 つ目が戻った後に送られるので、N 個のファイルの実行は復元時間の約 N 倍かかります。この動作が変わるまでは、待ちの長い階層で戻すときに `MapConcurrency` を上げてください。この値はアーカイブのときのコピーの並列度も決めます。51 GiB（54,760,833,024 B）のファイル 1 つの `Standard` の戻し（`GLACIER`）は、要求の約 3 時間 5 分後に完了しました（1 回）。
 ### 中断した削除の回復
 削除の途中で Lambda が止まる、再試行が尽きるなどして、台帳に `DELETING` か `APPROVED` が残ることがあります。この状態は結果の `COMPLETED_WITH_ERRORS`、`stuckDeleting`、`notDeleted` と、`FilesStuckDeletingAlarm` で分かります。同じ `runId` に `"resume": true` を付けてアーカイブのステートマシンを起動すると、`reconcile` が次のように整理し、残ったファイルについて改めて承認を求めます。
 | 台帳 | Access Point | 整理の結果 |
@@ -395,7 +398,7 @@ Step Functions の実行履歴とログ（`/aws/vendedlogs/states/<stack>-archiv
 - UNIX スタイルのボリュームでの確認です。大きさと mtime を変えない内容の変更は ETag と大きさの確認で検出できません（上の「実機の通しで確かめた挙動」）。`chown` が ETag を変えるかは確認していません
 - 属性の取得は、ディレクトリの一覧を使っています。1 ファイルのために親ディレクトリ全体を読むので、大きなディレクトリでは遅くなります
 - アーカイブ用バケットのバージョニングは Object Lock ではありません。版は残りますが、権限があれば版も消せます
-- 50 GiB を超えるファイルは既定で選びません。`allowOversize: true` で含めた場合、戻しは Access Point へはできず、バケットから直接ダウンロードします
+- 50 GiB を超えるファイルは既定で選びません。`allowOversize: true` で含めた場合、戻しでは S3 Glacier の復元を要求しますが Access Point へはコピーせず、台帳は `RESTORED_IN_BUCKET` になります。バケットのキーから直接ダウンロードします
 - `requestedBy` と `approver` は申告です。主体の単位の分離は IAM と CloudTrail で確かめてください
 ## 関連ドキュメント
 - [アーキテクチャ](docs/architecture.md)

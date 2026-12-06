@@ -9,6 +9,11 @@ Actions:
                The one exception is a file whose ledger status is ``RESTORE_MISMATCH`` in a run started with
                ``retryMismatched: true``: its existing, wrong copy on the Access Point is overwritten
 * ``check``     read the ``Restore`` header from a ``HeadObject`` response: READY, WAITING or TIMEOUT
+* ``bucket_only`` a file above the Access Point upload limit: the Glacier restore was requested, the copy
+               is skipped, the ledger gets ``RESTORED_IN_BUCKET`` and the operator downloads the file
+               from the archive bucket
+* ``item_failed`` record in the ledger that the Map item failed or timed out (the status is not changed),
+               so that ``reapply`` can report it
 * ``finalize``  set the ledger to ``RESTORED`` (the copy call succeeded; nothing is verified yet)
 * ``verify``    read the restored file back, hash it, compare with the ledger digest, set
                ``RESTORE_VERIFIED`` or ``RESTORE_MISMATCH`` (large files: the Fargate ``verify_restore`` mode)
@@ -34,7 +39,7 @@ import boto3
 
 from shared.archive_verify import ledger as L
 from shared.archive_verify.ledger import Ledger
-from shared.archive_verify.plan import RESTORE_TIERS, copy_source, valid_run_id
+from shared.archive_verify.plan import ACCESS_POINT_UPLOAD_LIMIT_BYTES, RESTORE_TIERS, copy_source, valid_run_id
 from shared.archive_verify.restore_verify import verify_restored
 from shared.archive_verify.runtime import MANIFEST_PREFIX, RuntimeConfig, put_json
 from shared.exceptions import InvalidInput, S3ApHelperError, lambda_error_handler
@@ -48,11 +53,16 @@ _ID = re.compile(r"^[0-9]{1,10}$")
 _NEEDS_RESTORE = ("GLACIER", "DEEP_ARCHIVE")
 # Statuses that can hold a file the Access Point no longer has. DELETING and CHANGED are
 # included only when the archive copy is there: a delete that was interrupted leaves DELETING.
-_RESTORABLE = (L.DELETED, L.DELETING, L.CHANGED)
+_RESTORABLE = (L.DELETED, L.DELETING, L.CHANGED, L.RESTORED_IN_BUCKET)
 # A file whose restored copy did not match the ledger is selected only when the start input says
 # ``retryMismatched: true``. Its wrong copy is still on the Access Point, so this is the one case in
 # which a restore overwrites an existing file.
 _FINALIZABLE = _RESTORABLE + (L.RESTORE_MISMATCH,)
+_OVERSIZE_NOTE = (
+    "Above the 50 GiB Access Point upload limit: restored from S3 Glacier into the archive bucket only. "
+    "Download it from the archive bucket (aws s3 cp) before the temporary copy expires."
+)
+_ITEM_FAILURES = ("FAILED", "RESTORE_TIMEOUT")
 _NOT_FOUND = ("404", "NoSuchKey", "NotFound")
 
 
@@ -223,6 +233,7 @@ def handler(event, context):
         return {
             "exists": False,
             "needsRestore": item["storageClass"] in _NEEDS_RESTORE,
+            "oversize": int(item.get("size", 0)) > ACCESS_POINT_UPLOAD_LIMIT_BYTES,
             "attempt": 0,
             "copy": {
                 "bucket": cfg.access_point,
@@ -238,6 +249,36 @@ def handler(event, context):
             state = "TIMEOUT"
         return {"state": state, "attempt": attempt}
 
+    if action == "bucket_only":
+        item = ledger.get(event["runId"], event["key"]) or {}
+        ledger.update(
+            event["runId"],
+            event["key"],
+            L.RESTORED_IN_BUCKET,
+            only_if_status=_FINALIZABLE,
+            restoredAt=L.now_iso(),
+            restoreRunId=event["restoreRunId"],
+            restoreNote=_OVERSIZE_NOTE,
+        )
+        return {
+            "key": event["key"],
+            "status": L.RESTORED_IN_BUCKET,
+            "bucket": item.get("archiveBucket", cfg.archive_bucket),
+            "archiveKey": item.get("archiveKey", ""),
+        }
+    if action == "item_failed":
+        item = ledger.get(event["runId"], event["key"])
+        if item:
+            ledger.update(
+                event["runId"],
+                event["key"],
+                item["status"],
+                only_if_status=item["status"],
+                restoreRunId=event["restoreRunId"],
+                restoreOutcome=event["outcome"],
+                restoreError=str(event.get("error") or "")[:1000] or None,
+            )
+        return {"key": event["key"], "outcome": event["outcome"]}
     if action == "finalize":
         ledger.update(
             event["runId"],
@@ -258,6 +299,21 @@ def handler(event, context):
         items = [i for i in this_run if i.get("status") == L.RESTORE_VERIFIED]
         mismatches = [i["key"] for i in this_run if i.get("status") == L.RESTORE_MISMATCH]
         unverified = [i["key"] for i in this_run if i.get("status") == L.RESTORED]
+        in_bucket = [
+            {
+                "key": i["key"],
+                "bucket": i.get("archiveBucket", cfg.archive_bucket),
+                "archiveKey": i.get("archiveKey", ""),
+                "s3Uri": f"s3://{i.get('archiveBucket', cfg.archive_bucket)}/{i.get('archiveKey', '')}",
+            }
+            for i in this_run
+            if i.get("status") == L.RESTORED_IN_BUCKET
+        ]
+        failed = [
+            {"key": i["key"], "outcome": i["restoreOutcome"], "error": i.get("restoreError", "")}
+            for i in this_run
+            if i.get("restoreOutcome") in _ITEM_FAILURES
+        ]
         metrics = EmfMetrics(namespace="FSxN-S3AP-Patterns", service="archive-verify-delete")
         metrics.set_dimension("UseCase", "archive-verify-delete")
         metrics.put_metric("RestoreMismatch", len(mismatches), "Count")
@@ -276,7 +332,9 @@ def handler(event, context):
             "files": len(items),
             "restoreMismatch": mismatches,
             "restoredNotVerified": unverified,
-            "outcome": "COMPLETED" if not mismatches and not unverified else "COMPLETED_WITH_ERRORS",
+            "restoredInBucketOnly": in_bucket,
+            "failed": failed,
+            "outcome": "COMPLETED_WITH_ERRORS" if mismatches or unverified or in_bucket or failed else "COMPLETED",
         }
 
     raise InvalidInput(f"unknown action {action!r}")

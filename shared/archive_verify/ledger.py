@@ -12,7 +12,9 @@ the state an item is left in when a delete is interrupted.
 Side exits: ``CHANGED`` (the source changed after it was recorded), ``MISMATCH``
 (the archived copy did not match), ``FAILED`` (an unexpected error),
 ``SKIPPED_TOO_LARGE`` (above the Access Point upload limit, never copied) and
-``RESTORE_MISMATCH`` (the restored file does not match the ledger digest). Only
+``RESTORE_MISMATCH`` (the restored file does not match the ledger digest) and
+``RESTORED_IN_BUCKET`` (above the Access Point upload limit: the S3 Glacier restore was requested,
+the file was not copied to the Access Point and is downloaded from the archive bucket). Only
 ``APPROVED`` items can become ``DELETING``; each transition is a conditional write, so two
 concurrent runs cannot both claim the delete.
 """
@@ -45,6 +47,7 @@ DELETED = "DELETED"
 RESTORED = "RESTORED"
 RESTORE_VERIFIED = "RESTORE_VERIFIED"
 RESTORE_MISMATCH = "RESTORE_MISMATCH"
+RESTORED_IN_BUCKET = "RESTORED_IN_BUCKET"
 SKIPPED_TOO_LARGE = "SKIPPED_TOO_LARGE"
 CHANGED = "CHANGED"
 MISMATCH = "MISMATCH"

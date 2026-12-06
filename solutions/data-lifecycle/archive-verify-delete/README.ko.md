@@ -94,11 +94,12 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 - Access Point 정책이 없어도(`NoSuchAccessPointPolicy`) 같은 계정에서는 스택의 IAM 역할만으로 승인, 선택, 복사, `HeadObject`, 삭제가 통과했습니다(256 KiB 파일 2개, `DEEP_ARCHIVE`, 2026-12-06 UTC, 1회). 따라서 `tools/render_access_point_policy.py`가 만드는 정책은 같은 계정 안에서는 필수가 아니라 권한을 더 좁히는 추가 제한입니다
 - SnapMirror 대상(같은 SVM 안, 정책 `MirrorAllSnapshots`, DP 볼륨). 패턴이 3개 파일을 삭제한 뒤에도 다음 업데이트까지는 대상에 그 파일이 남아 있었습니다. NFS에서 `cp -p`로 되돌리자 소유자, 모드, mtime이 유지되었고 SHA-256은 일치했습니다. 1회 업데이트한 뒤에는 삭제한 파일이 대상의 활성 파일 시스템에 없었습니다. 직전 SnapMirror 스냅샷에는 있었고 새 스냅샷에는 없었습니다. 따라서 `MirrorAllSnapshots`에서는 삭제한 파일이 대상에 남는 것은 다다음 업데이트까지이며, 그 파일을 포함한 스냅샷을 남기는 방법(볼트 또는 소스에 남기는 스냅샷)이 없으면 사라집니다. 보존 정책은 시도하지 않았습니다(1회)
 - Active Directory에 가입한 SVM(AWS Managed Microsoft AD, `FileSystemAdministratorsGroup`은 "Domain Admins", 중간 OU 포함, NTFS 스타일 볼륨, Access Point 사용자는 도메인 사용자)에서 3개 파일의 아카이브, 승인, 삭제, `Expedited` 복원이 통과해 `RESTORE_VERIFIED`가 되었고 SHA-256은 일치했습니다. 디렉터리 컨트롤러의 보안 그룹의 인바운드 규칙을 모두 취소해 도메인 컨트롤러에 도달할 수 없게 하자, 약 3~5분은 작업이 계속 통과했고 그 뒤에는 해당 Access Point에 대한 `ListObjectsV2`, `GetObject`, `PutObject`가 `AccessDenied`가 아니라 `InvalidBucketState`("The request is not valid for the current state of the bucket")로 실패했으며, `HeadBucket`은 성공과 `409 Conflict`를 번갈아 반환했습니다. 같은 파일 시스템에서 AD에 가입하지 않은 SVM의 Access Point는 계속 동작했습니다(대조). 규칙을 되돌리자 5분 이내에 복구되었습니다. 하나의 세션에서 2회 관측했습니다(ONTAP 9.19.1P4D1)
-- `allowOversize: true`로 51 GiB(54,760,833,024 B) 파일을 패턴에 통과시켰습니다(Fargate arm64, 2 vCPU, 8 GiB, `GLACIER`). 선택, 해시 계산, 복사는 Fargate에서 수행되었고 시작부터 승인 요청까지 13분이었습니다. 원장의 SHA-256은 NFS에서 계산한 값과 일치했고, 아카이브용 버킷의 오브젝트는 길이가 같고 CRC64NVME가 있었으며, 승인 뒤 `DELETED`가 되었습니다(1회). 이 파일의 복원은 측정 중이라 아직 결과가 없습니다
+- `allowOversize: true`로 51 GiB(54,760,833,024 B) 파일을 패턴에 통과시켰습니다(Fargate arm64, 2 vCPU, 8 GiB, `GLACIER`). 선택, 해시 계산, 복사는 Fargate에서 수행되었고 시작부터 승인 요청까지 13분이었습니다. 원장의 SHA-256은 NFS에서 계산한 값과 일치했고, 아카이브용 버킷의 오브젝트는 길이가 같고 CRC64NVME가 있었으며, 승인 뒤 `DELETED`가 되었습니다(1회). 이 파일을 `Standard`(`GLACIER`)로 복원하니 요청부터 복원 완료까지 약 3시간 5분이 걸렸습니다(1회)
 ### 확인하지 않은 것
 - S3의 HTTP 503 `SlowDown`을 받았을 때의 재시도(실행 중에는 발생하지 않았습니다). S3 서비스 모델에 `SlowDown` 오류 형식은 없으며, 실제 실행에서 본 모델에 없는 오류 2개(복원 요청 중복의 409, 전제 조건 불일치의 412)는 모두 `S3.S3Exception`으로 반환되었습니다. 그래서 S3 SDK 통합 태스크는 `S3.SlowDownException`과 함께 `S3.S3Exception`도 재시도합니다(412도 최대 3회 재시도한 뒤 파일이 `CHANGED`가 됩니다). 사유 구분: 기술적으로 어려움(의도적으로 일으킬 수 없음)
 - `kms:Verify`의 스로틀링. 사유 구분: 기술적으로 어려움(KMS 할당량을 넘는 요청 속도가 필요함)
-- 패턴을 거친 S3 Glacier Deep Archive의 복원과, 50 GiB를 넘는 파일의 복원. 사유 구분: 시간(측정 진행 중)
+- 패턴을 거친 S3 Glacier Deep Archive의 복원. 사유 구분: 시간(측정 진행 중)
+- 50 GiB를 넘는 파일을 복사하지 않고 버킷에 남기는 복원의 AWS에서의 실행. 테스트와 스테이트 머신의 구조 검사로만 확인했습니다. 사유 구분: 시간
 - Windows 클라이언트의 SMB. 사유 구분: 범위 외(이 패턴은 SMB를 사용하지 않음)
 - SNS와 Parameter Store 이외의 승인 경로. 사유 구분: 범위 외(패턴이 구현하지 않음)
 ### 삭제 전 확인에 남는 쓰기 구간
@@ -118,7 +119,7 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 | 8. 삭제 | 원장에서 `APPROVED`인 파일만. 파일마다 ETag와 크기를 확인하고, 같으면 `DeleteObject`. 다르면 `CHANGED`로 남긴다 | `delete` |
 | 9. 기록 | `manifests/<runId>-result.json`과 EMF 메트릭(건수, 바이트 수, 제외 건수). `DELETING` 또는 `APPROVED` 항목이 남아 있으면 `COMPLETED_WITH_ERRORS` | `summarize` |
 `dryRun=true`여도 6단계까지는 진행됩니다. 즉 복사는 수행되며, 아카이브용 클래스의 보관 요금(최소 보관 기간이 있습니다)이 발생합니다. 시험할 때는 `maxFiles`를 작게 하세요. 삭제는 수행되지 않습니다.
-원장의 상태는 `SELECTED`, `RECORDED`, `COPIED`, `VERIFIED`, `APPROVED`, `DELETING`, `DELETED`, `RESTORED`, `RESTORE_VERIFIED` 순으로 진행되며, 중간 출구가 `CHANGED`, `MISMATCH`, `FAILED`, `SKIPPED_TOO_LARGE`, `RESTORE_MISMATCH`입니다. 삭제할 수 있는 것은 `APPROVED`인 파일(두 번째 복사를 필수로 한 경우에는 그 대조도 끝난 것)뿐입니다.
+원장의 상태는 `SELECTED`, `RECORDED`, `COPIED`, `VERIFIED`, `APPROVED`, `DELETING`, `DELETED`, `RESTORED`, `RESTORE_VERIFIED` 순으로 진행되며, 중간 출구가 `CHANGED`, `MISMATCH`, `FAILED`, `SKIPPED_TOO_LARGE`, `RESTORE_MISMATCH`, `RESTORED_IN_BUCKET`입니다. 삭제할 수 있는 것은 `APPROVED`인 파일(두 번째 복사를 필수로 한 경우에는 그 대조도 끝난 것)뿐입니다.
 
 이미 사용한 `runId`는 입력 오류입니다. 중단된 실행을 이어서 하려면 같은 `runId`와 `"resume": true`를 지정합니다(아래의 "중단된 삭제로부터의 복구" 참조). 아카이브 키에 `runId`가 들어 있으므로, dry run과 실제 실행, 또는 덮어쓴 뒤의 재아카이브가 서로의 오브젝트를 덮어쓰지 않습니다. 버저닝이 없으면 덮어쓰기는 이전 오브젝트를 삭제하며, 최소 보관 기간이 있는 클래스에서는 조기 삭제 요금이 될 수 있습니다.
 
@@ -126,7 +127,7 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 
 | 조건 | 기본값 | 이유 |
 |---|---|---|
-| 50 GiB 초과 | 제외하고 원장에 `SKIPPED_TOO_LARGE`로 기록한다. `allowOversize: true`로 포함할 수 있다 | 공식 페이지([Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html), 2026-11-26 열람)에는 "Maximum object size is 50 GiB for uploads, but you can download objects larger than that"라고 되어 있다. 복원은 Access Point를 통해 쓰기 때문에, 이 패턴은 그보다 큰 파일을 Access Point로 복원할 수 없다(버킷에서 직접 다운로드할 수 있다) [E-021] |
+| 50 GiB 초과 | 제외하고 원장에 `SKIPPED_TOO_LARGE`로 기록한다. `allowOversize: true`로 포함할 수 있다 | 공식 페이지([Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html), 2026-11-26 열람)에는 "Maximum object size is 50 GiB for uploads, but you can download objects larger than that"라고 되어 있다. 복원은 Access Point를 통해 쓰기 때문에, 그보다 큰 파일은 Access Point로 복사하지 않는다. S3 Glacier 복원은 요청하고, 원장에 `RESTORED_IN_BUCKET`을 기록하며, 운영자가 버킷의 키에서 직접 다운로드한다 [E-021] |
 | `MinFileSizeBytes` 미만 | 131,072 바이트(128 KiB). 입력의 `minSizeBytes`로 바꿀 수 있다 | [Comparing the Amazon S3 storage classes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare)(2026-11-26 열람)에 따르면 Standard-IA와 Glacier Instant Retrieval은 오브젝트당 최소 128 KB로 청구되고, Glacier Flexible Retrieval과 Deep Archive는 오브젝트당 40 KB의 메타데이터가 더해진다(32 KB는 해당 클래스의 요율, 8 KB는 Standard의 요율). 작은 파일에서는 데이터 자체보다 커진다 |
 | `ExcludePatterns`(glob), `ExcludePrefixes` | `ExcludePatterns`는 아래 목록, `ExcludePrefixes`는 비어 있음 | 스택의 값은 항상 적용되며, 입력의 `excludePatterns`와 `excludePrefixes`는 추가만 할 수 있다. 법적 보존 대상의 prefix는 여기에 넣는다 |
 
@@ -142,10 +143,12 @@ Iceberg, Delta, Hive 테이블의 데이터 파일, 가동 중인 데이터베�
 6. 복원된 파일을 Access Point를 통해 다시 읽어 해시를 계산하고, 원장의 SHA-256, CRC64NVME, 크기와 비교한다(5 GiB 초과는 Fargate). 일치하면 `RESTORE_VERIFIED`, 다르면 `RESTORE_MISMATCH`
 7. `RESTORE_VERIFIED`인 파일만을 대상으로, 속성 재설정용 스크립트 `manifests/<runId>-reapply.sh`를 쓴다
 
+50 GiB(Access Point의 업로드 상한)를 넘는 파일은 S3 Glacier 복원을 요청하고, 복원이 끝난 뒤 Access Point로는 복사하지 않습니다. 원장은 `RESTORED_IN_BUCKET`이 되고 이유가 `restoreNote`에 남습니다. 복원된 파일은 아카이브용 버킷의 `archiveKey`에 있으므로 `aws s3 cp s3://<아카이브용 버킷>/<archiveKey> <저장 위치>`로 다운로드합니다(임시 사본은 `days`에 지정한 일수가 지나면 사라집니다). 마지막 단계(`reapply`)의 결과는 `RESTORE_MISMATCH` 파일, `RESTORED`인 채 대조되지 않은 파일, 실패했거나 대기 한도를 넘은 파일(`failed`), 버킷에만 복원한 파일(`restoredInBucketOnly`: 버킷, `archiveKey`, `s3Uri`) 중 하나라도 있으면 `outcome`이 `COMPLETED_WITH_ERRORS`가 되고, 없으면 `COMPLETED`입니다.
+
 복원된 파일의 소유자는 0:1, 모드는 644, 수정 시각은 복원한 시각이었습니다(위 환경에서 확인). 원래 값은 `CopyObject`로는 복원되지 않습니다.
 `RESTORE_MISMATCH` 파일은 기본적으로 복원 대상으로 선택하지 않습니다. Access Point에 있는 사본이 원장과 일치하지 않은 항목이며, 그대로 선택하면 `EXISTS`로 남기 때문입니다. 다시 하려면 복원 입력에 `"retryMismatched": true`(JSON 불리언)를 지정합니다. 이 경우에만 해당 `runId`의 원장이 지금 `RESTORE_MISMATCH`인 항목만 대상이 되며, Access Point에 있는 불일치 사본을 버킷의 사본으로 덮어씁니다. 다른 상태의 항목은 이 지정을 해도 기존 파일을 덮어쓰지 않습니다. 덮어쓴 뒤에는 기존과 같은 다시 읽기로 `RESTORE_VERIFIED` 또는 `RESTORE_MISMATCH`가 됩니다.
 
-티어별 복원 대기(S3 Glacier Flexible Retrieval, 1회에 256 KiB 파일 2개, `MapConcurrency=1`): `Standard`는 첫 번째 파일이 요청 3시간 10분 뒤, 두 번째 파일이 6시간 17분 뒤에 복원되었습니다. `Bulk`는 첫 번째 파일이 요청 5시간 28분 뒤에 복원되었고, 두 번째 파일은 10시간 54분 뒤에 복원되었습니다. 복원 스테이트 머신은 Map 안에서 `MaxConcurrency` = `MapConcurrency`로 파일마다 복원 요청과 완료 대기를 합니다. 기본값 1에서는 두 번째 파일의 복원 요청이 첫 번째 파일이 복원된 뒤에 전송되므로, N개 파일의 실행은 복원 시간의 약 N배가 걸립니다. 이 동작이 바뀔 때까지는 대기가 긴 티어로 복원할 때 `MapConcurrency`를 올리세요. 이 값은 아카이브할 때의 복사 병렬도도 정합니다.
+티어별 복원 대기(S3 Glacier Flexible Retrieval, 1회에 256 KiB 파일 2개, `MapConcurrency=1`): `Standard`는 첫 번째 파일이 요청 3시간 10분 뒤, 두 번째 파일이 6시간 17분 뒤에 복원되었습니다. `Bulk`는 첫 번째 파일이 요청 5시간 28분 뒤에 복원되었고, 두 번째 파일은 10시간 54분 뒤에 복원되었습니다. 복원 스테이트 머신은 Map 안에서 `MaxConcurrency` = `MapConcurrency`로 파일마다 복원 요청과 완료 대기를 합니다. 기본값 1에서는 두 번째 파일의 복원 요청이 첫 번째 파일이 복원된 뒤에 전송되므로, N개 파일의 실행은 복원 시간의 약 N배가 걸립니다. 이 동작이 바뀔 때까지는 대기가 긴 티어로 복원할 때 `MapConcurrency`를 올리세요. 이 값은 아카이브할 때의 복사 병렬도도 정합니다. 51 GiB(54,760,833,024 B) 파일 1개의 `Standard` 복원(`GLACIER`)은 요청 약 3시간 5분 뒤에 완료되었습니다(1회).
 ### 중단된 삭제로부터의 복구
 삭제 도중에 Lambda가 멈추거나 재시도를 다 써 버리면, 원장에 `DELETING` 또는 `APPROVED` 항목이 남을 수 있습니다. 결과에는 `COMPLETED_WITH_ERRORS`, `stuckDeleting`, `notDeleted`로 표시되고 `FilesStuckDeletingAlarm`이 울립니다. 같은 `runId`와 `"resume": true`로 아카이브 스테이트 머신을 시작하면 `reconcile`이 실행되어 아래와 같이 항목을 정리하고, 남은 파일에 대해 새로운 승인을 요청합니다.
 | 원장 | Access Point | 결과 |
@@ -395,7 +398,7 @@ Step Functions 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archive`�
 - UNIX 스타일 볼륨에서의 확인입니다. 크기와 mtime을 바꾸지 않는 내용 변경은 ETag와 크기 확인으로 검출되지 않습니다(위의 "실기 통합 실행에서 확인한 동작"). `chown`이 ETag를 바꾸는지는 확인하지 않았습니다
 - 속성은 디렉터리 목록으로 가져옵니다. 파일 하나를 위해 부모 디렉터리 전체를 읽으므로, 큰 디렉터리에서는 느려집니다
 - 아카이브용 버킷의 버저닝은 Object Lock이 아닙니다. 버전은 남지만 권한이 있으면 버전도 삭제할 수 있습니다
-- 50 GiB를 초과하는 파일은 기본적으로 선택되지 않습니다. `allowOversize: true`로 포함하면 Access Point로 복원할 수 없으므로 버킷에서 다운로드하세요
+- 50 GiB를 초과하는 파일은 기본적으로 선택되지 않습니다. `allowOversize: true`로 포함하면 복원 시 S3 Glacier 복원은 요청하지만 Access Point로는 복사하지 않고 원장은 `RESTORED_IN_BUCKET`이 됩니다. 버킷의 키에서 직접 다운로드하세요
 - `requestedBy`와 `approver`는 신고된 값입니다. 주체 단위의 분리는 IAM과 CloudTrail로 확인하세요
 ## 관련 문서
 - [Architecture (EN)](docs/architecture.en.md)
