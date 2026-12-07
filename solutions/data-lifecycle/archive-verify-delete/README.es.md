@@ -2,6 +2,11 @@
 🌐 **Language / 言語**: [日本語](README.md) | [English](README.en.md) | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | Español
 📚 **Documentación**: [Architecture (EN)](docs/architecture.en.md) | [アーキテクチャ (JA)](docs/architecture.md)
 ## Descripción general
+
+![Diagrama de dos filas. Archivado: los archivos del volumen de Amazon FSx for NetApp ONTAP se copian mediante S3 Access Points a un bucket de S3, se verifican y aprueban, y luego se eliminan los originales. Ingesta: los objetos de un bucket de S3 se copian mediante S3 Access Points al volumen, sin eliminar nada.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
+
+[Versión oscura](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
+
 Este patrón mueve a clases de almacenamiento S3 Glacier los archivos que se leen pocas veces de un volumen de Amazon FSx for NetApp ONTAP (FSx for ONTAP). La lectura, la escritura y el borrado de archivos usan la API de S3 de S3 Access Points; para eso no se monta NFS. Dos cosas sí necesitan algo más: seleccionar por hora del último acceso (`selection=ATIME`) y capturar atributos usan la API REST de ONTAP (una función Lambda dentro de la VPC, credenciales de ONTAP, el punto de enlace de administración), y devolver propietario, modo y hora de modificación después de una restauración requiere un host que monte el volumen por NFS.
 Cada archivo sigue los pasos siguientes. Un archivo cuyas condiciones dejan de cumplirse en cualquier paso sale del conjunto que se va a borrar.
 1. Registrar su tamaño, ETag, SHA-256 y CRC64NVME en el libro de registro (una tabla de DynamoDB)
@@ -105,6 +110,11 @@ El diseño del patrón se apoya en estos comportamientos.
 En la comprobación previa al borrado queda una ventana de escritura. El `DeleteObject` del Access Point no admite el borrado condicional, por lo que una escritura entre la comprobación con `HeadObject` y el borrado no se detecta. La ventana equivale a una ida y vuelta de llamada a la API.
 ## Flujo
 ### Archivado
+
+![Diagrama. AWS Step Functions invoca AWS Lambda, AWS Fargate y Amazon DynamoDB y solicita una aprobación. Los archivos van del volumen a un bucket de S3 Glacier mediante S3 Access Points; un segundo bucket es opcional.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-en@2x.png)
+
+[Versión oscura](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-en-dark@2x.png)
+
 `olderThanDays` es obligatorio. `dryRun` es `true` por defecto. Una ejecución con `dryRun=false` necesita el ARN de la entidad principal que la inicia en `requestedBy` cuando `RequireSeparateApprover=true` (valor por defecto).
 | Paso | Procesamiento | Implementación |
 |---|---|---|
@@ -149,6 +159,11 @@ Un archivo `RESTORE_MISMATCH` no se selecciona por defecto para la restauración
 
 Esperas de restauración por nivel (S3 Glacier Flexible Retrieval, 2 archivos de 256 KiB por ejecución, `MapConcurrency=1`): con `Standard`, el primer archivo se restauró 3 h 10 min después de la solicitud y el segundo a las 6 h 17 min. Con `Bulk`, el primer archivo se restauró 5 h 28 min después de la solicitud y el segundo 10 h 54 min después. La máquina de estados de restauración solicita y espera la restauración de cada archivo dentro del Map con `MaxConcurrency` = `MapConcurrency`. Con el valor predeterminado 1, la solicitud del segundo archivo se envía solo cuando el primero está restaurado, por lo que una ejecución de N archivos tarda unas N veces el tiempo de restauración. Mientras esto no cambie, sube `MapConcurrency` para restaurar niveles lentos. El valor también fija la concurrencia de la copia al archivar. Para un archivo de 51 GiB (54 760 833 024 B), una restauración `Standard` (`GLACIER`) quedó lista unas 3 h 5 min después de la solicitud (una vez). Con dos archivos de 256 KiB en S3 Glacier Deep Archive restaurados con `Standard` y `MapConcurrency=4` (una vez), el primer archivo se restauró unas 8 h 21 min después de la solicitud y el segundo 5 minutos más tarde (el intervalo de sondeo `RestorePollMinutes=5`); ambos quedaron en `RESTORE_VERIFIED`. Con `MapConcurrency` 4 las dos solicitudes de restauración se enviaron al inicio, así que los archivos no esperaron uno al otro.
 ### Ingesta
+
+![Diagrama. AWS Step Functions solicita una aprobación. Los objetos del bucket de S3 de origen se restauran si están en S3 Glacier, se copian mediante S3 Access Points al volumen y se vuelven a leer. Una clave existente no se sobrescribe.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-en@2x.png)
+
+[Versión oscura](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-en-dark@2x.png)
+
 La ingesta copia al volumen de FSx for ONTAP, a través del Access Point, objetos que ya están en un bucket de uso general. Va en sentido contrario al archivado y no borra nada: ni los objetos del bucket de origen ni los archivos del Access Point. Los objetos se eligen a partir del listado del bucket de origen (`prefix`) o de las claves indicadas (`keys`), no a partir del registro. Es una máquina de estados distinta del archivado y de la restauración (salida de la pila `IngestStateMachineArn`) y solo se crea cuando el parámetro `IngestSourceBucketName` nombra el bucket de origen en el despliegue. La entrada `sourceBucket` debe ser igual a ese bucket, e IAM se limita a su lectura. El bucket de archivado no puede ser un origen.
 
 | Entrada | Obligatoria | Valor por defecto | Significado |

@@ -2,6 +2,11 @@
 🌐 **Language / 言語**: [日本語](README.md) | English | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md)
 📚 **Documentation**: [Architecture](docs/architecture.en.md)
 ## Overview
+
+![Two-row diagram. Archive: files on the Amazon FSx for NetApp ONTAP volume are copied through S3 Access Points to an S3 bucket, checked and approved, then the originals are deleted. Ingest: objects in an S3 bucket are copied through S3 Access Points to the volume, and nothing is deleted.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
+
+[Dark version](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
+
 This pattern moves rarely read files on an Amazon FSx for NetApp ONTAP (FSx for ONTAP) volume to S3 Glacier storage classes. Reading, writing and deleting files uses the S3 API of S3 Access Points; no NFS mount is used for that. Two things do need more: selecting by last access time (`selection=ATIME`) and capturing attributes use the ONTAP REST API (a Lambda function inside the VPC, ONTAP credentials, the management endpoint), and putting owner, mode and modification time back after a restore needs a host that mounts the volume over NFS.
 Each file goes through the steps below. A file whose conditions stop holding at any step is taken out of the delete set.
 1. Record size, ETag, SHA-256 and CRC64NVME in a ledger (a DynamoDB table)
@@ -105,6 +110,11 @@ The pattern's design relies on these behaviors.
 One write window remains in the check before deletion. The Access Point's `DeleteObject` does not support conditional deletes, so a write between the `HeadObject` check and the delete is not detected. The window is one API round trip.
 ## Flow
 ### Archive
+
+![Diagram. AWS Step Functions calls AWS Lambda, AWS Fargate and Amazon DynamoDB and asks an approver. Files go from the volume through S3 Access Points to an S3 Glacier bucket; a second bucket is optional.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-en@2x.png)
+
+[Dark version](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-en-dark@2x.png)
+
 `olderThanDays` is required. `dryRun` defaults to `true`. A run with `dryRun=false` needs the starting principal's ARN in `requestedBy` when `RequireSeparateApprover=true` (default).
 | Step | Processing | Implementation |
 |---|---|---|
@@ -149,6 +159,11 @@ A `RESTORE_MISMATCH` file is not selected for restore by default: its copy on th
 
 Restore waits by tier (S3 Glacier Flexible Retrieval, 2 files of 256 KiB per run, `MapConcurrency=1`): with `Standard`, the first file was restored 3 h 10 min after the request and the second 6 h 17 min after. With `Bulk`, the first file was restored 5 h 28 min after the request and the second 10 h 54 min after. The restore state machine requests and waits for each file's restore inside the Map at `MaxConcurrency` = `MapConcurrency`. With the default 1, the second file's restore request is sent only after the first file is restored, so a run of N files takes about N times the restore time. Until this changes, raise `MapConcurrency` for restores of slow tiers. The value also sets the copy concurrency when archiving. For one 51 GiB (54,760,833,024 B) file, a `Standard` restore (`GLACIER`) completed about 3 h 5 min after the request (once). For two files of 256 KiB in S3 Glacier Deep Archive restored at `Standard` and `MapConcurrency=4` (once), the first file was restored about 8 h 21 min after the request and the second 5 minutes later (the `RestorePollMinutes=5` poll interval); both were `RESTORE_VERIFIED`. With `MapConcurrency` 4 both restore requests were sent at the start, so the files did not wait for each other.
 ### Ingest
+
+![Diagram. AWS Step Functions asks for approval. Objects in the source S3 bucket are restored first if they are in S3 Glacier, copied through S3 Access Points to the volume and read back. An existing key is not overwritten.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-en@2x.png)
+
+[Dark version](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-en-dark@2x.png)
+
 Ingest copies objects that already live in a general purpose bucket to the FSx for ONTAP volume through the Access Point. It runs the opposite way to the archive and deletes nothing: neither the objects in the source bucket nor the files on the Access Point. The objects are chosen from the source bucket's listing (`prefix`) or from the keys given (`keys`), not from the ledger. It is a separate state machine from archive and restore (stack output `IngestStateMachineArn`), created only when the parameter `IngestSourceBucketName` names the source bucket at deploy time. The input `sourceBucket` has to equal that one bucket, and IAM is limited to reading it. The state machine rejects the archive bucket as a source.
 
 | Input | Required | Default | Meaning |

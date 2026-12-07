@@ -2,6 +2,11 @@
 🌐 **Language / 言語**: 日本語 | [English](README.en.md) | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md)
 📚 **ドキュメント**: [アーキテクチャ](docs/architecture.md) | [Architecture (EN)](docs/architecture.en.md)
 ## 概要
+
+![2 段の構成図。アーカイブの向きでは、Amazon FSx for NetApp ONTAP のボリュームのファイルを S3 Access Points 経由で S3 バケットへコピーし、整合性チェックと承認の後に元を削除する。取り込みの向きでは、S3 バケットのオブジェクトを S3 Access Points 経由でボリュームへコピーし、何も削除しない](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview@2x.png)
+
+[暗い背景の版](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-dark@2x.png)
+
 Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある、めったに読まれないファイルを、S3 Glacier 系のストレージクラスへ移すパターンです。ファイルの読み書きと削除には S3 Access Points の S3 API を使い、NFS のマウントは使いません。ただし、最終アクセス時刻で選ぶ `selection=ATIME` と属性の取得には ONTAP REST API（VPC 内の Lambda、ONTAP の認証情報、管理エンドポイント）が要り、戻した後の所有者・モード・更新時刻の付け直しには NFS でボリュームをマウントしたホストが要ります。
 1 つのファイルは次の順に進み、途中で条件が崩れたファイルは消す対象から外れます。
 1. 台帳（DynamoDB のテーブル）に、大きさ、ETag、SHA-256、CRC64NVME を記録する
@@ -105,6 +110,11 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある
 消す前の確認には、書き込みの窓が 1 つ残ります。Access Point の `DeleteObject` は条件付きの削除に対応していないため、`HeadObject` で確かめてから消すまでの間に書き換えられても検出できません。この窓は API 呼び出し 1 往復分です。
 ## 処理の流れ
 ### アーカイブ
+
+![構成図。AWS Step Functions が AWS Lambda、AWS Fargate、Amazon DynamoDB を呼び、承認を依頼する。ファイルはボリュームから S3 Access Points 経由で S3 Glacier のバケットへコピーされ、2 つ目のバケットは任意](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow@2x.png)
+
+[暗い背景の版](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-dark@2x.png)
+
 入力は `olderThanDays` が必須で、`dryRun` の既定は `true` です。`dryRun=false` の実行は、`RequireSeparateApprover=true`（既定）のとき、起動する主体の ARN を `requestedBy` に入れる必要があります。
 | 段階 | 処理 | 実装 |
 |---|---|---|
@@ -149,6 +159,11 @@ Iceberg、Delta、Hive 形式の表のデータファイル、使用中のデー
 
 階層ごとの戻しの待ち（S3 Glacier Flexible Retrieval、1 回に 256 KiB のファイル 2 つ、`MapConcurrency=1`）: `Standard` は、1 つ目のファイルが要求の 3 時間 10 分後、2 つ目が 6 時間 17 分後に戻りました。`Bulk` は、1 つ目のファイルが要求の 5 時間 28 分後に戻り、2 つ目は 10 時間 54 分後に戻りました。戻しのステートマシンは、Map の中で `MaxConcurrency` = `MapConcurrency` として、ファイルごとに復元の要求と完了待ちを行います。既定の 1 では、2 つ目のファイルの復元要求は 1 つ目が戻った後に送られるので、N 個のファイルの実行は復元時間の約 N 倍かかります。この動作が変わるまでは、待ちの長い階層で戻すときに `MapConcurrency` を上げてください。この値はアーカイブのときのコピーの並列度も決めます。51 GiB（54,760,833,024 B）のファイル 1 つの `Standard` の戻し（`GLACIER`）は、要求の約 3 時間 5 分後に完了しました（1 回）。S3 Glacier Deep Archive の `Standard` で、256 KiB のファイル 2 つを `MapConcurrency=4` で戻したところ（1 回）、1 つ目は要求の約 8 時間 21 分後、2 つ目はその 5 分後（`RestorePollMinutes=5` のポーリング間隔）に戻り、どちらも `RESTORE_VERIFIED` でした。`MapConcurrency` が 4 なので 2 つの復元要求は開始時にまとめて送られ、ファイルどうしは待ち合いませんでした。
 ### 取り込み
+
+![構成図。AWS Step Functions が承認を依頼し、取り込み元の S3 バケットのオブジェクトを、S3 Glacier なら復元してから S3 Access Points 経由でボリュームへコピーし、読み戻す。既にあるキーは上書きしない](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket@2x.png)
+
+[暗い背景の版](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
+
 バケットにあるオブジェクトを、Access Point 経由で FSx for ONTAP のボリュームへ写す向きです。アーカイブとは逆向きで、元のバケットのオブジェクトも、Access Point のファイルも消しません。写す対象は台帳ではなく、元のバケットの一覧（`prefix`）か指定したキー（`keys`）から選びます。アーカイブ、戻しとは別のステートマシン（スタックの出力 `IngestStateMachineArn`）で、デプロイ時にパラメーター `IngestSourceBucketName` へ元のバケット名を入れたときだけ作られます。入力の `sourceBucket` はこの 1 つのバケットと同じでなければならず、IAM もこのバケットの読み取りに限っています。アーカイブ用バケットを元に指定すると、ステートマシンが拒否します。
 
 | 入力 | 必須 | 既定 | 内容 |

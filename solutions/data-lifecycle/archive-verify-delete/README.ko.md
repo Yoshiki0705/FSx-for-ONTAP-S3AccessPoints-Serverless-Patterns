@@ -2,6 +2,11 @@
 🌐 **Language / 言語**: [日本語](README.md) | [English](README.en.md) | 한국어 | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md)
 📚 **문서**: [Architecture (EN)](docs/architecture.en.md) | [アーキテクチャ (JA)](docs/architecture.md)
 ## 개요
+
+![2단 구성도. 아카이브 방향: Amazon FSx for NetApp ONTAP 볼륨의 파일을 S3 Access Points를 거쳐 S3 버킷으로 복사하고 무결성 검사와 승인 후 원본을 삭제한다. 가져오기 방향: S3 버킷의 객체를 S3 Access Points를 거쳐 볼륨으로 복사하며 아무것도 삭제하지 않는다.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
+
+[어두운 배경 버전](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
+
 Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽지 않는 파일을 S3 Glacier 계열 스토리지 클래스로 옮기는 패턴입니다. 파일의 읽기, 쓰기, 삭제에는 S3 Access Points의 S3 API를 사용하며 NFS 마운트는 사용하지 않습니다. 다만 두 가지에는 추가 요소가 필요합니다. 마지막 액세스 시각으로 선택하는 것(`selection=ATIME`)과 속성의 취득에는 ONTAP REST API(VPC 내부의 Lambda 함수, ONTAP 자격 증명, 관리 엔드포인트)를 사용하고, 복원 후에 소유자, 모드, 수정 시각을 되돌리려면 NFS로 볼륨을 마운트한 호스트가 필요합니다.
 파일 하나는 다음 순서로 진행되며, 도중에 조건이 어긋난 파일은 삭제 대상에서 제외됩니다.
 1. 원장(DynamoDB 테이블)에 크기, ETag, SHA-256, CRC64NVME를 기록한다
@@ -105,6 +110,11 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 삭제 전 확인에는 쓰기 구간이 하나 남습니다. Access Point의 `DeleteObject`는 조건부 삭제를 지원하지 않으므로, `HeadObject`로 확인한 뒤 삭제하기까지 사이에 덮어써도 검출되지 않습니다. 이 구간은 API 호출 1회 왕복 분량입니다.
 ## 처리 흐름
 ### 아카이브
+
+![구성도. AWS Step Functions가 AWS Lambda, AWS Fargate, Amazon DynamoDB를 호출하고 승인을 요청한다. 파일은 볼륨에서 S3 Access Points를 거쳐 S3 Glacier 버킷으로 복사되며 두 번째 버킷은 선택 사항이다.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-en@2x.png)
+
+[어두운 배경 버전](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-en-dark@2x.png)
+
 입력에서 `olderThanDays`는 필수이며, `dryRun`의 기본값은 `true`입니다. `RequireSeparateApprover=true`(기본값)일 때 `dryRun=false` 실행에는 `requestedBy`에 시작한 주체의 ARN이 필요합니다.
 | 단계 | 처리 | 구현 |
 |---|---|---|
@@ -149,6 +159,11 @@ Iceberg, Delta, Hive 테이블의 데이터 파일, 가동 중인 데이터베�
 
 티어별 복원 대기(S3 Glacier Flexible Retrieval, 1회에 256 KiB 파일 2개, `MapConcurrency=1`): `Standard`는 첫 번째 파일이 요청 3시간 10분 뒤, 두 번째 파일이 6시간 17분 뒤에 복원되었습니다. `Bulk`는 첫 번째 파일이 요청 5시간 28분 뒤에 복원되었고, 두 번째 파일은 10시간 54분 뒤에 복원되었습니다. 복원 스테이트 머신은 Map 안에서 `MaxConcurrency` = `MapConcurrency`로 파일마다 복원 요청과 완료 대기를 합니다. 기본값 1에서는 두 번째 파일의 복원 요청이 첫 번째 파일이 복원된 뒤에 전송되므로, N개 파일의 실행은 복원 시간의 약 N배가 걸립니다. 이 동작이 바뀔 때까지는 대기가 긴 티어로 복원할 때 `MapConcurrency`를 올리세요. 이 값은 아카이브할 때의 복사 병렬도도 정합니다. 51 GiB(54,760,833,024 B) 파일 1개의 `Standard` 복원(`GLACIER`)은 요청 약 3시간 5분 뒤에 완료되었습니다(1회). S3 Glacier Deep Archive의 256 KiB 파일 2개를 `Standard`, `MapConcurrency=4`로 복원했더니(1회), 첫 번째 파일은 요청 약 8시간 21분 뒤, 두 번째 파일은 그 5분 뒤(`RestorePollMinutes=5` 폴링 간격)에 복원되었고 둘 다 `RESTORE_VERIFIED`였습니다. `MapConcurrency`가 4이므로 두 복원 요청은 시작 시점에 함께 전송되어 파일끼리 기다리지 않았습니다.
 ### 가져오기
+
+![구성도. AWS Step Functions가 승인을 요청하고, 가져올 S3 버킷의 객체는 S3 Glacier이면 복원한 뒤 S3 Access Points를 거쳐 볼륨으로 복사하고 다시 읽는다. 이미 있는 키는 덮어쓰지 않는다.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-en@2x.png)
+
+[어두운 배경 버전](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-en-dark@2x.png)
+
 버킷에 있는 객체를 Access Point를 통해 FSx for ONTAP 볼륨으로 복사하는 방향입니다. 아카이브와 반대 방향이며, 원본 버킷의 객체도 Access Point의 파일도 삭제하지 않습니다. 복사할 대상은 원장이 아니라 원본 버킷의 목록(`prefix`) 또는 지정한 키(`keys`)에서 고릅니다. 아카이브, 복원과는 별도의 스테이트 머신(스택 출력 `IngestStateMachineArn`)이며, 배포 시 파라미터 `IngestSourceBucketName`에 원본 버킷 이름을 넣었을 때만 만들어집니다. 입력의 `sourceBucket`은 이 버킷 하나와 같아야 하고, IAM도 이 버킷의 읽기로 한정합니다. 아카이브용 버킷은 원본이 될 수 없습니다.
 
 | 입력 | 필수 | 기본값 | 내용 |
