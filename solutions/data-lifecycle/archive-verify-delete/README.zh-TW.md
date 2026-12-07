@@ -3,9 +3,9 @@
 📚 **文件**: [Architecture (EN)](docs/architecture.en.md) | [アーキテクチャ (JA)](docs/architecture.md)
 ## 概述
 
-![兩層架構圖。封存方向：Amazon FSx for NetApp ONTAP 磁碟區上的檔案經 S3 Access Points 複製到 S3 儲存貯體，完成完整性檢查與核准後刪除原檔。匯入方向：S3 儲存貯體中的物件經 S3 Access Points 複製到磁碟區，不刪除任何內容。](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/24a63d0cbcf47d1cf2eed6858162f5fcadd7174c/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
+![兩層架構圖。封存方向：Amazon FSx for NetApp ONTAP 磁碟區上的檔案經 S3 Access Points 複製到 S3 儲存貯體，完成完整性檢查與核准後刪除原檔。匯入方向：S3 儲存貯體中的物件經 S3 Access Points 複製到磁碟區，不刪除任何內容。](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
 
-[深色版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/24a63d0cbcf47d1cf2eed6858162f5fcadd7174c/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
+[深色版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
 
 本模式把 Amazon FSx for NetApp ONTAP（FSx for ONTAP）磁碟區上很少被讀取的檔案，轉移到 S3 Glacier 系列的儲存類別。檔案的讀取、寫入和刪除使用 S3 Access Points 的 S3 API，不使用 NFS 掛載。以下兩點需要額外的條件：依最後存取時間選擇（`selection=ATIME`）和記錄屬性要使用 ONTAP REST API（VPC 內的 Lambda 函數、ONTAP 憑據、管理端點）；恢復後把擁有者、模式和修改時間設回原值，則需要一台以 NFS 掛載該磁碟區的主機。
 一個檔案按下列順序處理，中途條件不成立的檔案會被排除在刪除物件之外。
@@ -111,9 +111,9 @@
 ## 處理流程
 ### 歸檔
 
-![架構圖。AWS Step Functions 呼叫 AWS Lambda、AWS Fargate 與 Amazon DynamoDB，並請求核准。檔案從磁碟區經 S3 Access Points 複製到 S3 Glacier 儲存貯體，第二個儲存貯體為選用。](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/24a63d0cbcf47d1cf2eed6858162f5fcadd7174c/docs/_assets/images/png/archive-direction-flow-en@2x.png)
+![架構圖。AWS Step Functions 呼叫 AWS Lambda、AWS Fargate 與 Amazon DynamoDB，並請求核准。檔案從磁碟區經 S3 Access Points 複製到 S3 Glacier 儲存貯體，第二個儲存貯體為選用。](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-en@2x.png)
 
-[深色版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/24a63d0cbcf47d1cf2eed6858162f5fcadd7174c/docs/_assets/images/png/archive-direction-flow-en-dark@2x.png)
+[深色版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-en-dark@2x.png)
 
 輸入中 `olderThanDays` 為必填，`dryRun` 的預設值為 `true`。`RequireSeparateApprover=true`（預設）時，`dryRun=false` 的執行需要在 `requestedBy` 中填入啟動者主體的 ARN。
 | 步驟 | 處理 | 實現 |
@@ -160,9 +160,9 @@
 各階層的恢復等待（S3 Glacier Flexible Retrieval，每次執行 2 個 256 KiB 的檔案，`MapConcurrency=1`）：`Standard` 的第一個檔案在請求 3 小時 10 分後恢復，第二個在 6 小時 17 分後恢復。`Bulk` 的第一個檔案在請求 5 小時 28 分後恢復，第二個在 10 小時 54 分後恢復。恢復狀態機在 Map 內以 `MaxConcurrency` = `MapConcurrency` 對每個檔案發出恢復請求並等待完成。預設值 1 時，第二個檔案的恢復請求要等第一個檔案恢復後才送出，所以 N 個檔案的執行大約需要恢復時間的 N 倍。在這一行為改變之前，恢復等待較長的階層時請調高 `MapConcurrency`。該值也決定封存時的複製並行度。 單一 51 GiB（54,760,833,024 B）檔案的 `Standard` 還原（`GLACIER`），在請求約 3 小時 5 分鐘後完成（1 次）。對 S3 Glacier Deep Archive 中的 2 個 256 KiB 檔案，用 `Standard` 和 `MapConcurrency=4` 還原時（1 次），第一個檔案在請求約 8 小時 21 分鐘後還原，第二個在 5 分鐘後（`RestorePollMinutes=5` 的輪詢間隔）還原，兩者皆為 `RESTORE_VERIFIED`。因為 `MapConcurrency` 為 4，兩個還原請求在開始時一起送出，檔案之間沒有互相等待。
 ### 匯入
 
-![架構圖。AWS Step Functions 請求核准；來源 S3 儲存貯體中的物件若在 S3 Glacier 則先還原，再經 S3 Access Points 複製到磁碟區並回讀。已存在的鍵不會被覆寫。](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/24a63d0cbcf47d1cf2eed6858162f5fcadd7174c/docs/_assets/images/png/ingest-from-bucket-en@2x.png)
+![架構圖。AWS Step Functions 請求核准；來源 S3 儲存貯體中的物件若在 S3 Glacier 則先還原，再經 S3 Access Points 複製到磁碟區並回讀。已存在的鍵不會被覆寫。](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-en@2x.png)
 
-[深色版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/24a63d0cbcf47d1cf2eed6858162f5fcadd7174c/docs/_assets/images/png/ingest-from-bucket-en-dark@2x.png)
+[深色版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-en-dark@2x.png)
 
 匯入是把已經存放在通用儲存貯體中的物件，經由 Access Point 複製到 FSx for ONTAP 磁碟區的方向。它與歸檔相反，不刪除來源儲存貯體的物件，也不刪除 Access Point 上的檔案。複製的物件不是從帳本中選取，而是從來源儲存貯體的清單（`prefix`）或指定的鍵（`keys`）中選取。它是與歸檔、恢復分開的狀態機（堆疊輸出 `IngestStateMachineArn`），只有在部署時把來源儲存貯體名稱填入參數 `IngestSourceBucketName` 才會建立。輸入的 `sourceBucket` 必須與這一個儲存貯體相同，IAM 也僅限於讀取該儲存貯體。歸檔用儲存貯體不能作為來源。
 
