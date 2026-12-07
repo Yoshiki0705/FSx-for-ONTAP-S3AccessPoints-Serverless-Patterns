@@ -179,6 +179,14 @@ Parameters:
     MinValue: 1
     MaxValue: 168
     Description: A restore that has not completed after this long is reported as RESTORE_TIMEOUT
+  IngestSourceBucketName:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    Description: >-
+      Optional. The one general purpose bucket the ingest state machine may read from. Empty (the default) does not
+      deploy the ingest direction. The roles are limited to this bucket; an SSE-KMS source bucket also needs
+      kms:Decrypt for these roles, which this template does not add.
   # --- Optional: ONTAP REST API (selection=ATIME, attribute capture) ---
   VpcId:
     Type: String
@@ -248,6 +256,7 @@ Conditions:
   UseFargate: !And
     - !Condition HasVpc
     - !Not [!Equals [!Ref FargateImageUri, ""]]
+  IngestOn: !Not [!Equals [!Ref IngestSourceBucketName, ""]]
   HasSecondCopy: !Not [!Equals [!Ref SecondCopyBucketName, ""]]
   UseKms: !Not [!Equals [!Ref ArchiveBucketKmsKeyArn, ""]]
   VersioningOn: !Equals [!Ref EnableArchiveVersioning, "true"]
@@ -296,6 +305,7 @@ Globals:
         REQUIRE_SEPARATE_APPROVER: !Ref RequireSeparateApprover
         FARGATE_TIMEOUT_SECONDS: !Ref FargateTimeoutSeconds
         DATA_CLASSIFICATION: !Ref DataClassification
+        INGEST_SOURCE_BUCKET: !Ref IngestSourceBucketName
         ENVIRONMENT: !Ref AWS::StackName
     Tags:
       UseCase: archive-verify-delete
@@ -627,6 +637,18 @@ Resources:
     Properties:
       LogGroupName: !Sub "/aws/vendedlogs/states/${AWS::StackName}-restore"
       RetentionInDays: !Ref LogRetentionInDays
+  IngestLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: IngestOn
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-ingest"
+      RetentionInDays: !Ref LogRetentionInDays
+  IngestStateMachineLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: IngestOn
+    Properties:
+      LogGroupName: !Sub "/aws/vendedlogs/states/${AWS::StackName}-ingest"
+      RetentionInDays: !Ref LogRetentionInDays
   OntapRestLogGroup:
     Type: AWS::Logs::LogGroup
     Condition: UseOntap
@@ -883,6 +905,58 @@ Resources:
                 Resource: !Ref ArchiveBucketKmsKeyArn
               - !Ref AWS::NoValue
 
+  IngestFunction:
+    Type: AWS::Serverless::Function
+    Condition: IngestOn
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-ingest"
+      CodeUri: functions/ingest/
+      Description: Ingest helpers - select from the source bucket, prepare, check, hash, verify, summarize
+      MemorySize: 2048
+      Timeout: 900
+      LoggingConfig:
+        LogGroup: !Ref IngestLogGroup
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ["dynamodb:Query", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+              Resource: !GetAtt LedgerTable.Arn
+            # Read the source bucket: list, head and hash. Nothing is written to or deleted from it.
+            - Effect: Allow
+              Action: ["s3:GetObject"]
+              Resource: !Sub "arn:aws:s3:::${IngestSourceBucketName}/*"
+            - Effect: Allow
+              Action: ["s3:ListBucket"]
+              Resource: !Sub "arn:aws:s3:::${IngestSourceBucketName}"
+            # Read the copy back through the Access Point; ListBucket makes a missing key a 404 (see DeleteFunction).
+            - Effect: Allow
+              Action: ["s3:GetObject"]
+              Resource:
+                - !Sub "${AccessPointArn}/object/*"
+                - !Sub "arn:aws:s3:::${AccessPointAlias}/*"
+            - Effect: Allow
+              Action: ["s3:ListBucket"]
+              Resource:
+                - !Ref AccessPointArn
+                - !Sub "arn:aws:s3:::${AccessPointAlias}"
+            - Effect: Allow
+              Action: ["s3:PutObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+            - Effect: Allow
+              Action: ["ssm:DeleteParameter"]
+              Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/approvals/*"
+            - Effect: Allow
+              Action: ["sns:Publish"]
+              Resource: !Ref NotificationTopic
+            - Effect: Allow
+              Action: ["kms:GenerateDataKey", "kms:Decrypt"]
+              Resource: !GetAtt NotificationKey.Arn
+            - !If
+              - UseKms
+              - Effect: Allow
+                Action: ["kms:GenerateDataKey", "kms:Decrypt"]
+                Resource: !Ref ArchiveBucketKmsKeyArn
+              - !Ref AWS::NoValue
   WatchdogFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -1103,6 +1177,13 @@ Resources:
               - Effect: Allow
                 Action: ["dynamodb:GetItem", "dynamodb:UpdateItem"]
                 Resource: !GetAtt LedgerTable.Arn
+              # The ingest direction reads its one source bucket from this task (copy and hash).
+              - !If
+                - IngestOn
+                - Effect: Allow
+                  Action: ["s3:GetObject"]
+                  Resource: !Sub "arn:aws:s3:::${IngestSourceBucketName}/*"
+                - !Ref AWS::NoValue
               - !If
                 - UseKms
                 - Effect: Allow
@@ -1397,13 +1478,103 @@ Resources:
         UseCase: archive-verify-delete
         Phase: data-lifecycle
 
+  IngestStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Condition: IngestOn
+    Properties:
+      Name: !Sub "${AWS::StackName}-ingest"
+      DefinitionUri: statemachine/ingest.asl.json
+      DefinitionSubstitutions:
+        IngestFunctionArn: !GetAtt IngestFunction.Arn
+        ApprovalFunctionArn: !GetAtt ApprovalFunction.Arn
+        EcsClusterArn: !If [UseFargate, !GetAtt EcsCluster.Arn, !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/fargate-not-deployed"]
+        RestoreTaskDefinitionArn: !If [UseFargate, !Ref FargateRestoreTaskDefinition, !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/fargate-not-deployed:1"]
+      Tracing:
+        Enabled: true
+      Logging:
+        Level: !Ref StateMachineLogLevel
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt IngestStateMachineLogGroup.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref IngestFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ApprovalFunction
+        - Statement:
+            - Effect: Allow
+              Action:
+                - logs:CreateLogDelivery
+                - logs:GetLogDelivery
+                - logs:UpdateLogDelivery
+                - logs:DeleteLogDelivery
+                - logs:ListLogDeliveries
+                - logs:PutResourcePolicy
+                - logs:DescribeResourcePolicies
+                - logs:DescribeLogGroups
+              Resource: "*"
+            - Effect: Allow
+              Action: ["states:StartExecution"]
+              Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-ingest"
+            - Effect: Allow
+              Action: ["states:DescribeExecution", "states:StopExecution"]
+              Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${AWS::StackName}-ingest/*"
+            # The Map reads the item list and writes its results below manifests/.
+            - Effect: Allow
+              Action: ["s3:GetObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+            - Effect: Allow
+              Action: ["s3:PutObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+            - Effect: Allow
+              Action: ["s3:ListBucket"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}"
+            # Restore request, head and CopyObject source: the one source bucket, read and restore only.
+            - Effect: Allow
+              Action: ["s3:GetObject", "s3:RestoreObject"]
+              Resource: !Sub "arn:aws:s3:::${IngestSourceBucketName}/*"
+            # CopyObject writes the ingested file through the Access Point. A key that exists is checked first
+            # and never overwritten.
+            - Effect: Allow
+              Action: ["s3:PutObject"]
+              Resource:
+                - !Sub "${AccessPointArn}/object/*"
+                - !Sub "arn:aws:s3:::${AccessPointAlias}/*"
+            - !If
+              - UseFargate
+              - Effect: Allow
+                Action: ["ecs:RunTask"]
+                Resource: !Ref FargateRestoreTaskDefinition
+              - !Ref AWS::NoValue
+            - !If
+              - UseFargate
+              - Effect: Allow
+                Action: ["ecs:StopTask", "ecs:DescribeTasks"]
+                Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${AWS::StackName}-archive/*"
+              - !Ref AWS::NoValue
+            - !If
+              - UseFargate
+              - Effect: Allow
+                Action: ["iam:PassRole"]
+                Resource:
+                  - !GetAtt FargateExecutionRole.Arn
+                  - !GetAtt FargateRestoreTaskRole.Arn
+              - !Ref AWS::NoValue
+            # Not conditional on UseFargate, for the reason given at RestoreStateMachine.
+            - Effect: Allow
+              Action: ["events:PutTargets", "events:PutRule", "events:DescribeRule"]
+              Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/StepFunctionsGetEventsForECSTaskRule"
+      Tags:
+        UseCase: archive-verify-delete
+        Phase: data-lifecycle
   # ---------------------------------------------------------------
   # Failure notification
   # ---------------------------------------------------------------
   ExecutionFailureRule:
     Type: AWS::Events::Rule
     Properties:
-      Description: Notify when an archive or restore execution fails, times out or is aborted
+      Description: Notify when an archive, restore or ingest execution fails, times out or is aborted
       EventPattern:
         source: ["aws.states"]
         detail-type: ["Step Functions Execution Status Change"]
@@ -1412,6 +1583,7 @@ Resources:
           stateMachineArn:
             - !Ref ArchiveStateMachine
             - !Ref RestoreStateMachine
+            - !If [IngestOn, !Ref IngestStateMachine, !Ref AWS::NoValue]
       Targets:
         - Arn: !Ref NotificationTopic
           Id: SnsFailureTarget
@@ -1613,6 +1785,10 @@ Outputs:
   RestoreStateMachineArn:
     Description: 'Start with {"runId": "...", "keys": [...] or "prefix": "..."}, optional tier and days.'
     Value: !Ref RestoreStateMachine
+  IngestStateMachineArn:
+    Condition: IngestOn
+    Description: 'Start with {"runId": "...", "sourceBucket": "...", "prefix": "..." or "keys": [...], "requestedBy": "<principal ARN>"}. requireApproval defaults to true.'
+    Value: !Ref IngestStateMachine
   ArchiveBucketName:
     Value: !Ref ArchiveBucket
   LedgerTableName:
@@ -1644,6 +1820,12 @@ Outputs:
     Value: !GetAtt ArchiveStateMachineRole.Arn
   RestoreStateMachineRoleArn:
     Value: !GetAtt RestoreStateMachineRole.Arn
+  IngestFunctionRoleArn:
+    Condition: IngestOn
+    Value: !GetAtt IngestFunctionRole.Arn
+  IngestStateMachineRoleArn:
+    Condition: IngestOn
+    Value: !GetAtt IngestStateMachineRole.Arn
   FargateTaskRoleArn:
     Condition: UseFargate
     Value: !GetAtt FargateTaskRole.Arn

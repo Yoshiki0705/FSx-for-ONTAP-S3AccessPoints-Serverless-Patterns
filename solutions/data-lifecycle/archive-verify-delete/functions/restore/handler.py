@@ -29,17 +29,14 @@ owner, group, mode and mtime has not been verified.
 
 from __future__ import annotations
 
-import json
 import logging
-import re
-import shlex
-from datetime import datetime
 
 import boto3
 
 from shared.archive_verify import ledger as L
 from shared.archive_verify.ledger import Ledger
 from shared.archive_verify.plan import ACCESS_POINT_UPLOAD_LIMIT_BYTES, RESTORE_TIERS, copy_source, valid_run_id
+from shared.archive_verify.reapply import reapply_script
 from shared.archive_verify.restore_verify import verify_restored
 from shared.archive_verify.runtime import MANIFEST_PREFIX, RuntimeConfig, put_json
 from shared.exceptions import InvalidInput, S3ApHelperError, lambda_error_handler
@@ -48,8 +45,6 @@ from shared.s3ap_helper import S3ApHelper
 
 logger = logging.getLogger(__name__)
 
-_MODE = re.compile(r"^[0-7]{3,4}$")
-_ID = re.compile(r"^[0-9]{1,10}$")
 _NEEDS_RESTORE = ("GLACIER", "DEEP_ARCHIVE")
 # Statuses that can hold a file the Access Point no longer has. DELETING and CHANGED are
 # included only when the archive copy is there: a delete that was interrupted leaves DELETING.
@@ -108,7 +103,11 @@ def _archive_copy_exists(s3, item: dict) -> bool:
 
 def select_items(ledger: Ledger, req: dict, s3=None) -> list[dict]:
     statuses = _FINALIZABLE if req.get("retryMismatched") else _RESTORABLE
-    items = [i for i in ledger.query_run(req["runId"], key_prefix=req["prefix"]) if i.get("status") in statuses]
+    items = [
+        i
+        for i in ledger.query_run(req["runId"], key_prefix=req["prefix"])
+        if i.get("status") in statuses and i.get("direction") != L.DIRECTION_INGEST
+    ]
     if req["keys"]:
         wanted = set(req["keys"])
         items = [i for i in items if i["key"] in wanted]
@@ -149,52 +148,6 @@ def restore_state(head: dict, storage_class: str) -> str:
     if not header:
         return "NOT_REQUESTED"
     return "WAITING" if 'ongoing-request="true"' in header else "READY"
-
-
-def _comment_key(key: str) -> str:
-    """A key as it may appear in a ``#`` comment: one line, control characters escaped.
-
-    A key can contain a newline. ``shlex.quote`` is correct inside a command but a comment
-    ends at the newline, so whatever follows would run as a command.
-    """
-    return json.dumps(key)
-
-
-def reapply_script(run_id: str, items: list[dict]) -> str:
-    """Shell script that restores uid, gid, mode and mtime from the ledger.
-
-    Every value interpolated into the script is validated against a strict pattern or
-    shell-quoted; a ledger value that fails validation becomes a comment, not a command.
-    """
-    lines = [
-        "#!/bin/sh",
-        f"# Reapply file attributes after restore. Run id: {run_id}",
-        "# Run as root on a host that mounts the volume over NFS.",
-        "set -eu",
-        ': "${MOUNT_ROOT:?set MOUNT_ROOT to the NFS mount point that corresponds to the Access Point root}"',
-    ]
-    for item in sorted(items, key=lambda i: i["key"]):
-        key = item["key"]
-        if ".." in key.split("/") or key.startswith("/"):
-            lines.append(f"# skipped (unsafe key): {_comment_key(key)}")
-            continue
-        target = f'"$MOUNT_ROOT"/{shlex.quote(key)}'
-        attrs = item.get("attrs") or {}
-        uid, gid, mode, mtime = (attrs.get(n) for n in ("uid", "gid", "mode", "mtime"))
-        if uid is None and gid is None and mode is None and mtime is None:
-            lines.append(f"# no attributes recorded: {_comment_key(key)}")
-            continue
-        if _ID.match(str(uid)) and _ID.match(str(gid)):
-            lines.append(f"chown {int(uid)}:{int(gid)} -- {target}")
-        if mode is not None and _MODE.match(str(mode)):
-            lines.append(f"chmod {mode} -- {target}")
-        if mtime:
-            try:
-                datetime.fromisoformat(str(mtime).replace("Z", "+00:00"))
-                lines.append(f"touch -d {shlex.quote(str(mtime))} -- {target}")
-            except ValueError:
-                lines.append(f"# unreadable mtime for {_comment_key(key)}")
-    return "\n".join(lines) + "\n"
 
 
 @trace_lambda_handler

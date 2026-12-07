@@ -6,7 +6,9 @@ Actions:
                ``manifests/<runId>-items.json`` (for the delete Map state)
 * ``request``  store the task token in SSM Parameter Store (SecureString) and publish an SNS
                message that says how to approve or reject. The token is never in the message.
-* ``approve``  runs after a person sent ``SendTaskSuccess``. Checks the approver against the person
+* ``approve``  (``direction: INGEST`` marks the ingest direction: the listed ``INGEST_LISTED`` items become
+               ``INGEST_APPROVED`` and the signed record covers them; nothing else changes)
+               runs after a person sent ``SendTaskSuccess``. Checks the approver against the person
                who started the run (RequireSeparateApprover), then marks every listed item
                ``APPROVED`` in the ledger and writes ``manifests/<runId>-approval.json``. The delete
                step deletes only ``APPROVED`` items, so this is the one place approval is recorded.
@@ -124,6 +126,7 @@ def _sign_approval(
     approved_at: str,
     session: boto3.Session | None,
     kms=None,
+    status: str = L.VERIFIED,
 ) -> tuple[dict, str]:
     """Sign the approval of ``items``. Returns the ledger attributes to write and the ``approvedAt`` to use.
 
@@ -147,7 +150,7 @@ def _sign_approval(
             payload["approvedAt"],
         )
     wanted = {e["key"] for e in items}
-    covered = [i for i in ledger.query_run(run_id) if i["key"] in wanted and i.get("status") == L.VERIFIED]
+    covered = [i for i in ledger.query_run(run_id) if i["key"] in wanted and i.get("status") == status]
     attrs = S.record_approval(
         ledger=ledger,
         kms=kms,
@@ -175,6 +178,8 @@ def approve(
     """Record the approval of a run: separation check, then ``VERIFIED`` -> ``APPROVED`` per item."""
     run_id = event["runId"]
     ledger = ledger or Ledger(cfg.ledger_table)
+    ingest = event.get("direction") == L.DIRECTION_INGEST
+    listed, approved = (L.INGEST_LISTED, L.INGEST_APPROVED) if ingest else (L.VERIFIED, L.APPROVED)
     approval = event.get("approval") or {}
     approver = approval.get("approver")
     if approval.get("approved") is not True or not isinstance(approver, str) or not approver.strip():
@@ -200,12 +205,19 @@ def approve(
         if not cfg.approval_signing_key_id:
             raise InvalidInput("APPROVAL_SIGNING is on but APPROVAL_SIGNING_KEY_ID is empty")
         signature_attrs, stamp["approvedAt"] = _sign_approval(
-            cfg, event, ledger, items, approver, requested_by, stamp["approvedAt"], session, kms
+            cfg, event, ledger, items, approver, requested_by, stamp["approvedAt"], session, kms, listed
         )
         stamp.update(signature_attrs)
 
     def mark(entry: dict) -> bool:
-        return ledger.update(run_id, entry["key"], L.APPROVED, only_if_status=L.VERIFIED, **stamp)
+        return ledger.update(
+            run_id,
+            entry["key"],
+            approved,
+            only_if_status=listed,
+            also_if={"direction": L.DIRECTION_INGEST} if ingest else None,
+            **stamp,
+        )
 
     with ThreadPoolExecutor(max_workers=16) as pool:
         results = list(pool.map(mark, items))
@@ -218,6 +230,7 @@ def approve(
             "approver": approver,
             "requestedBy": requested_by or None,
             "requireSeparateApprover": cfg.require_separate_approver,
+            "direction": L.DIRECTION_INGEST if ingest else "ARCHIVE",
             "executionArn": event.get("executionArn"),
             "executionStartTime": event.get("executionStartTime"),
             "approvedAt": stamp["approvedAt"],
@@ -275,9 +288,41 @@ def approval_message(
     )
 
 
+def ingest_message(
+    cfg: RuntimeConfig, run_id: str, prepared: dict, execution_arn: str, requested_by: str | None
+) -> str:
+    param = token_parameter(cfg.stack_name, run_id)
+    warn = (
+        f"WARNING: {prepared['oversizeFiles']} object(s) exceed the Access Point upload limit and will not be "
+        "copied; they stay in the source bucket.\n"
+        if prepared.get("oversizeFiles")
+        else ""
+    )
+    separation = (
+        f"Started by: {requested_by or '(not given)'}. The approver must be a different principal "
+        "(RequireSeparateApprover is on); a self-approval is refused and nothing is copied.\n"
+        if cfg.require_separate_approver
+        else ""
+    )
+    return (
+        f"Ingest run {run_id}: {prepared['count']} objects ({prepared['totalBytes']} bytes) from "
+        f"s3://{prepared.get('sourceBucket', '')}/ to the Access Point.\n"
+        "Mode: COPY after approval. Nothing is deleted. A key that already exists on the Access Point is not overwritten.\n"
+        f"Manifest: s3://{cfg.archive_bucket}/{prepared['manifestKey']}\n"
+        f"Execution: {execution_arn}\n{warn}{separation}\n"
+        "Review the manifest first. To approve:\n"
+        f"  TOKEN=$(aws ssm get-parameter --name {param} --with-decryption --query Parameter.Value --output text)\n"
+        '  aws stepfunctions send-task-success --task-token "$TOKEN" \\\n'
+        '    --task-output \'{"approved": true, "approver": "<your IAM principal ARN>"}\'\n'
+        "To reject:\n"
+        "  aws stepfunctions send-task-failure --task-token \"$TOKEN\" --error Rejected --cause '<reason>'\n"
+    )
+
+
 def request(cfg: RuntimeConfig, event: dict, session: boto3.Session | None = None) -> dict:
     session = session or boto3.Session()
     run_id = event["runId"]
+    ingest = event.get("direction") == L.DIRECTION_INGEST
     if not event.get("taskToken"):
         raise InvalidInput("taskToken is required")
     kwargs = {"KeyId": cfg.approval_token_key_id} if cfg.approval_token_key_id else {}
@@ -286,19 +331,23 @@ def request(cfg: RuntimeConfig, event: dict, session: boto3.Session | None = Non
         Value=event["taskToken"],
         Type="SecureString",
         Overwrite=True,
-        Description=f"Task token for archive run {run_id}. Delete after the run.",
+        Description=f"Task token for {'ingest' if ingest else 'archive'} run {run_id}. Delete after the run.",
         **kwargs,
     )
     session.client("sns").publish(
         TopicArn=cfg.sns_topic_arn,
-        Subject=f"Approval needed: archive run {run_id}"[:100],
-        Message=approval_message(
-            cfg,
-            run_id,
-            event["prepared"],
-            bool(event.get("dryRun", True)),
-            event.get("executionArn", ""),
-            event.get("requestedBy"),
+        Subject=f"Approval needed: {'ingest' if ingest else 'archive'} run {run_id}"[:100],
+        Message=(
+            ingest_message(cfg, run_id, event["prepared"], event.get("executionArn", ""), event.get("requestedBy"))
+            if ingest
+            else approval_message(
+                cfg,
+                run_id,
+                event["prepared"],
+                bool(event.get("dryRun", True)),
+                event.get("executionArn", ""),
+                event.get("requestedBy"),
+            )
         ),
     )
     return {"requested": True}

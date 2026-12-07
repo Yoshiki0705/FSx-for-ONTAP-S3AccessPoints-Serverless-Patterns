@@ -17,6 +17,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 ARCHIVE = json.loads((ROOT / "statemachine" / "archive.asl.json").read_text())
 RESTORE = json.loads((ROOT / "statemachine" / "restore.asl.json").read_text())
+INGEST = json.loads((ROOT / "statemachine" / "ingest.asl.json").read_text())
 
 
 class _Loader(yaml.SafeLoader):
@@ -59,7 +60,7 @@ def _graph(definition):
     return edges
 
 
-@pytest.mark.parametrize("definition", [ARCHIVE, RESTORE], ids=["archive", "restore"])
+@pytest.mark.parametrize("definition", [ARCHIVE, RESTORE, INGEST], ids=["archive", "restore", "ingest"])
 def test_every_task_retries_and_catches(definition):
     tasks = [(n, s) for n, s in _states(definition) if s["Type"] == "Task"]
     assert tasks
@@ -68,7 +69,7 @@ def test_every_task_retries_and_catches(definition):
         assert state.get("Catch"), f"{name} has no Catch"
 
 
-@pytest.mark.parametrize("definition", [ARCHIVE, RESTORE], ids=["archive", "restore"])
+@pytest.mark.parametrize("definition", [ARCHIVE, RESTORE, INGEST], ids=["archive", "restore", "ingest"])
 def test_transitions_point_at_states_that_exist(definition):
     def check(d):
         names = set(d["States"])
@@ -82,7 +83,7 @@ def test_transitions_point_at_states_that_exist(definition):
     check(definition)
 
 
-@pytest.mark.parametrize("definition", [ARCHIVE, RESTORE], ids=["archive", "restore"])
+@pytest.mark.parametrize("definition", [ARCHIVE, RESTORE, INGEST], ids=["archive", "restore", "ingest"])
 def test_all_states_are_reachable(definition):
     def check(d):
         edges, seen, todo = _graph(d), set(), [d["StartAt"]]
@@ -337,7 +338,7 @@ def _tasks(definition):
     return [(n, s) for n, s in _states(definition) if s["Type"] == "Task"]
 
 
-@pytest.mark.parametrize("definition", [ARCHIVE, RESTORE], ids=["archive", "restore"])
+@pytest.mark.parametrize("definition", [ARCHIVE, RESTORE, INGEST], ids=["archive", "restore", "ingest"])
 def test_every_task_has_a_timeout(definition):
     """A Task without TimeoutSeconds never raises States.Timeout, so its Retry on that error is dead.
 
@@ -350,7 +351,7 @@ def test_every_task_has_a_timeout(definition):
         assert "HeartbeatSeconds" not in state and "HeartbeatSecondsPath" not in state, name
 
 
-@pytest.mark.parametrize("definition", [ARCHIVE, RESTORE], ids=["archive", "restore"])
+@pytest.mark.parametrize("definition", [ARCHIVE, RESTORE, INGEST], ids=["archive", "restore", "ingest"])
 def test_fargate_tasks_are_bounded_by_the_stack_parameter(definition):
     runs = [(n, s) for n, s in _tasks(definition) if s["Resource"].endswith("ecs:runTask.sync")]
     assert runs
@@ -360,7 +361,7 @@ def test_fargate_tasks_are_bounded_by_the_stack_parameter(definition):
         assert timeouts and timeouts[0]["MaxAttempts"] == 1, name
 
 
-@pytest.mark.parametrize("definition", [ARCHIVE, RESTORE], ids=["archive", "restore"])
+@pytest.mark.parametrize("definition", [ARCHIVE, RESTORE, INGEST], ids=["archive", "restore", "ingest"])
 def test_every_retry_uses_jitter(definition):
     for name, state in _states(definition):
         for r in state.get("Retry", []):
@@ -592,7 +593,7 @@ def test_put_object_on_the_access_point_is_held_only_by_restore_roles():
                 stmt = stmt["Fn::If"][1]
             if "s3:PutObject" in _actions(stmt) and "AccessPoint" in json.dumps(stmt.get("Resource")):
                 holders.add(name)
-    assert holders == {"FargateRestoreTaskRole", "RestoreStateMachine"}, holders
+    assert holders == {"FargateRestoreTaskRole", "RestoreStateMachine", "IngestStateMachine"}, holders
 
 
 def test_the_archive_task_role_cannot_write_to_the_access_point_or_the_ledger_beyond_updates():

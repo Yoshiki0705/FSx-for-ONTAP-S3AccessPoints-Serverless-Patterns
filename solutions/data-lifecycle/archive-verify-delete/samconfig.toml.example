@@ -42,6 +42,8 @@ parameter_overrides = [
     "ApprovalAlarmHours=24",
     "RestorePollMinutes=30",
     "RestoreMaxWaitHours=72",
+    # Optional. The one general purpose bucket the ingest state machine may read from. Empty does not deploy ingest.
+    "IngestSourceBucketName=",
     # Optional. Leave empty to disable.
     "ArchiveBucketKmsKeyArn=",
     "SecondCopyBucketName=",

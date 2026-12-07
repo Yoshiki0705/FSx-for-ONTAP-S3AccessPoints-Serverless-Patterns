@@ -17,8 +17,9 @@ The rendering splits the permissions the way the template's IAM does, so that ea
 smallest set of principals that needs it:
 
 * ``s3:DeleteObject``: the delete function's role only
-* ``s3:PutObject`` (and abort of a multipart upload): the restore state machine and the restore Fargate
-  task role only. They write restored files back
+* ``s3:PutObject`` (and abort of a multipart upload): the restore state machine, the restore Fargate
+  task role and, when ingest is deployed, the ingest state machine only. They write restored and ingested
+  files. The ingest function reads and lists, and writes nothing
 * ``s3:GetObject``: everything that reads the file (select, record, delete's HeadObject, restore verify,
   the archive copy)
 * ``s3:ListBucket``: select, delete, the restore function and the two Fargate roles. Every principal that
@@ -41,6 +42,7 @@ READERS = (
     "ArchiveStateMachineRoleArn",
     "FargateTaskRoleArn",
     "FargateRestoreTaskRoleArn",
+    "IngestFunctionRoleArn",
 )
 LISTERS = (
     "SelectRoleArn",
@@ -48,9 +50,11 @@ LISTERS = (
     "RestoreFunctionRoleArn",
     "FargateTaskRoleArn",
     "FargateRestoreTaskRoleArn",
+    "IngestFunctionRoleArn",
 )
 DELETERS = ("DeleteRoleArn",)
-WRITERS = ("RestoreStateMachineRoleArn", "FargateRestoreTaskRoleArn")
+# The two Ingest outputs exist only when the stack was deployed with IngestSourceBucketName.
+WRITERS = ("RestoreStateMachineRoleArn", "FargateRestoreTaskRoleArn", "IngestStateMachineRoleArn")
 REQUIRED = (
     "SelectRoleArn",
     "RecordRoleArn",
@@ -102,7 +106,7 @@ def render(outputs: dict[str, str], access_point_arn: str) -> dict:
             "Resource": [objects],
         },
         {
-            "Sid": "WriteOnlyForRestore",
+            "Sid": "WriteOnlyForRestoreAndIngest",
             "Effect": "Allow",
             "Principal": {"AWS": principals(WRITERS)},
             "Action": ["s3:PutObject", "s3:AbortMultipartUpload"],
