@@ -25,6 +25,7 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある
 | 承認の署名を確かめる確認で 1 回ずつ確認した（2026-11-29、同じ環境、`selection=MTIME`、`GLACIER`、2 つ目の写しなし、Fargate なし、256 KiB のファイル、`ApprovalSigning=true`） | 署名した承認の記録、削除前の検証、監査ツール、CloudTrail との突き合わせ。詳細は「[AWS での確認結果](#aws-での確認結果)」 |
 | 追加の確認で 1 回ずつ確認した（2026-11-29〜2026-11-30 UTC、断りのない限り同じ環境、`GLACIER`、`ApprovalSigning=true`、`ApprovalTimeoutHours=1`、断りのない限り `MapConcurrency=1`） | 承認待ちが `States.Timeout` で終わることと、ウォッチドッグが残ったタスクトークンを削除すること。`Standard` と `Bulk` の戻し。256 KiB のファイル 1,000 個を `MapConcurrency` 1 と 10 で。ボリュームのスナップショットからの削除済みファイルの読み取りと、削除後に戻る容量。`touch -a` の約 10 秒後の `selection=ATIME` を 10 回。署名した記録と台帳の連鎖の先頭の差し替え・復元・削除。第 2 世代 Multi-AZ、root 以外の UNIX ユーザー、ローカルの Windows ユーザーを使う NTFS スタイルのボリューム。Access Point からバケットへの 51 GiB のコピー。詳細は以下の各節と「[AWS での確認結果](#aws-での確認結果)」 |
 | 設定を変えた確認で 1 回ずつ確認した（2026-12-06 UTC、ap-northeast-1、同じ第 1 世代 `SINGLE_AZ_1` のファイルシステム、128 MBps、ONTAP 9.19.1P4D1、UNIX スタイルのボリューム、断りのない限り Access Point のユーザーは UNIX root、`ApprovalSigning=true`） | Access Point のポリシーなしでの通し（同じアカウント、256 KiB のファイル 2 つ、`DEEP_ARCHIVE`）。S3 Glacier Deep Archive に置いた 256 KiB のファイル 2 つを、`Standard`、`MapConcurrency` 4 でパターンを通して戻し（1 回）、どちらも `RESTORE_VERIFIED`（NFS で読んだ SHA-256 が台帳と一致）、所有者 0:1・モード 644、結果 `COMPLETED`。2 GiB のファイル 4 つの dry run（`GLACIER`）を `MapConcurrency` 4 と 1 で行い、同じボリュームへの NFSv3 のプローブでレイテンシを測定。SnapMirror の宛先（同じ SVM 内、`MirrorAllSnapshots`）からの戻しと、削除済みファイルが宛先に残る期間。Active Directory に参加した SVM（AWS Managed Microsoft AD、NTFS スタイルのボリューム）での通しと、ドメインコントローラーに届かないときのエラー。`allowOversize: true` での 51 GiB のファイルの選択、ハッシュ計算、コピー、承認後の削除。2026-11-30 UTC の 1,000 ファイルの 2 回の実行の請求（Cost Explorer）。詳細は以下の各節 |
+| 取り込みの向きを確かめた確認で 1 回ずつ確認した（2026-12-07 UTC、ap-northeast-1、同じ第 1 世代 `SINGLE_AZ_1` のファイルシステム、128 MBps、ONTAP 9.19.1P4D1、UNIX スタイルの新しいボリューム、Access Point のユーザーは UNIX root、`ApprovalSigning=true`、`RestorePollMinutes=1`） | S3 Standard の 64 B と 1 MiB を承認なしで取り込み、承認ありで取り込み。承認の拒否、起動者自身の承認、承認の時間切れで何もコピーされないこと。S3 Glacier Flexible Retrieval の 256 KiB を `Expedited` で。Access Point に同じキーがあるときの `EXISTS`。POSIX メタデータの付いたオブジェクトと NFS での `reapply.sh` の実行。複数パートの SHA-256（全体の値として使えない）の 10 MiB。50 GiB 超（約 50.8 GiB）と、Fargate を使う 5 GiB 超（約 5.08 GiB）。詳細は「[取り込みの確認結果](#取り込みの確認結果)」 |
 ### 通しの環境と手順ごとの結果
 環境は ap-northeast-1、FSx for ONTAP の第 1 世代 `SINGLE_AZ_1`、ONTAP 9.19.1P4D1、UNIX セキュリティスタイルのボリューム、Access Point のファイルシステムユーザーは UNIX root です。実行日は 2026-11-26（時刻は日本時間）、各手順は 1 回だけ実行しました。構成は `selection=ATIME`、`GLACIER`、2 つ目の写しあり、Fargate は arm64 の 2 vCPU と 8 GiB です。データは小さい 6 ファイル（64 B が 3 つ、8 MiB が 3 つ。所有者 1234:5678、モード 640、mtime と atime は 2020-01-02）と、5,905,580,032 B のファイル 1 つです。
 | 手順 | 結果 | 所要 |
@@ -147,6 +148,59 @@ Iceberg、Delta、Hive 形式の表のデータファイル、使用中のデー
 `RESTORE_MISMATCH` のファイルは、既定では戻しの対象に選びません。Access Point にある写しが台帳と一致しなかった項目で、そのまま選ぶと `EXISTS` として残るためです。やり直すときは、戻しの入力に `"retryMismatched": true`（JSON の真偽値）を付けます。この場合に限り、その `runId` の台帳が今 `RESTORE_MISMATCH` の項目だけが対象になり、Access Point にある不一致の写しを、バケットの写しで上書きします。ほかのステータスの項目は、この指定でも既存のファイルを上書きしません。上書きの後は、これまでと同じ読み直しで `RESTORE_VERIFIED` か `RESTORE_MISMATCH` になります。
 
 階層ごとの戻しの待ち（S3 Glacier Flexible Retrieval、1 回に 256 KiB のファイル 2 つ、`MapConcurrency=1`）: `Standard` は、1 つ目のファイルが要求の 3 時間 10 分後、2 つ目が 6 時間 17 分後に戻りました。`Bulk` は、1 つ目のファイルが要求の 5 時間 28 分後に戻り、2 つ目は 10 時間 54 分後に戻りました。戻しのステートマシンは、Map の中で `MaxConcurrency` = `MapConcurrency` として、ファイルごとに復元の要求と完了待ちを行います。既定の 1 では、2 つ目のファイルの復元要求は 1 つ目が戻った後に送られるので、N 個のファイルの実行は復元時間の約 N 倍かかります。この動作が変わるまでは、待ちの長い階層で戻すときに `MapConcurrency` を上げてください。この値はアーカイブのときのコピーの並列度も決めます。51 GiB（54,760,833,024 B）のファイル 1 つの `Standard` の戻し（`GLACIER`）は、要求の約 3 時間 5 分後に完了しました（1 回）。S3 Glacier Deep Archive の `Standard` で、256 KiB のファイル 2 つを `MapConcurrency=4` で戻したところ（1 回）、1 つ目は要求の約 8 時間 21 分後、2 つ目はその 5 分後（`RestorePollMinutes=5` のポーリング間隔）に戻り、どちらも `RESTORE_VERIFIED` でした。`MapConcurrency` が 4 なので 2 つの復元要求は開始時にまとめて送られ、ファイルどうしは待ち合いませんでした。
+### 取り込み
+バケットにあるオブジェクトを、Access Point 経由で FSx for ONTAP のボリュームへ写す向きです。アーカイブとは逆向きで、元のバケットのオブジェクトも、Access Point のファイルも消しません。写す対象は台帳ではなく、元のバケットの一覧（`prefix`）か指定したキー（`keys`）から選びます。アーカイブ、戻しとは別のステートマシン（スタックの出力 `IngestStateMachineArn`）で、デプロイ時にパラメーター `IngestSourceBucketName` へ元のバケット名を入れたときだけ作られます。入力の `sourceBucket` はこの 1 つのバケットと同じでなければならず、IAM もこのバケットの読み取りに限っています。アーカイブ用バケットは元にできません。
+
+| 入力 | 必須 | 既定 | 内容 |
+|---|---|---|---|
+| `runId` | 必須 | | 台帳の分類キー。使用済みの `runId` は入力エラー |
+| `sourceBucket` | 必須 | | `IngestSourceBucketName` と同じバケット |
+| `prefix` または `keys` | どちらか 1 つ | | 元のバケットの一覧に使う接頭辞、またはキーの配列。末尾が `/` のキー（フォルダのマーカー）は外す |
+| `targetPrefix` | 任意 | 空 | Access Point 上の置き先。キーは `<targetPrefix><元のキー>`（`prefix` は削らない） |
+| `tier`、`days` | 任意 | `Bulk`、7 | S3 Glacier Flexible Retrieval と S3 Glacier Deep Archive の復元。戻しと同じ |
+| `requireApproval` | 任意 | `true` | JSON の真偽値。文字列 `"false"` は入力エラー |
+| `requestedBy` | 承認ありで `RequireSeparateApprover=true` のとき必須 | | 起動する主体の ARN（申告） |
+| `maxFiles` | 任意 | 100 | 1 回の実行の上限。最大 1,000 |
+
+`requireApproval` の既定は `true` です。省略すると、一覧を `manifests/<runId>.json` に書いて人の承認を待ち、承認の前には何もコピーしません。承認を省くには、`"requireApproval": false` を JSON の真偽値で渡します。
+
+1. 元のバケットを一覧し（`keys` は `HeadObject`）、ファイルごとに大きさ、ETag、ストレージクラス、全体のチェックサム、`file-owner`、`file-group`、`file-permissions`、`file-mtime` のメタデータを台帳へ `INGEST_LISTED` で記録する。項目には `direction: INGEST` が付く
+2. `requireApproval: true` では、アーカイブと同じ `approval` 関数、タスクトークン、SNS 通知、`ApprovalValidityHours`、`ApprovalSigning` で承認を求める。起動者と同じ主体の承認は `APPROVAL_REFUSED`。承認された項目は `INGEST_APPROVED` になり、拒否と時間切れは `REJECTED_OR_TIMED_OUT` で、どれも何もコピーしない。`false` では待たずに 3 へ進む
+3. ファイルごとに、承認ありなら今の実行が `INGEST_APPROVED` にした項目で、有効期間内かを確かめる。Access Point に同じキーがあれば `EXISTS` を記録して上書きしない
+4. S3 Glacier Flexible Retrieval と S3 Glacier Deep Archive のオブジェクトは `RestoreObject` を要求し、`RestorePollMinutes` ごとに完了を確かめる（戻しと同じ）
+5. 50 GiB を超えるオブジェクトは Access Point へコピーせず、`RESTORED_IN_BUCKET` を記録する（`restoreNote` と `s3Uri` が残る）。バケットから `aws s3 cp s3://<元のバケット>/<キー> <NFS のマウント先>` で写す
+6. 元のオブジェクトが全体のチェックサム（CRC64NVME、または単一パートの SHA-256）を持つときは、その値を期待値にする。持たないとき（複数パートの SHA-256 は部分の値の合成で、全体の値と比べられない）は、`ingest` 関数がコピーの前に元を読んで SHA-256 と CRC64NVME を計算する
+7. `CopyObject` で Access Point へ写す。一覧のときの ETag を `CopySourceIfMatch` に付けるので、一覧の後に元が変わると失敗する。5 GiB を超える分は Fargate のマルチパートコピー。台帳は `INGESTED`
+8. Access Point から読み直して SHA-256 と CRC64NVME を計算し、期待値と大きさで比べる。一致なら `INGEST_VERIFIED`、違えば `INGEST_MISMATCH`。5 GiB を超える分は Fargate で読み直す
+
+実行の最後に `manifests/<runId>-result.json` を書き、EMF のメトリクス（`IngestVerified`、`IngestMismatch`、`IngestExists`、`IngestBytesCopied`）を出し、通知を送り、残ったタスクトークンを消します。`outcome` は、全件が `INGEST_VERIFIED` か `EXISTS` なら `COMPLETED`、それ以外が残れば `COMPLETED_WITH_ERRORS` です。`INGEST_MISMATCH` のファイルは Access Point に残ります。この向きは何も消さないので、取り除くかどうかは結果を見て決めてください。
+
+取り込みの項目はアーカイブの項目と混ざりません。項目に `direction: INGEST` が付き、ステータス名（`INGEST_LISTED`、`INGEST_APPROVED`、`INGESTED`、`INGEST_VERIFIED`、`INGEST_MISMATCH`、`EXISTS`）が重ならず、`APPROVED` にもならないので、`delete` 関数が選ぶことはありません。念のため、`delete` 関数は `direction` が `INGEST` の項目を `NOT_APPROVED` で拒否し、戻しの選択も外します。
+
+元のオブジェクトに POSIX メタデータ（`file-owner`、`file-group`、`file-permissions`、`file-mtime`。[Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-posix-permissions.html) と [FSx for Lustre](https://docs.aws.amazon.com/fsx/latest/LustreGuide/posix-metadata-support.html) のガイドにある形式）が付いているときは、`INGEST_VERIFIED` のファイルについて、戻しと同じ形の `manifests/<runId>-reapply.sh` を書きます。使い方は「属性の付け直し」と同じです。モードは下位 9 ビットだけを使い、setuid などは引き継ぎません。メタデータがなければ、所有者は Access Point のファイルシステムユーザー（この環境では 0:1、モード 644、更新時刻はコピーの時刻）になります。
+
+```bash
+aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
+  --input '{"runId": "ingest-001", "sourceBucket": "<IngestSourceBucketName>", "prefix": "incoming/", "targetPrefix": "imported/", "requestedBy": "<your IAM principal ARN>"}'
+```
+### 取り込みの確認結果
+環境は 2026-12-07（UTC）、ap-northeast-1、第 1 世代 `SINGLE_AZ_1`（128 MBps）、ONTAP 9.19.1P4D1、この確認のために作った UNIX スタイルのボリューム（Access Point のユーザーは UNIX root）、`ApprovalSigning=true`、`ApprovalTimeoutHours=1`、`RestorePollMinutes=1`、`MapConcurrency=1` です。Fargate は arm64 の 2 vCPU と 8 GiB です。各ケースは 1 回だけ実行しました。所要は Step Functions の実行履歴の時刻です。
+
+| ケース | 結果 | 所要 |
+|---|---|---|
+| `requireApproval: false`、S3 Standard の 64 B と 1 MiB | 2 件とも `INGEST_VERIFIED`。期待値は元の CRC64NVME。NFS で読んだ SHA-256 は元のファイルと一致 | 実行全体 9.3 秒（ファイルごとに 1.9 秒と 2.4 秒） |
+| 同じ 2 件を `requireApproval` を省いて（既定の `true`） | 承認待ちの間、Access Point の置き先は 0 件で、台帳は `INGEST_LISTED`。起動の 27 秒後に承認し、2 件とも `INGEST_VERIFIED` | 実行全体 38.1 秒（承認の記録 2.2 秒、コピーと照合 7.4 秒） |
+| 承認の拒否（`send-task-failure`） | `REJECTED_OR_TIMED_OUT`。Access Point は 0 件、台帳は `INGEST_LISTED` のまま | 拒否から終了まで 0.7 秒 |
+| 起動者として申告した主体と同じ主体の承認 | `APPROVAL_REFUSED`。Access Point は 0 件、台帳は `INGEST_LISTED` のまま | 承認から終了まで 1.7 秒 |
+| 承認の時間切れ（`ApprovalTimeoutHours=1`） | 承認待ちが `States.Timeout` で、依頼の 1 時間 0 分 0 秒後に終わり、`REJECTED_OR_TIMED_OUT`。Access Point は 0 件、台帳は `INGEST_LISTED` のまま。タスクトークンのパラメーターは消えていた | 時間切れから終了まで 1.6 秒（実行全体 3,602.5 秒） |
+| S3 Glacier Flexible Retrieval の 256 KiB、`tier: Expedited` | `Expedited` が受け付けられ、`Standard` へ切り替える必要はなかった。復元の要求は実行の 0.8 秒後。1 分間隔の 1 回目の確認（61 秒後）は未完了、2 回目（122 秒後）で完了し、`INGEST_VERIFIED` | 実行全体 128.2 秒 |
+| Access Point に同じキーがある（Access Point は 64 B、元は 128 B） | `EXISTS`。Access Point のファイルは 64 B のまま。結果は `COMPLETED` | 実行全体 5.0 秒 |
+| POSIX メタデータ付き（`file-owner` 1234、`file-group` 5678、`file-permissions` 0100640、`file-mtime` 2020-01-02 03:04:05 UTC） | `INGEST_VERIFIED` と `reapply.sh`。NFS でのコピー直後は 0:1、モード 644。`reapply.sh` を root で実行した後は 1234:5678、モード 640、更新時刻 2020-01-02 03:04:05 UTC。SHA-256 は変わらず | 実行全体 5.9 秒 |
+| 複数パートの SHA-256 で置いた 10 MiB（全体の値として使えない） | コピーの前に `ingest` 関数が元を読んで SHA-256 と CRC64NVME を計算（0.6 秒）。`INGEST_VERIFIED`。NFS の SHA-256 は元と一致 | 実行全体 6.3 秒 |
+| 54,525,952,000 B（約 50.8 GiB、S3 Standard） | `RESTORED_IN_BUCKET`。Access Point は 0 件。`s3Uri` が結果に残り、`outcome` は `COMPLETED_WITH_ERRORS` | 実行全体 5.1 秒 |
+| 5,452,595,200 B（約 5.08 GiB、S3 Standard、Fargate） | コピーも読み直しも Fargate。`INGEST_VERIFIED`。NFS の SHA-256 は元と一致。所有者 0:1、モード 644 | 実行全体 257.8 秒（コピーのタスク 150 秒、読み直しのタスク 102 秒） |
+
+この確認では、S3 へ `PutObject` で置いた新しいオブジェクトは、チェックサムを指定しなくても CRC64NVME を持っていました（`HeadObject` の `ChecksumType` は `FULL_OBJECT`）。そのため、コピーの前に元を読んで計算する経路が動いたのは、複数パートの SHA-256 の 1 件だけです。
 ### 中断した削除の回復
 削除の途中で Lambda が止まる、再試行が尽きるなどして、台帳に `DELETING` か `APPROVED` が残ることがあります。この状態は結果の `COMPLETED_WITH_ERRORS`、`stuckDeleting`、`notDeleted` と、`FilesStuckDeletingAlarm` で分かります。同じ `runId` に `"resume": true` を付けてアーカイブのステートマシンを起動すると、`reconcile` が次のように整理し、残ったファイルについて改めて承認を求めます。
 | 台帳 | Access Point | 整理の結果 |
@@ -267,13 +321,14 @@ MOUNT_ROOT=/mnt/<volume> sh reapply.sh
 - `selection=ATIME` と属性の記録を使うときだけ: VPC、サブネット、ONTAP の認証情報のシークレット、管理エンドポイント、ボリュームの UUID、`OntapVerifySsl`。FSx for ONTAP の管理エンドポイントの証明書は公的な CA の署名ではないため、既定は `false`（検証しない）です。この間、ONTAP の認証情報は相手を認証しない接続で送られます（経路は VPC 内）。`true` にすると検証に失敗して選択の段階で止まります（実機で確認）。VPC 内の Lambda から Secrets Manager と S3 へ届く経路（VPC エンドポイントか NAT）が要ります
 - 5 GiB を超えるファイルを扱うときだけ: ECR に置いたイメージ。Access Point がインターネット起点なので、Fargate のサブネットには NAT か公開 IP が要ります
 - 通知のメールアドレスの購読の確認。SNS のメールの購読は、受信者が確認のリンクを押すまで有効になりません。届かないと、承認の依頼に誰も気づきません
+- 取り込みを使うときだけ: 元の汎用バケットの名前（パラメーター `IngestSourceBucketName`）。スタックの IAM はこのバケットの読み取りと復元の要求に限っています。SSE-KMS の元のバケットは、取り込みのロールに `kms:Decrypt` を足す必要があり、このテンプレートは足しません
 ### 手順
 ```bash
 cd solutions/data-lifecycle/archive-verify-delete
 cp samconfig.toml.example samconfig.toml   # <PLACEHOLDER> を置き換える
 sam build && sam deploy
 ```
-デプロイの後に Access Point のポリシーを付けます。スクリプトは、スタックの出力のロール ARN から、`s3:DeleteObject` を `delete` 関数のロールだけに、`s3:PutObject` を戻しのロールだけに許可するポリシーを作ります。
+デプロイの後に Access Point のポリシーを付けます。スクリプトは、スタックの出力のロール ARN から、`s3:DeleteObject` を `delete` 関数のロールだけに、`s3:PutObject` を戻しのロールだけに許可するポリシーを作ります。取り込みをデプロイしたときは、出力にある取り込みの 2 つのロールも入ります（関数は読み取りと一覧、ステートマシンは書き込み）。
 ```bash
 aws cloudformation describe-stacks --stack-name <stack> --query 'Stacks[0].Outputs' > outputs.json
 python3 tools/render_access_point_policy.py --outputs outputs.json \
@@ -298,8 +353,8 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 ```
 archive-verify-delete/
 ├── template.yaml                # SAM。バケット、台帳、Lambda 9 個、ステートマシン 2 個、Fargate（任意）、アラーム
-├── functions/{select,ontap_rest,record,ledger,approval,delete,summarize,restore,watchdog}/handler.py
-├── statemachine/{archive,restore}.asl.json
+├── functions/{select,ontap_rest,record,ledger,approval,delete,summarize,restore,watchdog,ingest}/handler.py
+├── statemachine/{archive,restore,ingest}.asl.json
 ├── fargate/{Dockerfile,entrypoint.py,requirements.txt}
 ├── tools/{render_access_point_policy,verify_approval_chain}.py
 ├── tests/
@@ -388,7 +443,7 @@ Step Functions の実行履歴とログ（`/aws/vendedlogs/states/<stack>-archiv
 - 保持期間と不変性を満たす必要がある場合、このパターンは対応していません。Object Lock などを使っていないので、権限があれば消せます
 - 出力の分類: 台帳とマニフェストにはファイルのパス、大きさ、ハッシュ、属性が入ります。パスには個人の名前、患者や案件の識別子が入りうるため、出力の `data_classification` は既定で `RESTRICTED`（`shared/data_classification.py` の「限定されたアクセス」）です。元のデータの分類のほうが厳しいときは、パラメーター `DataClassification` でそちらに合わせてください。分類を決めるのは利用者です。ファイルの中身はアーカイブ用バケットに入るので、元のデータと同じ分類で扱ってください
 - Human Review: 承認は全件に必須です。確信度による自動承認はありません。既定では、起動した主体と承認した主体が同じなら削除しません。この比較は申告された値の比較で、主体の証明ではありません。事後の統制は CloudTrail の `userIdentity` です
-- IAM: Access Point の `s3:DeleteObject` を持つのは `delete` 関数のロールだけ、Access Point への `s3:PutObject` を持つのは戻しのステートマシンと戻し用 Fargate のタスクロールだけです。アーカイブ用の Fargate のタスクは写すだけで、元のファイルを消す権限も上書きする権限も持ちません。台帳の項目を消す権限は誰にも与えていません
+- IAM: Access Point の `s3:DeleteObject` を持つのは `delete` 関数のロールだけ、Access Point への `s3:PutObject` を持つのは戻しのステートマシンと戻し用 Fargate のタスクロールだけです。アーカイブ用の Fargate のタスクは写すだけで、元のファイルを消す権限も上書きする権限も持ちません。台帳の項目を消す権限は誰にも与えていません取り込みをデプロイしたときは、Access Point への `s3:PutObject` を持つ主体に取り込みのステートマシンのロールが加わります。取り込みは何も消しません。
 - 監査: 承認と削除は台帳（`approvedBy`、`approvedAt`、`requestedBy`、`deletedBy`、`deletedAt`）、`manifests/<runId>-approval.json`、Step Functions の実行履歴とログに残ります。CloudTrail に削除が残るのは、トレイルで S3 のデータイベントを有効にしたときだけです。承認と戻しの経路を確かめる確認（2026-11-28）では、`resources.type` に `AWS::S3::AccessPoint` を選んだトレイルに `DeleteObject` が 11 件残り、すべて `delete` 関数のロールでした
 - 写しの数: 2 つ目の写しを設定しないと、削除の後はアーカイブ用バケットのオブジェクトが唯一の写しです。承認の通知はそのことを書きます
 ## 制約と未確認事項
@@ -398,6 +453,8 @@ Step Functions の実行履歴とログ（`/aws/vendedlogs/states/<stack>-archiv
 - アーカイブ用バケットのバージョニングは Object Lock ではありません。版は残りますが、権限があれば版も消せます
 - 50 GiB を超えるファイルは既定で選びません。`allowOversize: true` で含めた場合、戻しでは S3 Glacier の復元を要求しますが Access Point へはコピーせず、台帳は `RESTORED_IN_BUCKET` になります。バケットのキーから直接ダウンロードします
 - `requestedBy` と `approver` は申告です。主体の単位の分離は IAM と CloudTrail で確かめてください
+- 取り込みは、1 つのスタックで 1 つの元のバケットだけを対象にします（`IngestSourceBucketName`）。1 回の実行は 1,000 件までで、一覧の `HeadObject` は 1 つの Lambda が行います。中断した実行を続ける仕組みはなく、同じ内容をもう一度取り込むときは新しい `runId` を使います。コピー済みのキーは `EXISTS` になります
+- 取り込みで測っていないこと。理由の区分: 技術的に難しい、またはこの確認の範囲外。コピーした内容が元と違うときの `INGEST_MISMATCH`（単体テストだけ。意図して壊す手段がない）、SSE-KMS の元のバケット、S3 Glacier Deep Archive と `Standard`、`Bulk` での取り込み、1,000 件の実行と `MapConcurrency` の変更、取り込みの承認記録に対する `tools/verify_approval_chain.py` の署名の検証（確認に使った主体が `AuditPrincipalArn` ではなかった。連鎖の先頭の一致は確認した）、`ApprovalSigning=false` での取り込み
 ## 関連ドキュメント
 - [アーキテクチャ](docs/architecture.md)
 - [S3 Access Points の互換性メモ](../../../docs/s3ap-compatibility-notes.md)

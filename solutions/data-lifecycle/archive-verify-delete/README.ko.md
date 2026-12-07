@@ -25,6 +25,7 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 | 승인 서명을 확인한 점검에서 1회씩 확인함(2026-11-29, 같은 환경, `selection=MTIME`, `GLACIER`, 두 번째 복사 없음, Fargate 없음, 256 KiB 파일, `ApprovalSigning=true`) | 서명한 승인 기록, 삭제 전 검증, 감사 도구, CloudTrail과의 대조. 자세한 내용은 「[AWS에서의 확인 결과](#aws에서의-확인-결과)」 |
 | 추가 점검에서 1회씩 확인함(2026-11-29~2026-11-30 UTC, 별도 표기가 없으면 같은 환경, `GLACIER`, `ApprovalSigning=true`, `ApprovalTimeoutHours=1`, 별도 표기가 없으면 `MapConcurrency=1`) | 승인 대기가 `States.Timeout`으로 끝나는 것과, 워치독이 남은 태스크 토큰을 삭제하는 것. `Standard`와 `Bulk` 복원. 256 KiB 파일 1,000개를 `MapConcurrency` 1과 10으로. 볼륨 스냅샷에서 삭제된 파일을 읽는 것과 삭제 후 돌아오는 용량. `touch -a` 약 10초 뒤의 `selection=ATIME` 10회. 서명한 기록과 원장 체인 선두 항목의 교체, 복원, 삭제. 2세대 Multi-AZ, root 이외의 UNIX 사용자, 로컬 Windows 사용자를 쓰는 NTFS 스타일 볼륨. Access Point에서 버킷으로 51 GiB 복사. 자세한 내용은 아래 각 절과 「[AWS에서의 확인 결과](#aws에서의-확인-결과)」 |
 | 구성 변경 점검에서 1회씩 확인함(2026-12-06 UTC, ap-northeast-1, 같은 1세대 `SINGLE_AZ_1` 파일 시스템, 128 MBps, ONTAP 9.19.1P4D1, UNIX 스타일 볼륨, 별도 표기가 없으면 Access Point 사용자는 UNIX root, `ApprovalSigning=true`) | Access Point 정책이 없는 상태의 통합 실행(같은 계정, 256 KiB 파일 2개, `DEEP_ARCHIVE`). S3 Glacier Deep Archive에 둔 256 KiB 파일 2개를 `Standard`, `MapConcurrency` 4로 패턴을 거쳐 복원(1회): 둘 다 `RESTORE_VERIFIED`(NFS로 읽은 SHA-256이 원장과 일치), 소유자 0:1, 모드 644, 결과 `COMPLETED`. 2 GiB 파일 4개의 dry run(`GLACIER`)을 `MapConcurrency` 4와 1로 실행하고, 같은 볼륨의 NFSv3 프로브로 지연을 측정. SnapMirror 대상(같은 SVM 안, `MirrorAllSnapshots`)에서의 복원과, 삭제한 파일이 대상에 남는 기간. Active Directory에 가입한 SVM(AWS Managed Microsoft AD, NTFS 스타일 볼륨)에서의 통합 실행과, 도메인 컨트롤러에 도달할 수 없을 때의 오류. `allowOversize: true`로 51 GiB 파일의 선택, 해시 계산, 복사, 승인 후 삭제. 2026-11-30 UTC의 1,000개 파일 실행 2회의 청구(Cost Explorer). 자세한 내용은 아래 각 절 |
+| 가져오기 방향 확인에서 각각 1회 확인(2026-12-07 UTC, ap-northeast-1, 같은 1세대 `SINGLE_AZ_1` 파일 시스템, 128 MBps, ONTAP 9.19.1P4D1, 새 UNIX 스타일 볼륨, Access Point 사용자는 UNIX root, `ApprovalSigning=true`, `RestorePollMinutes=1`) | S3 Standard의 64 B와 1 MiB 객체를 승인 없이, 그리고 승인 후 가져오기. 승인 거부, 시작한 주체 본인의 승인, 승인 시간 초과에서 아무것도 복사되지 않음. S3 Glacier Flexible Retrieval의 256 KiB를 `Expedited`로. Access Point에 같은 키가 있을 때의 `EXISTS`. POSIX 메타데이터가 붙은 객체와 NFS에서의 `reapply.sh` 실행. 멀티파트 SHA-256(전체 값으로 쓸 수 없음)의 10 MiB. 50 GiB 초과(약 50.8 GiB)와 Fargate를 쓰는 5 GiB 초과(약 5.08 GiB). 자세한 내용은 "[가져오기 확인 결과](#가져오기-확인-결과)" |
 ### 환경과 단계별 결과
 환경은 ap-northeast-1, FSx for ONTAP 1세대 `SINGLE_AZ_1`, ONTAP 9.19.1P4D1, UNIX 보안 스타일 볼륨이며, Access Point의 파일 시스템 사용자는 UNIX root입니다. 실행일은 2026-11-26(시각은 일본 표준시)이고 각 단계는 1회만 실행했습니다. 구성은 `selection=ATIME`, `GLACIER`, 두 번째 복사 있음, Fargate는 arm64의 2 vCPU와 8 GiB입니다. 데이터는 작은 파일 6개(64 B 3개, 8 MiB 3개. 소유자 1234:5678, 모드 640, mtime과 atime은 2020-01-02)와 5,905,580,032 B 파일 1개입니다.
 | 단계 | 결과 | 소요 시간 |
@@ -147,6 +148,59 @@ Iceberg, Delta, Hive 테이블의 데이터 파일, 가동 중인 데이터베�
 `RESTORE_MISMATCH` 파일은 기본적으로 복원 대상으로 선택하지 않습니다. Access Point에 있는 사본이 원장과 일치하지 않은 항목이며, 그대로 선택하면 `EXISTS`로 남기 때문입니다. 다시 하려면 복원 입력에 `"retryMismatched": true`(JSON 불리언)를 지정합니다. 이 경우에만 해당 `runId`의 원장이 지금 `RESTORE_MISMATCH`인 항목만 대상이 되며, Access Point에 있는 불일치 사본을 버킷의 사본으로 덮어씁니다. 다른 상태의 항목은 이 지정을 해도 기존 파일을 덮어쓰지 않습니다. 덮어쓴 뒤에는 기존과 같은 다시 읽기로 `RESTORE_VERIFIED` 또는 `RESTORE_MISMATCH`가 됩니다.
 
 티어별 복원 대기(S3 Glacier Flexible Retrieval, 1회에 256 KiB 파일 2개, `MapConcurrency=1`): `Standard`는 첫 번째 파일이 요청 3시간 10분 뒤, 두 번째 파일이 6시간 17분 뒤에 복원되었습니다. `Bulk`는 첫 번째 파일이 요청 5시간 28분 뒤에 복원되었고, 두 번째 파일은 10시간 54분 뒤에 복원되었습니다. 복원 스테이트 머신은 Map 안에서 `MaxConcurrency` = `MapConcurrency`로 파일마다 복원 요청과 완료 대기를 합니다. 기본값 1에서는 두 번째 파일의 복원 요청이 첫 번째 파일이 복원된 뒤에 전송되므로, N개 파일의 실행은 복원 시간의 약 N배가 걸립니다. 이 동작이 바뀔 때까지는 대기가 긴 티어로 복원할 때 `MapConcurrency`를 올리세요. 이 값은 아카이브할 때의 복사 병렬도도 정합니다. 51 GiB(54,760,833,024 B) 파일 1개의 `Standard` 복원(`GLACIER`)은 요청 약 3시간 5분 뒤에 완료되었습니다(1회). S3 Glacier Deep Archive의 256 KiB 파일 2개를 `Standard`, `MapConcurrency=4`로 복원했더니(1회), 첫 번째 파일은 요청 약 8시간 21분 뒤, 두 번째 파일은 그 5분 뒤(`RestorePollMinutes=5` 폴링 간격)에 복원되었고 둘 다 `RESTORE_VERIFIED`였습니다. `MapConcurrency`가 4이므로 두 복원 요청은 시작 시점에 함께 전송되어 파일끼리 기다리지 않았습니다.
+### 가져오기
+버킷에 있는 객체를 Access Point를 통해 FSx for ONTAP 볼륨으로 복사하는 방향입니다. 아카이브와 반대 방향이며, 원본 버킷의 객체도 Access Point의 파일도 삭제하지 않습니다. 복사할 대상은 원장이 아니라 원본 버킷의 목록(`prefix`) 또는 지정한 키(`keys`)에서 고릅니다. 아카이브, 복원과는 별도의 스테이트 머신(스택 출력 `IngestStateMachineArn`)이며, 배포 시 파라미터 `IngestSourceBucketName`에 원본 버킷 이름을 넣었을 때만 만들어집니다. 입력의 `sourceBucket`은 이 버킷 하나와 같아야 하고, IAM도 이 버킷의 읽기로 한정합니다. 아카이브용 버킷은 원본이 될 수 없습니다.
+
+| 입력 | 필수 | 기본값 | 내용 |
+|---|---|---|---|
+| `runId` | 필수 | | 원장의 분류 키. 이미 사용한 `runId`는 입력 오류 |
+| `sourceBucket` | 필수 | | `IngestSourceBucketName`과 같은 버킷 |
+| `prefix` 또는 `keys` | 둘 중 하나 | | 원본 버킷 목록에 쓰는 접두사 또는 키의 배열. 끝이 `/`인 키(폴더 마커)는 제외 |
+| `targetPrefix` | 선택 | 비어 있음 | Access Point 위의 위치. 키는 `<targetPrefix><원본 키>`(`prefix`는 자르지 않음) |
+| `tier`, `days` | 선택 | `Bulk`, 7 | S3 Glacier Flexible Retrieval과 S3 Glacier Deep Archive의 복원. 복원과 같음 |
+| `requireApproval` | 선택 | `true` | JSON 불리언. 문자열 `"false"`는 입력 오류 |
+| `requestedBy` | 승인이 있고 `RequireSeparateApprover=true`일 때 필수 | | 실행을 시작하는 주체의 ARN(자기 신고) |
+| `maxFiles` | 선택 | 100 | 1회 실행의 상한. 최대 1,000 |
+
+`requireApproval`의 기본값은 `true`입니다. 생략하면 목록을 `manifests/<runId>.json`에 쓰고 사람의 승인을 기다리며, 승인 전에는 아무것도 복사하지 않습니다. 승인을 생략하려면 `"requireApproval": false`를 JSON 불리언으로 전달합니다.
+
+1. 원본 버킷의 목록을 가져오고(`keys`는 `HeadObject`), 객체마다 크기, ETag, 스토리지 클래스, 전체 체크섬, `file-owner`, `file-group`, `file-permissions`, `file-mtime` 메타데이터를 원장에 `INGEST_LISTED`로 기록합니다. 항목에는 `direction: INGEST`가 붙습니다
+2. `requireApproval: true`이면 아카이브와 같은 `approval` 함수, 작업 토큰, SNS 알림, `ApprovalValidityHours`, `ApprovalSigning`으로 승인을 요청합니다. 시작한 주체와 같은 주체의 승인은 `APPROVAL_REFUSED`입니다. 승인된 항목은 `INGEST_APPROVED`가 되고, 거부와 시간 초과는 `REJECTED_OR_TIMED_OUT`으로 끝나며, 어느 쪽도 아무것도 복사하지 않습니다. `false`이면 기다리지 않고 3으로 진행합니다
+3. 객체마다, 승인이 있으면 현재 실행이 `INGEST_APPROVED`로 만든 항목이고 유효 기간 안인지 확인합니다. Access Point에 같은 키가 있으면 `EXISTS`를 기록하고 덮어쓰지 않습니다
+4. S3 Glacier Flexible Retrieval과 S3 Glacier Deep Archive의 객체는 `RestoreObject`를 요청하고 `RestorePollMinutes`마다 완료를 확인합니다(복원과 같음)
+5. 50 GiB를 넘는 객체는 Access Point로 복사하지 않고 `RESTORED_IN_BUCKET`을 기록합니다(`restoreNote`와 `s3Uri`가 남음). 버킷에서 `aws s3 cp s3://<원본 버킷>/<키> <NFS 마운트 경로>`로 복사합니다
+6. 원본 객체가 전체 체크섬(CRC64NVME 또는 단일 파트 업로드의 SHA-256)을 가지면 그 값을 기대값으로 씁니다. 없으면(멀티파트 SHA-256은 파트 값의 합성이라 파일 전체의 값과 비교할 수 없음) `ingest` 함수가 복사 전에 원본을 읽어 SHA-256과 CRC64NVME를 계산합니다
+7. `CopyObject`로 Access Point에 복사합니다. 목록 시점의 ETag를 `CopySourceIfMatch`에 지정하므로, 목록 이후 원본이 바뀌면 실패합니다. 5 GiB를 넘는 것은 Fargate 멀티파트 복사입니다. 원장은 `INGESTED`가 됩니다
+8. Access Point에서 다시 읽어 SHA-256과 CRC64NVME를 계산하고, 기대값 및 크기와 비교합니다. 일치하면 `INGEST_VERIFIED`, 다르면 `INGEST_MISMATCH`입니다. 5 GiB를 넘는 것은 Fargate로 다시 읽습니다
+
+실행의 마지막에 `manifests/<runId>-result.json`을 쓰고, EMF 메트릭(`IngestVerified`, `IngestMismatch`, `IngestExists`, `IngestBytesCopied`)을 내고, 알림을 보내고, 남은 작업 토큰을 삭제합니다. `outcome`은 모든 객체가 `INGEST_VERIFIED` 또는 `EXISTS`이면 `COMPLETED`, 그 외가 남으면 `COMPLETED_WITH_ERRORS`입니다. `INGEST_MISMATCH` 파일은 Access Point에 남습니다. 이 방향은 아무것도 삭제하지 않으므로 제거할지는 결과를 보고 판단하십시오.
+
+가져오기 항목은 아카이브 항목과 섞이지 않습니다. 항목에 `direction: INGEST`가 붙고, 상태 이름(`INGEST_LISTED`, `INGEST_APPROVED`, `INGESTED`, `INGEST_VERIFIED`, `INGEST_MISMATCH`, `EXISTS`)이 겹치지 않으며 `APPROVED`가 되지도 않으므로 `delete` 함수가 선택할 수 없습니다. 만일을 위해 `delete` 함수는 `direction`이 `INGEST`인 항목을 `NOT_APPROVED`로 거부하고, 복원의 선택도 이를 제외합니다.
+
+원본 객체에 POSIX 메타데이터(`file-owner`, `file-group`, `file-permissions`, `file-mtime`. [Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-posix-permissions.html)와 [FSx for Lustre](https://docs.aws.amazon.com/fsx/latest/LustreGuide/posix-metadata-support.html) 가이드의 형식)가 있으면, `INGEST_VERIFIED` 파일에 대해 복원과 같은 형태의 `manifests/<runId>-reapply.sh`를 씁니다. 사용법은 "속성 재설정"과 같습니다. 모드는 하위 9비트만 쓰며 setuid 등은 이어받지 않습니다. 메타데이터가 없으면 소유자는 Access Point의 파일 시스템 사용자(이 환경에서는 0:1, 모드 644, 수정 시각은 복사 시각)가 됩니다.
+
+```bash
+aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
+  --input '{"runId": "ingest-001", "sourceBucket": "<IngestSourceBucketName>", "prefix": "incoming/", "targetPrefix": "imported/", "requestedBy": "<your IAM principal ARN>"}'
+```
+### 가져오기 확인 결과
+환경은 2026-12-07(UTC), ap-northeast-1, 1세대 `SINGLE_AZ_1`(128 MBps), ONTAP 9.19.1P4D1, 이 확인을 위해 만든 UNIX 스타일 볼륨(Access Point 사용자는 UNIX root), `ApprovalSigning=true`, `ApprovalTimeoutHours=1`, `RestorePollMinutes=1`, `MapConcurrency=1`입니다. Fargate는 arm64의 2 vCPU와 8 GiB입니다. 각 케이스는 1회만 실행했습니다. 소요 시간은 Step Functions 실행 이력의 시각입니다.
+
+| 케이스 | 결과 | 소요 |
+|---|---|---|
+| `requireApproval: false`, S3 Standard의 64 B와 1 MiB | 2건 모두 `INGEST_VERIFIED`. 기대값은 원본의 CRC64NVME. NFS로 읽은 SHA-256은 원본 파일과 일치 | 실행 전체 9.3초(파일별 1.9초와 2.4초) |
+| 같은 2건을 `requireApproval` 생략(기본값 `true`)으로 | 승인 대기 중 Access Point의 대상은 0건, 원장은 `INGEST_LISTED`. 시작 27초 뒤 승인했고 2건 모두 `INGEST_VERIFIED` | 실행 전체 38.1초(승인 기록 2.2초, 복사와 확인 7.4초) |
+| 승인 거부(`send-task-failure`) | `REJECTED_OR_TIMED_OUT`. Access Point는 0건, 원장은 `INGEST_LISTED` 그대로 | 거부부터 종료까지 0.7초 |
+| 시작한 주체로 신고한 주체와 같은 주체의 승인 | `APPROVAL_REFUSED`. Access Point는 0건, 원장은 `INGEST_LISTED` 그대로 | 승인부터 종료까지 1.7초 |
+| 승인 시간 초과(`ApprovalTimeoutHours=1`) | 승인 대기가 요청 1시간 0분 0초 뒤 `States.Timeout`으로 끝나고 `REJECTED_OR_TIMED_OUT`. Access Point는 0건, 원장은 `INGEST_LISTED` 그대로. 작업 토큰 파라미터는 삭제되어 있었음 | 시간 초과부터 종료까지 1.6초(실행 전체 3,602.5초) |
+| S3 Glacier Flexible Retrieval의 256 KiB, `tier: Expedited` | `Expedited`가 수락되어 `Standard`로 바꿀 필요가 없었음. 복원 요청은 실행 0.8초 뒤. 1분 간격의 1회째 확인(61초 뒤)은 미완료, 2회째(122초 뒤)에 완료되어 `INGEST_VERIFIED` | 실행 전체 128.2초 |
+| Access Point에 같은 키가 있음(Access Point 64 B, 원본 128 B) | `EXISTS`. Access Point의 파일은 64 B 그대로. 결과는 `COMPLETED` | 실행 전체 5.0초 |
+| POSIX 메타데이터 포함(`file-owner` 1234, `file-group` 5678, `file-permissions` 0100640, `file-mtime` 2020-01-02 03:04:05 UTC) | `INGEST_VERIFIED`와 `reapply.sh`. 복사 직후 NFS에서는 0:1, 모드 644. `reapply.sh`를 root로 실행한 뒤에는 1234:5678, 모드 640, 수정 시각 2020-01-02 03:04:05 UTC. SHA-256은 그대로 | 실행 전체 5.9초 |
+| 멀티파트 SHA-256으로 저장한 10 MiB(전체 값으로 쓸 수 없음) | 복사 전에 `ingest` 함수가 원본을 읽어 SHA-256과 CRC64NVME를 계산(0.6초). `INGEST_VERIFIED`. NFS의 SHA-256은 원본과 일치 | 실행 전체 6.3초 |
+| 54,525,952,000 B(약 50.8 GiB, S3 Standard) | `RESTORED_IN_BUCKET`. Access Point는 0건. `s3Uri`가 결과에 남고 `outcome`은 `COMPLETED_WITH_ERRORS` | 실행 전체 5.1초 |
+| 5,452,595,200 B(약 5.08 GiB, S3 Standard, Fargate) | 복사도 다시 읽기도 Fargate. `INGEST_VERIFIED`. NFS의 SHA-256은 원본과 일치. 소유자 0:1, 모드 644 | 실행 전체 257.8초(복사 태스크 150초, 다시 읽기 태스크 102초) |
+
+이 확인에서는 `PutObject`로 S3에 둔 새 객체가 체크섬을 지정하지 않아도 CRC64NVME를 가지고 있었습니다(`HeadObject`의 `ChecksumType`은 `FULL_OBJECT`). 그래서 복사 전에 원본을 읽어 계산하는 경로가 동작한 것은 멀티파트 SHA-256의 1건뿐입니다.
 ### 중단된 삭제로부터의 복구
 삭제 도중에 Lambda가 멈추거나 재시도를 다 써 버리면, 원장에 `DELETING` 또는 `APPROVED` 항목이 남을 수 있습니다. 결과에는 `COMPLETED_WITH_ERRORS`, `stuckDeleting`, `notDeleted`로 표시되고 `FilesStuckDeletingAlarm`이 울립니다. 같은 `runId`와 `"resume": true`로 아카이브 스테이트 머신을 시작하면 `reconcile`이 실행되어 아래와 같이 항목을 정리하고, 남은 파일에 대해 새로운 승인을 요청합니다.
 | 원장 | Access Point | 결과 |
@@ -267,13 +321,14 @@ MOUNT_ROOT=/mnt/<volume> sh reapply.sh
 - `selection=ATIME`과 속성 기록을 사용할 때만: VPC, 서브넷, ONTAP 자격 증명을 담은 시크릿, 관리 엔드포인트, 볼륨 UUID, `OntapVerifySsl`. FSx for ONTAP 관리 엔드포인트의 인증서는 공인 CA의 서명이 아니므로 기본값은 `false`(검증하지 않음)이며, 이 경우 ONTAP 자격 증명은 상대를 인증하지 않는 연결로 전송됩니다(경로는 VPC 내부). `true`로 하면 검증에 실패하여 선택 단계에서 멈췄습니다(실기에서 관측). VPC 내 Lambda에서 Secrets Manager와 S3로 가는 경로(VPC 엔드포인트 또는 NAT)가 필요합니다
 - 5 GiB를 초과하는 파일을 다룰 때만: ECR에 둔 이미지. Access Point가 인터넷 기점이므로 Fargate의 서브넷에는 NAT 게이트웨이 또는 공인 IP가 필요합니다
 - 확인이 끝난 알림 구독. SNS 이메일 구독은 수신자가 확인 링크를 클릭하기 전에는 아무것도 하지 않으며, 확인하지 않으면 아무도 승인 요청을 볼 수 없습니다
+- 가져오기를 쓸 때만: 원본 범용 버킷의 이름(파라미터 `IngestSourceBucketName`). 스택의 IAM은 이 버킷의 읽기와 복원 요청으로 한정합니다. SSE-KMS 원본 버킷은 가져오기 역할에 `kms:Decrypt`를 추가해야 하며, 이 템플릿은 추가하지 않습니다
 ### 절차
 ```bash
 cd solutions/data-lifecycle/archive-verify-delete
 cp samconfig.toml.example samconfig.toml   # 모든 <PLACEHOLDER>를 바꾼다
 sam build && sam deploy
 ```
-배포 후에 Access Point 정책을 붙입니다. 스크립트가 스택 출력의 역할 ARN으로, `delete` 함수의 역할에만 `s3:DeleteObject`를, 복원 역할에만 `s3:PutObject`를 허용하는 정책을 생성합니다.
+배포 후에 Access Point 정책을 붙입니다. 스크립트가 스택 출력의 역할 ARN으로, `delete` 함수의 역할에만 `s3:DeleteObject`를, 복원 역할에만 `s3:PutObject`를 허용하는 정책을 생성합니다. 가져오기를 배포한 경우 출력에 있는 가져오기 역할 2개도 포함됩니다(함수는 읽기와 목록, 스테이트 머신은 쓰기).
 ```bash
 aws cloudformation describe-stacks --stack-name <stack> --query 'Stacks[0].Outputs' > outputs.json
 python3 tools/render_access_point_policy.py --outputs outputs.json \
@@ -298,8 +353,8 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 ```
 archive-verify-delete/
 ├── template.yaml                # SAM: 버킷, 원장, Lambda 9개, 스테이트 머신 2개, Fargate(선택), 알람
-├── functions/{select,ontap_rest,record,ledger,approval,delete,summarize,restore,watchdog}/handler.py
-├── statemachine/{archive,restore}.asl.json
+├── functions/{select,ontap_rest,record,ledger,approval,delete,summarize,restore,watchdog,ingest}/handler.py
+├── statemachine/{archive,restore,ingest}.asl.json
 ├── fargate/{Dockerfile,entrypoint.py,requirements.txt}
 ├── tools/{render_access_point_policy,verify_approval_chain}.py
 ├── tests/
@@ -388,7 +443,7 @@ Step Functions 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archive`�
 - 보존 기간과 불변성을 충족해야 하는 경우 이 패턴은 대응하지 않습니다. Object Lock 등을 사용하지 않으므로 권한이 있으면 누구나 삭제할 수 있습니다
 - 출력 분류: 원장과 매니페스트에는 파일 경로, 크기, 해시, 속성이 들어갑니다. 경로에는 개인 이름이나 환자, 사건의 식별자가 포함될 수 있으므로, 출력에는 기본적으로 `data_classification`으로 `RESTRICTED`(`shared/data_classification.py`의 "Restricted — Limited access")를 붙입니다. 데이터 자체의 분류가 더 엄격하면 `DataClassification` 파라미터에 그 분류를 지정하세요. 분류는 이용자가 판단합니다. 파일 내용은 아카이브용 버킷에 들어가므로 원본 데이터와 같은 분류로 취급하세요
 - Human Review: 승인은 모든 실행에 필수입니다. 신뢰도에 의한 자동 승인은 없습니다. 기본 설정에서는 시작한 주체와 승인자가 같은 주체이면 아무것도 삭제되지 않습니다. 이 비교는 신고된 값의 비교이며 주체의 증명이 아닙니다. 사후 통제는 CloudTrail의 `userIdentity`입니다
-- IAM: Access Point에 대한 `s3:DeleteObject`를 가진 것은 `delete` 함수의 역할뿐이며, `s3:PutObject`를 가진 것은 복원 스테이트 머신과 복원용 Fargate 태스크 역할뿐입니다. 아카이브용 Fargate 태스크는 복사만 하며 원본 파일을 삭제하거나 덮어쓸 수 없습니다. 원장 항목을 삭제할 수 있는 주체는 없습니다
+- IAM: Access Point에 대한 `s3:DeleteObject`를 가진 것은 `delete` 함수의 역할뿐이며, `s3:PutObject`를 가진 것은 복원 스테이트 머신과 복원용 Fargate 태스크 역할뿐입니다. 아카이브용 Fargate 태스크는 복사만 하며 원본 파일을 삭제하거나 덮어쓸 수 없습니다. 원장 항목을 삭제할 수 있는 주체는 없습니다 가져오기를 배포한 경우 Access Point에 대한 `s3:PutObject`를 가진 주체에 가져오기 스테이트 머신의 역할이 추가됩니다. 가져오기는 아무것도 삭제하지 않습니다.
 - 감사: 승인과 삭제는 원장(`approvedBy`, `approvedAt`, `requestedBy`, `deletedBy`, `deletedAt`), `manifests/<runId>-approval.json`, Step Functions 실행 이력과 로그에 남습니다. CloudTrail에 삭제가 기록되는 것은 트레일에서 S3 데이터 이벤트를 활성화한 경우뿐입니다. 승인·복원 경로 확인(2026-11-28)에서는 `resources.type`에 `AWS::S3::AccessPoint`를 선택한 트레일에 `DeleteObject`가 11건 기록되었고, 모두 `delete` 함수의 역할이었습니다
 - 사본의 수: 두 번째 복사가 없으면 삭제 후에는 아카이브용 버킷의 오브젝트가 유일한 사본입니다. 승인 알림에 그 내용이 기재됩니다
 ## 제약과 미확인 사항
@@ -398,6 +453,8 @@ Step Functions 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archive`�
 - 아카이브용 버킷의 버저닝은 Object Lock이 아닙니다. 버전은 남지만 권한이 있으면 버전도 삭제할 수 있습니다
 - 50 GiB를 초과하는 파일은 기본적으로 선택되지 않습니다. `allowOversize: true`로 포함하면 복원 시 S3 Glacier 복원은 요청하지만 Access Point로는 복사하지 않고 원장은 `RESTORED_IN_BUCKET`이 됩니다. 버킷의 키에서 직접 다운로드하세요
 - `requestedBy`와 `approver`는 신고된 값입니다. 주체 단위의 분리는 IAM과 CloudTrail로 확인하세요
+- 가져오기는 스택 하나당 원본 버킷 하나만 대상으로 합니다(`IngestSourceBucketName`). 1회 실행은 최대 1,000건이고, 목록의 `HeadObject`는 Lambda 하나가 호출합니다. 중단된 실행을 이어 가는 방법은 없으며, 같은 내용을 다시 가져오려면 새 `runId`를 사용하십시오. 이미 복사된 키는 `EXISTS`가 됩니다
+- 가져오기에서 측정하지 않은 것(이유: 기술적으로 어려움, 또는 이번 확인의 범위 밖): 복사본이 원본과 다를 때의 `INGEST_MISMATCH`(단위 테스트만. 의도적으로 복사본을 깨뜨릴 방법이 없음), SSE-KMS 원본 버킷, S3 Glacier Deep Archive와 `Standard`, `Bulk` 계층, 1,000건 실행과 `MapConcurrency` 변경, 가져오기 승인 기록에 대한 `tools/verify_approval_chain.py`의 서명 검증(사용한 주체가 `AuditPrincipalArn`이 아니었음. 체인 선두의 일치는 확인함), `ApprovalSigning=false`에서의 가져오기
 ## 관련 문서
 - [Architecture (EN)](docs/architecture.en.md)
 - [S3 Access Points 호환성 메모](../../../docs/s3ap-compatibility-notes.md)

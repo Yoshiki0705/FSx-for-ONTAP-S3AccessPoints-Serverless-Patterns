@@ -33,8 +33,12 @@ archive: Plan → [resume: ResumeReconcile → ResumeDefaults → PrepareManifes
   → DeleteFiles (Distributed Map、ファイルごとに delete) → Summarize
 restore: Select → RestoreFiles (Distributed Map): Prepare → (復元要求 → 待つ) → copy
   → [50 GiB 超: コピーしない、RESTORED_IN_BUCKET] → Finalize (RESTORED) → 照合 (Lambda、5 GiB 超は Fargate) → RESTORE_VERIFIED / RESTORE_MISMATCH → ReapplyManifest
+ingest: Select (元のバケットを一覧、台帳 INGEST_LISTED) → [requireApproval: RequestApproval (waitForTaskToken) → ApprovalCheck → RecordApproval (INGEST_APPROVED)]
+  → IngestFiles (Distributed Map): Prepare (承認の確認、EXISTS) → (復元要求 → 待つ) → [50 GiB 超: コピーしない、RESTORED_IN_BUCKET]
+  → [全体のチェックサムなし: HashSource] → copyObject (CopySourceIfMatch 付き、5 GiB 超は Fargate) → Finalize (INGESTED)
+  → 照合 (Lambda、5 GiB 超は Fargate) → INGEST_VERIFIED / INGEST_MISMATCH → Summarize (結果、付け直しスクリプト)
 ```
-削除の状態に着くには `RequestApproval`、`ApprovalCheck`、`DryRunChoice`、`RecordApproval` のすべてを通る必要があります。この性質はテスト（`test_definitions.py`）で、状態の遷移図から各状態を取り除いて到達できなくなることを確かめています。さらに `delete` 関数自身が、台帳の状態が `APPROVED` でない項目を消しません。関数を直接呼び出しても、承認の記録のない項目は消えません（`test_approval_gate.py`）。
+削除の状態に着くには `RequestApproval`、`ApprovalCheck`、`DryRunChoice`、`RecordApproval` のすべてを通る必要があります。この性質はテスト（`test_definitions.py`）で、状態の遷移図から各状態を取り除いて到達できなくなることを確かめています。さらに `delete` 関数自身が、台帳の状態が `APPROVED` でない項目を消しません。関数を直接呼び出しても、承認の記録のない項目は消えません（`test_approval_gate.py`）。取り込みの向き（`ingest` ステートマシン。`IngestSourceBucketName` を入れたときだけデプロイ）は何も消しません。台帳の項目に `direction: INGEST` が付き、ステータスに `APPROVED` が含まれず、`delete` 関数もその項目を拒否します（`test_ingest.py`）。
 ## 照合の方式
 | ファイルの大きさ | 写し方 | チェックサム | 理由 |
 |---|---|---|---|
@@ -66,7 +70,7 @@ restore: Select → RestoreFiles (Distributed Map): Prepare → (復元要求 �
 | 戻し用 Fargate のタスクロール | Access Point の `GetObject`、`PutObject`、アーカイブ用バケットの読み取り、台帳の `GetItem`、`UpdateItem` | 削除 |
 | `archive` ステートマシンのロール | Lambda の呼び出し、`CopyObject` に必要な S3 の読み書き、ECS の起動（アーカイブ用タスクだけ） | `s3:DeleteObject`、Access Point への書き込み |
 | `restore` ステートマシンのロール | Lambda の呼び出し、Access Point への `PutObject`（`CopyObject`）、ECS の起動（戻し用タスクだけ） | `s3:DeleteObject` |
-Access Point への権限は、IAM のロール側と Access Point のポリシー側の両方で許可します。ロール側は、エイリアス形式（`arn:aws:s3:::<alias>/*`）と Access Point ARN 形式（`accesspoint/<name>/object/*`）の両方を書いています。片方だけだとデプロイできても、実行時に拒否されることがあります。このスタックは Access Point を作らず（既存のものをパラメーターで受け取る）、そのポリシーも管理しないため、スタックの出力のロール ARN から `tools/render_access_point_policy.py` で作り、`aws s3control put-access-point-policy` で付けます（README の「Access Point のポリシー」）。ポリシーは `s3:DeleteObject` を `delete` 関数のロールだけに、`s3:PutObject` を戻しのロールだけに許可します。テスト（`test_definitions.py`、`test_review_followup.py`）は、`s3:DeleteObject` を持つリソースが `delete` 関数だけであること、Access Point への `s3:PutObject` を持つのが戻しの 2 つだけであること、Object Lock、Vault Lock、SnapLock、保持期間に当たるプロパティとアクションがテンプレートにないことを確かめます。このテンプレートは、台帳の項目に書き込む値を IAM で絞っていません。代わりに、項目を更新できる主体の数を減らしています。
+Access Point への権限は、IAM のロール側と Access Point のポリシー側の両方で許可します。ロール側は、エイリアス形式（`arn:aws:s3:::<alias>/*`）と Access Point ARN 形式（`accesspoint/<name>/object/*`）の両方を書いています。片方だけだとデプロイできても、実行時に拒否されることがあります。このスタックは Access Point を作らず（既存のものをパラメーターで受け取る）、そのポリシーも管理しないため、スタックの出力のロール ARN から `tools/render_access_point_policy.py` で作り、`aws s3control put-access-point-policy` で付けます（README の「Access Point のポリシー」）。ポリシーは `s3:DeleteObject` を `delete` 関数のロールだけに、`s3:PutObject` を戻しのロールと取り込みのステートマシンのロールだけに許可します。テスト（`test_definitions.py`、`test_review_followup.py`）は、`s3:DeleteObject` を持つリソースが `delete` 関数だけであること、Access Point への `s3:PutObject` を持つのが戻しの 2 つと取り込みのステートマシンだけであること、Object Lock、Vault Lock、SnapLock、保持期間に当たるプロパティとアクションがテンプレートにないことを確かめます。このテンプレートは、台帳の項目に書き込む値を IAM で絞っていません。代わりに、項目を更新できる主体の数を減らしています。
 ## 失敗の想定と影響範囲
 | 失敗 | 結果 | 影響範囲 |
 |---|---|---|
