@@ -93,6 +93,7 @@ def delete_one(
     resuming = bool(item) and item.get("status") == L.DELETING and item.get("claimedBy") == claim
     if (
         item is None
+        or item.get("direction") == L.DIRECTION_INGEST  # an ingested file is never deleted by this pattern
         or not (item.get("status") == L.APPROVED or resuming)
         or not item.get("approvedBy")
         or not item.get("approvedAt")

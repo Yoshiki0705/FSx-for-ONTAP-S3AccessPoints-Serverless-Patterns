@@ -25,6 +25,7 @@
 | 在確認核准簽章的檢查中各確認 1 次（2026-11-29，相同環境，`selection=MTIME`，`GLACIER`，無第二份副本，無 Fargate，256 KiB 的檔案，`ApprovalSigning=true`） | 已簽章的核准紀錄、刪除前的驗證、稽核工具，以及與 CloudTrail 的核對。詳見「[在 AWS 上的確認結果](#在-aws-上的確認結果)」 |
 | 在補充檢查中各確認 1 次（2026-11-29 至 2026-11-30 UTC，除另有說明外為相同環境，`GLACIER`，`ApprovalSigning=true`，`ApprovalTimeoutHours=1`，除另有說明外 `MapConcurrency=1`） | 核准等待以 `States.Timeout` 結束，以及看門狗刪除殘留的任務權杖。`Standard` 和 `Bulk` 恢復。256 KiB 的 1,000 個檔案，`MapConcurrency` 為 1 和 10。從磁碟區快照讀取已刪除的檔案，以及刪除後歸還的容量。`touch -a` 約 10 秒後執行 10 次 `selection=ATIME`。替換、還原和刪除已簽章紀錄與帳本鏈頭項目。第 2 代 Multi-AZ、非 root 的 UNIX 使用者、使用本機 Windows 使用者的 NTFS 風格磁碟區。從 Access Point 到儲存貯體的 51 GiB 複製。詳見以下各節和「[在 AWS 上的確認結果](#在-aws-上的確認結果)」 |
 | 在設定變更檢查中各確認 1 次（2026-12-06 UTC，ap-northeast-1，同一個第 1 代 `SINGLE_AZ_1` 檔案系統，128 MBps，ONTAP 9.19.1P4D1，UNIX 風格的磁碟區，除另有說明外 Access Point 使用者為 UNIX root，`ApprovalSigning=true`） | 沒有 Access Point 政策時的完整執行（同一帳戶，2 個 256 KiB 的檔案，`DEEP_ARCHIVE`）。透過此模式還原存放在 S3 Glacier Deep Archive 的 2 個 256 KiB 檔案，使用 `Standard` 和 `MapConcurrency` 4（1 次）：兩者皆為 `RESTORE_VERIFIED`（經 NFS 讀取的 SHA-256 與帳本一致），擁有者 0:1，模式 644，結果 `COMPLETED`。對 4 個 2 GiB 的檔案做 dry run（`GLACIER`），分別用 `MapConcurrency` 4 和 1，並用同一個磁碟區上的 NFSv3 探針測量延遲。從 SnapMirror 目的端（同一 SVM 內，`MirrorAllSnapshots`）還原，以及已刪除的檔案在目的端保留多久。加入 Active Directory 的 SVM（AWS Managed Microsoft AD，NTFS 風格的磁碟區）上的完整執行，以及網域控制站無法連線時的錯誤。用 `allowOversize: true` 對 51 GiB 的檔案進行選擇、雜湊計算、複製和核准後的刪除。2026-11-30 UTC 兩次 1,000 個檔案的執行的帳單（Cost Explorer）。詳情見以下各節 |
+| 在匯入方向的確認中各確認 1 次（2026-12-07 UTC、ap-northeast-1、同一個第 1 代 `SINGLE_AZ_1` 檔案系統、128 MBps、ONTAP 9.19.1P4D1、新建的 UNIX 風格磁碟區、Access Point 使用者為 UNIX root、`ApprovalSigning=true`、`RestorePollMinutes=1`） | 不需核准與需要核准兩種方式匯入 S3 Standard 的 64 B 與 1 MiB 物件。核准被拒絕、由啟動者本人核准、核准逾時時都沒有任何複製。以 `Expedited` 匯入 S3 Glacier Flexible Retrieval 的 256 KiB 物件。Access Point 上已有相同鍵時的 `EXISTS`。帶 POSIX 中繼資料的物件，以及在 NFS 上執行 `reapply.sh`。以分段 SHA-256（不能當作整體值）存放的 10 MiB。超過 50 GiB（約 50.8 GiB）的物件，以及經 Fargate 處理的超過 5 GiB（約 5.08 GiB）的物件。詳見「[匯入的確認結果](#匯入的確認結果)」 |
 ### 環境與各步驟的結果
 環境為 ap-northeast-1、FSx for ONTAP 第 1 代 `SINGLE_AZ_1`、ONTAP 9.19.1P4D1、UNIX 安全樣式的磁碟區，Access Point 的檔案系統使用者為 UNIX root。執行日期為 2026-11-26（時間為日本標準時間），每個步驟只執行了 1 次。設定為 `selection=ATIME`、`GLACIER`、有第二份副本，Fargate 為 arm64 的 2 vCPU 和 8 GiB。資料為 6 個小檔案（3 個 64 B、3 個 8 MiB，所有者 1234:5678，模式 640，mtime 和 atime 為 2020-01-02）和 1 個 5,905,580,032 B 的檔案。
 | 步驟 | 結果 | 耗時 |
@@ -147,6 +148,59 @@
 `RESTORE_MISMATCH` 的檔案預設不會被選為恢復對象：Access Point 上的副本與帳本不一致，若直接選中會作為 `EXISTS` 保留。要重做時，在恢復輸入中加上 `"retryMismatched": true`（JSON 布林值）。只有此時，該 `runId` 的帳本目前為 `RESTORE_MISMATCH` 的項目才會被選中，並用儲存桶中的副本覆寫 Access Point 上不一致的副本。其他狀態的項目即使指定了該旗標，也不會覆寫既有檔案。覆寫之後，同樣的回讀會得到 `RESTORE_VERIFIED` 或 `RESTORE_MISMATCH`。
 
 各階層的恢復等待（S3 Glacier Flexible Retrieval，每次執行 2 個 256 KiB 的檔案，`MapConcurrency=1`）：`Standard` 的第一個檔案在請求 3 小時 10 分後恢復，第二個在 6 小時 17 分後恢復。`Bulk` 的第一個檔案在請求 5 小時 28 分後恢復，第二個在 10 小時 54 分後恢復。恢復狀態機在 Map 內以 `MaxConcurrency` = `MapConcurrency` 對每個檔案發出恢復請求並等待完成。預設值 1 時，第二個檔案的恢復請求要等第一個檔案恢復後才送出，所以 N 個檔案的執行大約需要恢復時間的 N 倍。在這一行為改變之前，恢復等待較長的階層時請調高 `MapConcurrency`。該值也決定封存時的複製並行度。 單一 51 GiB（54,760,833,024 B）檔案的 `Standard` 還原（`GLACIER`），在請求約 3 小時 5 分鐘後完成（1 次）。對 S3 Glacier Deep Archive 中的 2 個 256 KiB 檔案，用 `Standard` 和 `MapConcurrency=4` 還原時（1 次），第一個檔案在請求約 8 小時 21 分鐘後還原，第二個在 5 分鐘後（`RestorePollMinutes=5` 的輪詢間隔）還原，兩者皆為 `RESTORE_VERIFIED`。因為 `MapConcurrency` 為 4，兩個還原請求在開始時一起送出，檔案之間沒有互相等待。
+### 匯入
+匯入是把已經存放在通用儲存貯體中的物件，經由 Access Point 複製到 FSx for ONTAP 磁碟區的方向。它與歸檔相反，不刪除來源儲存貯體的物件，也不刪除 Access Point 上的檔案。複製的物件不是從帳本中選取，而是從來源儲存貯體的清單（`prefix`）或指定的鍵（`keys`）中選取。它是與歸檔、恢復分開的狀態機（堆疊輸出 `IngestStateMachineArn`），只有在部署時把來源儲存貯體名稱填入參數 `IngestSourceBucketName` 才會建立。輸入的 `sourceBucket` 必須與這一個儲存貯體相同，IAM 也僅限於讀取該儲存貯體。歸檔用儲存貯體不能作為來源。
+
+| 輸入 | 必要 | 預設值 | 內容 |
+|---|---|---|---|
+| `runId` | 必要 | | 帳本的分類鍵。已使用過的 `runId` 會造成輸入錯誤 |
+| `sourceBucket` | 必要 | | 與 `IngestSourceBucketName` 相同的儲存貯體 |
+| `prefix` 或 `keys` | 二選一 | | 用於來源儲存貯體清單的前綴，或鍵的陣列。以 `/` 結尾的鍵（資料夾標記）會被排除 |
+| `targetPrefix` | 選用 | 空 | 在 Access Point 上的存放位置。鍵為 `<targetPrefix><來源鍵>`（不會去掉 `prefix`） |
+| `tier`、`days` | 選用 | `Bulk`、7 | S3 Glacier Flexible Retrieval 與 S3 Glacier Deep Archive 的還原。與恢復相同 |
+| `requireApproval` | 選用 | `true` | JSON 布林值。字串 `"false"` 會造成輸入錯誤 |
+| `requestedBy` | 需要核准且 `RequireSeparateApprover=true` 時必要 | | 啟動執行的主體的 ARN（自行宣告） |
+| `maxFiles` | 選用 | 100 | 一次執行的上限。最大 1,000 |
+
+`requireApproval` 的預設值是 `true`。省略時，執行會把清單寫入 `manifests/<runId>.json` 並等待人工核准，核准之前不複製任何內容。要跳過核准，請把 `"requireApproval": false` 作為 JSON 布林值傳入。
+
+1. 列出來源儲存貯體（`keys` 使用 `HeadObject`），依物件把大小、ETag、儲存類別、整體檢查碼，以及 `file-owner`、`file-group`、`file-permissions`、`file-mtime` 中繼資料，以 `INGEST_LISTED` 記入帳本。項目帶有 `direction: INGEST`
+2. `requireApproval: true` 時，使用與歸檔相同的 `approval` 函式、任務權杖、SNS 通知、`ApprovalValidityHours` 與 `ApprovalSigning` 請求核准。與啟動執行的主體相同的主體所作的核准是 `APPROVAL_REFUSED`。獲准的項目變為 `INGEST_APPROVED`，拒絕與逾時以 `REJECTED_OR_TIMED_OUT` 結束，兩者都不複製任何內容。`false` 時不等待，直接進入 3
+3. 逐個物件確認：有核准時，該項目是目前執行設定的 `INGEST_APPROVED` 且在有效期間內。Access Point 上已有相同鍵時，記錄 `EXISTS`，不覆寫
+4. 對 S3 Glacier Flexible Retrieval 與 S3 Glacier Deep Archive 的物件請求 `RestoreObject`，並每隔 `RestorePollMinutes` 確認是否完成（與恢復相同）
+5. 超過 50 GiB 的物件不複製到 Access Point，帳本記為 `RESTORED_IN_BUCKET`（保留 `restoreNote` 與 `s3Uri`）。請用 `aws s3 cp s3://<來源儲存貯體>/<鍵> <NFS 掛載路徑>` 從儲存貯體複製
+6. 來源物件帶有整體檢查碼（CRC64NVME，或單一分段上傳的 SHA-256）時，以該值作為期望值。沒有時（分段 SHA-256 是各分段值的組合，不能與檔案整體的 SHA-256 比較），`ingest` 函式在複製之前讀取來源並計算 SHA-256 與 CRC64NVME
+7. 用 `CopyObject` 複製到 Access Point。清單時的 ETag 會作為 `CopySourceIfMatch` 傳入，所以清單之後來源發生變化就會失敗。超過 5 GiB 的使用 Fargate 的分段複製。帳本變為 `INGESTED`
+8. 經由 Access Point 重新讀取，計算 SHA-256 與 CRC64NVME，並與期望值和大小比較。一致為 `INGEST_VERIFIED`，不一致為 `INGEST_MISMATCH`。超過 5 GiB 的由 Fargate 重新讀取
+
+執行結束時會寫入 `manifests/<runId>-result.json`，輸出 EMF 指標（`IngestVerified`、`IngestMismatch`、`IngestExists`、`IngestBytesCopied`），發送通知，並刪除仍然保留的任務權杖。當所有物件都是 `INGEST_VERIFIED` 或 `EXISTS` 時 `outcome` 為 `COMPLETED`，其他情況為 `COMPLETED_WITH_ERRORS`。`INGEST_MISMATCH` 的檔案會留在 Access Point 上。該方向不刪除任何內容，是否移除請依結果自行判斷。
+
+匯入的項目不會與歸檔的項目混在一起。項目帶有 `direction: INGEST`，狀態名稱（`INGEST_LISTED`、`INGEST_APPROVED`、`INGESTED`、`INGEST_VERIFIED`、`INGEST_MISMATCH`、`EXISTS`）不與歸檔的重疊，也不會變成 `APPROVED`，所以 `delete` 函式不會選中它。作為另一重保險，`delete` 函式會以 `NOT_APPROVED` 拒絕 `direction` 為 `INGEST` 的項目，恢復的選擇也會排除這類項目。
+
+來源物件帶有 POSIX 中繼資料（`file-owner`、`file-group`、`file-permissions`、`file-mtime`，格式見 [Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-posix-permissions.html) 與 [FSx for Lustre](https://docs.aws.amazon.com/fsx/latest/LustreGuide/posix-metadata-support.html) 的指南）時，會為 `INGEST_VERIFIED` 的檔案寫入與恢復相同形式的 `manifests/<runId>-reapply.sh`。用法與「重新設定屬性」相同。模式只使用低 9 位元，不會沿用 setuid 等位元。沒有中繼資料時，擁有者為 Access Point 的檔案系統使用者（在該環境中為 0:1、模式 644，修改時間為複製的時間）。
+
+```bash
+aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
+  --input '{"runId": "ingest-001", "sourceBucket": "<IngestSourceBucketName>", "prefix": "incoming/", "targetPrefix": "imported/", "requestedBy": "<your IAM principal ARN>"}'
+```
+### 匯入的確認結果
+環境為 2026-12-07（UTC）、ap-northeast-1、第 1 代 `SINGLE_AZ_1`（128 MBps）、ONTAP 9.19.1P4D1、為本次確認新建的 UNIX 風格磁碟區（Access Point 使用者為 UNIX root）、`ApprovalSigning=true`、`ApprovalTimeoutHours=1`、`RestorePollMinutes=1`、`MapConcurrency=1`。Fargate 為 arm64、2 vCPU、8 GiB。每個案例只執行了 1 次。耗時取自 Step Functions 執行歷程中的時間。
+
+| 案例 | 結果 | 耗時 |
+|---|---|---|
+| `requireApproval: false`，S3 Standard 的 64 B 與 1 MiB | 2 個都是 `INGEST_VERIFIED`。期望值為來源的 CRC64NVME。經 NFS 讀取的 SHA-256 與來源檔案一致 | 整個執行 9.3 秒（每個檔案 1.9 秒與 2.4 秒） |
+| 同樣 2 個物件，省略 `requireApproval`（預設 `true`） | 等待期間 Access Point 上的目標為 0 個，帳本為 `INGEST_LISTED`。啟動 27 秒後核准，2 個都是 `INGEST_VERIFIED` | 整個執行 38.1 秒（記錄核准 2.2 秒，複製與檢查 7.4 秒） |
+| 拒絕核准（`send-task-failure`） | `REJECTED_OR_TIMED_OUT`。Access Point 上為 0 個，帳本維持 `INGEST_LISTED` | 從拒絕到結束 0.7 秒 |
+| 與宣告為啟動者的主體相同的主體所作的核准 | `APPROVAL_REFUSED`。Access Point 上為 0 個，帳本維持 `INGEST_LISTED` | 從核准到結束 1.7 秒 |
+| 核准逾時（`ApprovalTimeoutHours=1`） | 等待核准在請求 1 小時 0 分 0 秒後以 `States.Timeout` 結束，結果為 `REJECTED_OR_TIMED_OUT`。Access Point 上為 0 個，帳本維持 `INGEST_LISTED`。任務權杖參數已被刪除 | 從逾時到結束 1.6 秒（整個執行 3,602.5 秒） |
+| S3 Glacier Flexible Retrieval 的 256 KiB，`tier: Expedited` | `Expedited` 被接受，無需改為 `Standard`。還原請求在執行開始 0.8 秒後發出。間隔 1 分鐘的第 1 次確認（61 秒後）尚未完成，第 2 次（122 秒後）完成，物件為 `INGEST_VERIFIED` | 整個執行 128.2 秒 |
+| Access Point 上已有相同鍵（Access Point 上 64 B，來源為 128 B） | `EXISTS`。Access Point 上的檔案仍為 64 B。結果為 `COMPLETED` | 整個執行 5.0 秒 |
+| 帶 POSIX 中繼資料（`file-owner` 1234、`file-group` 5678、`file-permissions` 0100640、`file-mtime` 2020-01-02 03:04:05 UTC） | `INGEST_VERIFIED` 與 `reapply.sh`。複製後立即在 NFS 上看到 0:1、模式 644。以 root 執行 `reapply.sh` 之後為 1234:5678、模式 640、修改時間 2020-01-02 03:04:05 UTC，SHA-256 不變 | 整個執行 5.9 秒 |
+| 以分段 SHA-256 存放的 10 MiB（不能當作整體值） | 複製之前 `ingest` 函式讀取來源並計算 SHA-256 與 CRC64NVME（0.6 秒）。`INGEST_VERIFIED`。NFS 上的 SHA-256 與來源一致 | 整個執行 6.3 秒 |
+| 54,525,952,000 B（約 50.8 GiB，S3 Standard） | `RESTORED_IN_BUCKET`。Access Point 上為 0 個。結果中有 `s3Uri`，`outcome` 為 `COMPLETED_WITH_ERRORS` | 整個執行 5.1 秒 |
+| 5,452,595,200 B（約 5.08 GiB，S3 Standard，Fargate） | 複製與重新讀取都由 Fargate 完成。`INGEST_VERIFIED`。NFS 上的 SHA-256 與來源一致。擁有者 0:1，模式 644 | 整個執行 257.8 秒（複製任務 150 秒，重新讀取任務 102 秒） |
+
+在本次確認中，用 `PutObject` 放入 S3 的新物件即使沒有指定檢查碼也帶有 CRC64NVME（`HeadObject` 的 `ChecksumType` 為 `FULL_OBJECT`）。因此，在複製之前讀取來源並計算的路徑只對分段 SHA-256 的 1 個物件執行過。
 ### 從中斷的刪除中恢復
 Lambda 在刪除途中停止，或重試次數用盡，可能使帳本中的項目停留在 `DELETING` 或 `APPROVED`。結果中會以 `COMPLETED_WITH_ERRORS`、`stuckDeleting` 和 `notDeleted` 顯示，並觸發 `FilesStuckDeletingAlarm`。用相同的 `runId` 和 `"resume": true` 啟動歸檔狀態機，會執行 `reconcile`，按下表處理這些項目，然後對剩下的檔案請求新的批准。
 | 帳本 | Access Point | 結果 |
@@ -267,13 +321,14 @@ MOUNT_ROOT=/mnt/<volume> sh reapply.sh
 - 僅在使用 `selection=ATIME` 和屬性記錄時需要：VPC、子網、保存 ONTAP 憑據的金鑰、管理端點、磁碟區 UUID、`OntapVerifySsl`。FSx for ONTAP 管理端點的憑證不是由公共 CA 簽發，因此預設值為 `false`（不驗證）。此時 ONTAP 憑據會透過不對對端進行認證的連線發送（路徑在 VPC 內）。設為 `true` 時驗證失敗，執行在選擇階段停止（在實機上觀察到）。VPC 內的 Lambda 需要到 Secrets Manager 和 S3 的路徑（VPC 端點或 NAT）
 - 僅在處理超過 5 GiB 的檔案時需要：放在 ECR 中的映像。Access Point 是 Internet-origin，因此 Fargate 的子網需要 NAT 閘道或公網 IP
 - 已確認的通知訂閱。SNS 電子郵件訂閱在收件者點擊確認連結之前不會生效；沒有它，就沒有人會看到批准請求
+- 僅在使用匯入時：來源通用儲存貯體的名稱（參數 `IngestSourceBucketName`）。堆疊的 IAM 僅限於對該儲存貯體的讀取與還原請求。SSE-KMS 的來源儲存貯體需要為匯入角色新增 `kms:Decrypt`，本範本不會新增
 ### 步驟
 ```bash
 cd solutions/data-lifecycle/archive-verify-delete
 cp samconfig.toml.example samconfig.toml   # 替換每一個 <PLACEHOLDER>
 sam build && sam deploy
 ```
-部署之後，附加 Access Point 策略。該指令碼根據堆疊輸出中的角色 ARN 生成策略：只把 `s3:DeleteObject` 授予 `delete` 函數的角色，只把 `s3:PutObject` 授予恢復用的角色。
+部署之後，附加 Access Point 策略。該指令碼根據堆疊輸出中的角色 ARN 生成策略：只把 `s3:DeleteObject` 授予 `delete` 函數的角色，只把 `s3:PutObject` 授予恢復用的角色。 部署了匯入時，輸出中的兩個匯入角色也會包含在內（函式負責讀取與列出，狀態機負責寫入）。
 ```bash
 aws cloudformation describe-stacks --stack-name <stack> --query 'Stacks[0].Outputs' > outputs.json
 python3 tools/render_access_point_policy.py --outputs outputs.json \
@@ -298,8 +353,8 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 ```
 archive-verify-delete/
 ├── template.yaml                # SAM: bucket, ledger, 9 Lambda functions, 2 state machines, Fargate (optional), alarms
-├── functions/{select,ontap_rest,record,ledger,approval,delete,summarize,restore,watchdog}/handler.py
-├── statemachine/{archive,restore}.asl.json
+├── functions/{select,ontap_rest,record,ledger,approval,delete,summarize,restore,watchdog,ingest}/handler.py
+├── statemachine/{archive,restore,ingest}.asl.json
 ├── fargate/{Dockerfile,entrypoint.py,requirements.txt}
 ├── tools/{render_access_point_policy,verify_approval_chain}.py
 ├── tests/
@@ -388,7 +443,7 @@ Step Functions 的執行歷史和日誌（`/aws/vendedlogs/states/<stack>-archiv
 - 本模式不滿足保留期限和不可變性的要求。因為沒有使用 Object Lock 等功能，所以有權限就可以刪除
 - 輸出分類：帳本和清單包含檔案路徑、大小、雜湊、屬性。路徑中可能包含人名或患者、案件的識別碼，因此輸出預設帶有 `data_classification` 的 `RESTRICTED`（`shared/data_classification.py` 中的 "Restricted — Limited access"）。當資料本身的分類更嚴格時，請把 `DataClassification` 參數設為該分類。分類由您決定。檔案內容會進入歸檔用儲存桶，請按與原始資料相同的分類處理
 - Human Review：每次執行都必須批准。沒有基於置信度的自動批准。預設情況下，啟動者和批准者為同一主體時，不會刪除任何檔案。這是對申報值的比較，不是主體的證明；事後的控制手段是 CloudTrail 的 `userIdentity`
-- IAM：在 Access Point 上持有 `s3:DeleteObject` 的只有 `delete` 函數的角色，持有 `s3:PutObject` 的只有恢復狀態機和恢復用的 Fargate 任務角色。歸檔用的 Fargate 任務只負責複製，既不能刪除也不能覆蓋來源檔案。沒有任何主體可以刪除帳本項目
+- IAM：在 Access Point 上持有 `s3:DeleteObject` 的只有 `delete` 函數的角色，持有 `s3:PutObject` 的只有恢復狀態機和恢復用的 Fargate 任務角色。歸檔用的 Fargate 任務只負責複製，既不能刪除也不能覆蓋來源檔案。沒有任何主體可以刪除帳本項目 部署了匯入時，持有 Access Point 上 `s3:PutObject` 的主體中會增加匯入狀態機的角色。匯入不刪除任何內容。
 - 審計：批准和刪除會記錄在帳本（`approvedBy`、`approvedAt`、`requestedBy`、`deletedBy`、`deletedAt`）、`manifests/<runId>-approval.json`，以及 Step Functions 的歷史和日誌中。只有在追蹤啟用了 S3 資料事件時，CloudTrail 才會記錄刪除。在核准與還原路徑的確認（2026-11-28）中，`resources.type` 選為 `AWS::S3::AccessPoint` 的追蹤記錄了 11 筆 `DeleteObject`，全部來自 `delete` 函式的角色
 - 副本數：沒有第二份副本時，刪除之後歸檔儲存桶中的物件就是唯一的副本。批准通知中會說明這一點
 ## 限制與未確認事項
@@ -398,6 +453,8 @@ Step Functions 的執行歷史和日誌（`/aws/vendedlogs/states/<stack>-archiv
 - 歸檔用儲存桶的版本控制不是 Object Lock。版本會保留，但有權限就可以刪除版本
 - 超過 50 GiB 的檔案預設不會被選擇。用 `allowOversize: true` 納入時，還原時會請求 S3 Glacier 還原，但不複製到 Access Point，帳本為 `RESTORED_IN_BUCKET`；請從儲存桶的鍵直接下載
 - `requestedBy` 和 `approver` 是申報的值。請用 IAM 和 CloudTrail 按主體檢查職責分離
+- 匯入在一個堆疊中只針對一個來源儲存貯體（`IngestSourceBucketName`）。一次執行最多 1,000 個物件，清單的 `HeadObject` 由一個 Lambda 函式呼叫。沒有從中斷處繼續執行的機制；要再次匯入相同內容，請使用新的 `runId`。已複製的鍵會得到 `EXISTS`
+- 匯入中未測量的內容（原因：技術上困難，或超出本次確認的範圍）：複本與來源不同時的 `INGEST_MISMATCH`（僅有單元測試，沒有刻意破壞複本的辦法）、SSE-KMS 的來源儲存貯體、S3 Glacier Deep Archive 以及 `Standard`、`Bulk` 層級、1,000 個物件的執行與 `MapConcurrency` 的變更、用 `tools/verify_approval_chain.py` 驗證匯入核准紀錄的簽章（所用主體不是 `AuditPrincipalArn`，已確認鏈首一致）、`ApprovalSigning=false` 時的匯入
 ## 相關文件
 - [Architecture (EN)](docs/architecture.en.md)
 - [S3 Access Points 相容性備忘](../../../docs/s3ap-compatibility-notes.md)

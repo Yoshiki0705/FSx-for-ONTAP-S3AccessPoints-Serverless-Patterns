@@ -17,6 +17,16 @@ Side exits: ``CHANGED`` (the source changed after it was recorded), ``MISMATCH``
 the file was not copied to the Access Point and is downloaded from the archive bucket). Only
 ``APPROVED`` items can become ``DELETING``; each transition is a conditional write, so two
 concurrent runs cannot both claim the delete.
+
+The ingest direction (objects copied from a general purpose bucket to the Access Point) writes items
+with ``direction == "INGEST"`` and its own statuses::
+
+    INGEST_LISTED -> INGEST_APPROVED -> INGESTED -> INGEST_VERIFIED
+
+with side exits ``INGEST_MISMATCH``, ``EXISTS`` (the Access Point already had the key; nothing was
+written), ``RESTORED_IN_BUCKET`` (above the Access Point upload limit) and ``FAILED``. None
+of these is ``APPROVED``, so the delete step can never select an ingest item, and it refuses an item whose
+``direction`` is ``INGEST`` as well.
 """
 
 from __future__ import annotations
@@ -49,6 +59,14 @@ RESTORE_VERIFIED = "RESTORE_VERIFIED"
 RESTORE_MISMATCH = "RESTORE_MISMATCH"
 RESTORED_IN_BUCKET = "RESTORED_IN_BUCKET"
 SKIPPED_TOO_LARGE = "SKIPPED_TOO_LARGE"
+# Ingest direction. ``direction`` marks the item; its statuses never overlap with the archive ones.
+DIRECTION_INGEST = "INGEST"
+INGEST_LISTED = "INGEST_LISTED"
+INGEST_APPROVED = "INGEST_APPROVED"
+INGESTED = "INGESTED"
+INGEST_VERIFIED = "INGEST_VERIFIED"
+INGEST_MISMATCH = "INGEST_MISMATCH"
+EXISTS = "EXISTS"
 CHANGED = "CHANGED"
 MISMATCH = "MISMATCH"
 FAILED = "FAILED"

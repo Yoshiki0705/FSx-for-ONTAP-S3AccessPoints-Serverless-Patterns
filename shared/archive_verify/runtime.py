@@ -60,6 +60,8 @@ class RuntimeConfig:
     # Off unless the stack turns it on: without APPROVAL_SIGNING=true nothing signs and nothing is checked.
     approval_signing: bool
     approval_signing_key_id: str
+    # The one general purpose bucket the ingest direction may read from; empty when ingest is not deployed.
+    ingest_source_bucket: str = ""
 
     @classmethod
     def from_env(cls) -> RuntimeConfig:
@@ -92,6 +94,7 @@ class RuntimeConfig:
             approval_token_key_id=env.get("APPROVAL_TOKEN_KEY_ID", ""),
             approval_signing=env.get("APPROVAL_SIGNING", "false") == "true",
             approval_signing_key_id=env.get("APPROVAL_SIGNING_KEY_ID", ""),
+            ingest_source_bucket=env.get("INGEST_SOURCE_BUCKET", ""),
         )
 
     def public(self) -> dict:

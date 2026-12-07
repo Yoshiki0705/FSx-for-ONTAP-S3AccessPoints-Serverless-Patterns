@@ -1,0 +1,1175 @@
+{
+  "Comment": "Ingest objects of a general purpose bucket to the Access Point. With requireApproval a person approves the manifest first. Existing keys are never overwritten and nothing is deleted.",
+  "StartAt": "Select",
+  "States": {
+    "Select": {
+      "Type": "Task",
+      "Resource": "${IngestFunctionArn}",
+      "Parameters": {
+        "action": "select",
+        "input.$": "$",
+        "executionArn.$": "$$.Execution.Id"
+      },
+      "ResultPath": "$.req",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "S3ApHelperError",
+            "States.Timeout"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "InvalidInput",
+            "InvalidConfiguration"
+          ],
+          "ResultPath": "$.error",
+          "Next": "FailInvalidInput"
+        },
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "FailIngest"
+        }
+      ],
+      "Next": "CountChoice",
+      "TimeoutSeconds": 330
+    },
+    "CountChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.req.count",
+          "NumericGreaterThan": 0,
+          "Next": "ApprovalChoice"
+        }
+      ],
+      "Default": "NoItems"
+    },
+    "NoItems": {
+      "Type": "Succeed"
+    },
+    "ApprovalChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.req.requireApproval",
+          "BooleanEquals": true,
+          "Next": "RequestApproval"
+        }
+      ],
+      "Default": "IngestFiles"
+    },
+    "RequestApproval": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke.waitForTaskToken",
+      "Parameters": {
+        "FunctionName": "${ApprovalFunctionArn}",
+        "Payload": {
+          "action": "request",
+          "direction": "INGEST",
+          "runId.$": "$.req.runId",
+          "taskToken.$": "$$.Task.Token",
+          "prepared.$": "$.req",
+          "executionArn.$": "$$.Execution.Id",
+          "requestedBy.$": "$.req.requestedBy"
+        }
+      },
+      "TimeoutSecondsPath": "$.req.config.approvalTimeoutSeconds",
+      "ResultPath": "$.approval",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "SummarizeRejected"
+        }
+      ],
+      "Next": "ApprovalCheck"
+    },
+    "ApprovalCheck": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "And": [
+            {
+              "Variable": "$.approval.approved",
+              "IsPresent": true
+            },
+            {
+              "Variable": "$.approval.approved",
+              "BooleanEquals": true
+            },
+            {
+              "Variable": "$.approval.approver",
+              "IsPresent": true
+            },
+            {
+              "Variable": "$.approval.approver",
+              "IsString": true
+            }
+          ],
+          "Next": "RecordApproval"
+        }
+      ],
+      "Default": "SummarizeRejected"
+    },
+    "RecordApproval": {
+      "Type": "Task",
+      "Resource": "${ApprovalFunctionArn}",
+      "Parameters": {
+        "action": "approve",
+        "direction": "INGEST",
+        "runId.$": "$.req.runId",
+        "approval.$": "$.approval",
+        "requestedBy.$": "$.req.requestedBy",
+        "bucket.$": "$.req.bucket",
+        "itemsKey.$": "$.req.itemsKey",
+        "manifestKey.$": "$.req.manifestKey",
+        "executionArn.$": "$$.Execution.Id",
+        "executionStartTime.$": "$$.Execution.StartTime"
+      },
+      "ResultPath": "$.recorded",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "S3ApHelperError",
+            "States.Timeout"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "SummarizeFailed"
+        }
+      ],
+      "Next": "ApprovalRecordedChoice",
+      "TimeoutSeconds": 330
+    },
+    "ApprovalRecordedChoice": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.recorded.approved",
+          "BooleanEquals": true,
+          "Next": "IngestFiles"
+        }
+      ],
+      "Default": "SummarizeApprovalRefused"
+    },
+    "IngestFiles": {
+      "Type": "Map",
+      "ItemReader": {
+        "Resource": "arn:aws:states:::s3:getObject",
+        "ReaderConfig": {
+          "InputType": "JSON"
+        },
+        "Parameters": {
+          "Bucket.$": "$.req.bucket",
+          "Key.$": "$.req.itemsKey"
+        }
+      },
+      "ItemSelector": {
+        "item.$": "$$.Map.Item.Value",
+        "req.$": "$.req",
+        "plan": {
+          "config": {
+            "fargateSubnets.$": "$.req.config.fargateSubnets",
+            "fargateSecurityGroups.$": "$.req.config.fargateSecurityGroups",
+            "fargateAssignPublicIp.$": "$.req.config.fargateAssignPublicIp",
+            "fargateTimeoutSeconds.$": "$.req.config.fargateTimeoutSeconds"
+          }
+        }
+      },
+      "ToleratedFailurePercentage": 100,
+      "ItemProcessor": {
+        "ProcessorConfig": {
+          "Mode": "DISTRIBUTED",
+          "ExecutionType": "STANDARD"
+        },
+        "StartAt": "Prepare",
+        "States": {
+          "Prepare": {
+            "Type": "Task",
+            "Resource": "${IngestFunctionArn}",
+            "Parameters": {
+              "action": "prepare",
+              "runId.$": "$.req.runId",
+              "item.$": "$.item",
+              "executionArn.$": "$.req.executionArn",
+              "requireApproval.$": "$.req.requireApproval"
+            },
+            "ResultPath": "$.prep",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ItemFailed"
+              }
+            ],
+            "Next": "PrepChoice",
+            "TimeoutSeconds": 330
+          },
+          "PrepChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.prep.proceed",
+                "BooleanEquals": false,
+                "Next": "ItemSkipped"
+              }
+            ],
+            "Default": "NeedsRestoreChoice"
+          },
+          "ItemSkipped": {
+            "Type": "Pass",
+            "Parameters": {
+              "key.$": "$.item.key",
+              "outcome.$": "$.prep.outcome"
+            },
+            "End": true
+          },
+          "NeedsRestoreChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.prep.needsRestore",
+                "BooleanEquals": true,
+                "Next": "InitCheck"
+              }
+            ],
+            "Default": "OversizeChoice"
+          },
+          "InitCheck": {
+            "Type": "Pass",
+            "Result": {
+              "attempt": 0
+            },
+            "ResultPath": "$.check",
+            "Next": "RequestRestore"
+          },
+          "RequestRestore": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::aws-sdk:s3:restoreObject",
+            "Parameters": {
+              "Bucket.$": "$.item.sourceBucket",
+              "Key.$": "$.item.sourceKey",
+              "RestoreRequest": {
+                "Days.$": "$.req.days",
+                "GlacierJobParameters": {
+                  "Tier.$": "$.req.tier"
+                }
+              }
+            },
+            "ResultPath": "$.restoreRequested",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "S3.SdkClientException",
+                  "S3.SlowDownException",
+                  "S3.S3Exception",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "S3.RestoreAlreadyInProgressException"
+                ],
+                "ResultPath": "$.restoreNote",
+                "Next": "WaitRestore"
+              },
+              {
+                "ErrorEquals": [
+                  "S3.S3Exception"
+                ],
+                "ResultPath": "$.error",
+                "Next": "RestoreRequestErrorChoice"
+              },
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ItemFailed"
+              }
+            ],
+            "Next": "WaitRestore",
+            "TimeoutSeconds": 120
+          },
+          "RestoreRequestErrorChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.error.Cause",
+                "StringMatches": "*restore is already in progress*",
+                "Next": "WaitRestore"
+              }
+            ],
+            "Default": "ItemFailed"
+          },
+          "WaitRestore": {
+            "Type": "Wait",
+            "SecondsPath": "$.req.pollSeconds",
+            "Next": "HeadRestore"
+          },
+          "HeadRestore": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::aws-sdk:s3:headObject",
+            "Parameters": {
+              "Bucket.$": "$.item.sourceBucket",
+              "Key.$": "$.item.sourceKey"
+            },
+            "ResultPath": "$.head",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "S3.SdkClientException",
+                  "S3.SlowDownException",
+                  "S3.S3Exception",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ItemFailed"
+              }
+            ],
+            "Next": "CheckRestore",
+            "TimeoutSeconds": 60
+          },
+          "CheckRestore": {
+            "Type": "Task",
+            "Resource": "${IngestFunctionArn}",
+            "Parameters": {
+              "action": "check",
+              "head.$": "$.head",
+              "attempt.$": "$.check.attempt",
+              "maxAttempts.$": "$.req.maxAttempts"
+            },
+            "ResultPath": "$.check",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ItemFailed"
+              }
+            ],
+            "Next": "RestoreStateChoice",
+            "TimeoutSeconds": 330
+          },
+          "RestoreStateChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.check.state",
+                "StringEquals": "READY",
+                "Next": "OversizeChoice"
+              },
+              {
+                "Variable": "$.check.state",
+                "StringEquals": "TIMEOUT",
+                "Next": "ItemTimedOut"
+              }
+            ],
+            "Default": "WaitRestore"
+          },
+          "ItemTimedOut": {
+            "Type": "Task",
+            "Resource": "${IngestFunctionArn}",
+            "Parameters": {
+              "action": "item_failed",
+              "runId.$": "$.req.runId",
+              "key.$": "$.item.key",
+              "outcome": "RESTORE_TIMEOUT",
+              "error": "the restore did not finish within RestoreMaxWaitHours"
+            },
+            "ResultPath": "$.recorded",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.recordError",
+                "Next": "ItemTimedOutResult"
+              }
+            ],
+            "Next": "ItemTimedOutResult",
+            "TimeoutSeconds": 330
+          },
+          "ItemTimedOutResult": {
+            "Type": "Pass",
+            "Parameters": {
+              "key.$": "$.item.key",
+              "outcome": "RESTORE_TIMEOUT"
+            },
+            "End": true
+          },
+          "OversizeChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.prep.oversize",
+                "BooleanEquals": true,
+                "Next": "RecordInBucket"
+              }
+            ],
+            "Default": "HashChoice"
+          },
+          "RecordInBucket": {
+            "Type": "Task",
+            "Resource": "${IngestFunctionArn}",
+            "Parameters": {
+              "action": "bucket_only",
+              "runId.$": "$.req.runId",
+              "key.$": "$.item.key"
+            },
+            "ResultPath": "$.recorded",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ItemFailed"
+              }
+            ],
+            "Next": "ItemInBucket",
+            "TimeoutSeconds": 330
+          },
+          "ItemInBucket": {
+            "Type": "Pass",
+            "Parameters": {
+              "key.$": "$.item.key",
+              "outcome": "RESTORED_IN_BUCKET"
+            },
+            "End": true
+          },
+          "HashChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "And": [
+                  {
+                    "Variable": "$.prep.needsHash",
+                    "BooleanEquals": true
+                  },
+                  {
+                    "Variable": "$.item.isLarge",
+                    "BooleanEquals": false
+                  }
+                ],
+                "Next": "HashSource"
+              }
+            ],
+            "Default": "SizeChoice"
+          },
+          "HashSource": {
+            "Type": "Task",
+            "Resource": "${IngestFunctionArn}",
+            "Parameters": {
+              "action": "hash_source",
+              "runId.$": "$.req.runId",
+              "key.$": "$.item.key"
+            },
+            "ResultPath": "$.hashed",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ItemFailed"
+              }
+            ],
+            "Next": "SizeChoice",
+            "TimeoutSeconds": 930
+          },
+          "SizeChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.item.isLarge",
+                "BooleanEquals": true,
+                "Next": "BuildIngestPayload"
+              }
+            ],
+            "Default": "IngestCopy"
+          },
+          "IngestCopy": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::aws-sdk:s3:copyObject",
+            "Parameters": {
+              "Bucket.$": "$.prep.copy.bucket",
+              "Key.$": "$.prep.copy.key",
+              "CopySource.$": "$.prep.copy.copySource",
+              "CopySourceIfMatch.$": "$.prep.copy.ifMatch"
+            },
+            "ResultPath": "$.copied",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "S3.SdkClientException",
+                  "S3.SlowDownException",
+                  "S3.S3Exception",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ItemFailed"
+              }
+            ],
+            "Next": "Finalize",
+            "TimeoutSeconds": 1800
+          },
+          "BuildIngestPayload": {
+            "Type": "Pass",
+            "Parameters": {
+              "item.$": "$.item"
+            },
+            "ResultPath": "$.fargatePayload",
+            "Next": "IngestLarge"
+          },
+          "IngestLarge": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::ecs:runTask.sync",
+            "Parameters": {
+              "LaunchType": "FARGATE",
+              "Cluster": "${EcsClusterArn}",
+              "TaskDefinition": "${RestoreTaskDefinitionArn}",
+              "NetworkConfiguration": {
+                "AwsvpcConfiguration": {
+                  "Subnets.$": "$.plan.config.fargateSubnets",
+                  "SecurityGroups.$": "$.plan.config.fargateSecurityGroups",
+                  "AssignPublicIp.$": "$.plan.config.fargateAssignPublicIp"
+                }
+              },
+              "Overrides": {
+                "ContainerOverrides": [
+                  {
+                    "Name": "archive-task",
+                    "Environment": [
+                      {
+                        "Name": "TASK_MODE",
+                        "Value": "ingest"
+                      },
+                      {
+                        "Name": "TASK_INPUT",
+                        "Value.$": "States.JsonToString($.fargatePayload)"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            "ResultSelector": {
+              "stopCode.$": "$.StopCode"
+            },
+            "ResultPath": "$.fargate",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "ECS.AmazonECSException"
+                ],
+                "IntervalSeconds": 30,
+                "MaxAttempts": 2,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              },
+              {
+                "ErrorEquals": [
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 30,
+                "MaxAttempts": 1,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ItemFailed"
+              }
+            ],
+            "Next": "Finalize",
+            "TimeoutSecondsPath": "$.plan.config.fargateTimeoutSeconds"
+          },
+          "Finalize": {
+            "Type": "Task",
+            "Resource": "${IngestFunctionArn}",
+            "Parameters": {
+              "action": "finalize",
+              "runId.$": "$.req.runId",
+              "key.$": "$.item.key"
+            },
+            "ResultPath": "$.finalized",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ItemFailed"
+              }
+            ],
+            "Next": "VerifyChoice",
+            "TimeoutSeconds": 330
+          },
+          "VerifyChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.item.isLarge",
+                "BooleanEquals": true,
+                "Next": "BuildVerifyPayload"
+              }
+            ],
+            "Default": "VerifyIngested"
+          },
+          "VerifyIngested": {
+            "Type": "Task",
+            "Resource": "${IngestFunctionArn}",
+            "Parameters": {
+              "action": "verify",
+              "runId.$": "$.req.runId",
+              "key.$": "$.item.key"
+            },
+            "ResultPath": "$.verified",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ItemFailed"
+              }
+            ],
+            "Next": "ItemIngested",
+            "TimeoutSeconds": 930
+          },
+          "ItemIngested": {
+            "Type": "Pass",
+            "Parameters": {
+              "key.$": "$.item.key",
+              "outcome.$": "$.verified.status"
+            },
+            "End": true
+          },
+          "BuildVerifyPayload": {
+            "Type": "Pass",
+            "Parameters": {
+              "runId.$": "$.req.runId",
+              "key.$": "$.item.key"
+            },
+            "ResultPath": "$.fargatePayload",
+            "Next": "VerifyIngestedLarge"
+          },
+          "VerifyIngestedLarge": {
+            "Type": "Task",
+            "Resource": "arn:aws:states:::ecs:runTask.sync",
+            "Parameters": {
+              "LaunchType": "FARGATE",
+              "Cluster": "${EcsClusterArn}",
+              "TaskDefinition": "${RestoreTaskDefinitionArn}",
+              "NetworkConfiguration": {
+                "AwsvpcConfiguration": {
+                  "Subnets.$": "$.plan.config.fargateSubnets",
+                  "SecurityGroups.$": "$.plan.config.fargateSecurityGroups",
+                  "AssignPublicIp.$": "$.plan.config.fargateAssignPublicIp"
+                }
+              },
+              "Overrides": {
+                "ContainerOverrides": [
+                  {
+                    "Name": "archive-task",
+                    "Environment": [
+                      {
+                        "Name": "TASK_MODE",
+                        "Value": "verify_ingest"
+                      },
+                      {
+                        "Name": "TASK_INPUT",
+                        "Value.$": "States.JsonToString($.fargatePayload)"
+                      }
+                    ]
+                  }
+                ]
+              }
+            },
+            "ResultSelector": {
+              "stopCode.$": "$.StopCode"
+            },
+            "ResultPath": "$.fargate",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "ECS.AmazonECSException"
+                ],
+                "IntervalSeconds": 30,
+                "MaxAttempts": 2,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              },
+              {
+                "ErrorEquals": [
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 30,
+                "MaxAttempts": 1,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ItemFailed"
+              }
+            ],
+            "Next": "ItemIngestedLarge",
+            "TimeoutSecondsPath": "$.plan.config.fargateTimeoutSeconds"
+          },
+          "ItemIngestedLarge": {
+            "Type": "Pass",
+            "Parameters": {
+              "key.$": "$.item.key",
+              "outcome": "INGEST_VERIFIED"
+            },
+            "End": true
+          },
+          "ItemFailed": {
+            "Type": "Task",
+            "Resource": "${IngestFunctionArn}",
+            "Parameters": {
+              "action": "item_failed",
+              "runId.$": "$.req.runId",
+              "key.$": "$.item.key",
+              "outcome": "FAILED",
+              "error.$": "States.JsonToString($.error)"
+            },
+            "ResultPath": "$.recorded",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.recordError",
+                "Next": "ItemFailedResult"
+              }
+            ],
+            "Next": "ItemFailedResult",
+            "TimeoutSeconds": 330
+          },
+          "ItemFailedResult": {
+            "Type": "Pass",
+            "Parameters": {
+              "key.$": "$.item.key",
+              "outcome": "FAILED",
+              "error.$": "States.JsonToString($.error)"
+            },
+            "End": true
+          }
+        }
+      },
+      "ResultWriter": {
+        "Resource": "arn:aws:states:::s3:putObject",
+        "Parameters": {
+          "Bucket.$": "$.req.bucket",
+          "Prefix.$": "States.Format('manifests/{}-ingest-results', $.req.runId)"
+        }
+      },
+      "ResultPath": "$.ingested",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "States.Timeout"
+          ],
+          "IntervalSeconds": 30,
+          "MaxAttempts": 1,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "SummarizeFailed"
+        }
+      ],
+      "Next": "Summarize",
+      "MaxConcurrencyPath": "$.req.config.mapConcurrency"
+    },
+    "Summarize": {
+      "Type": "Task",
+      "Resource": "${IngestFunctionArn}",
+      "Parameters": {
+        "action": "summarize",
+        "runId.$": "$.req.runId",
+        "outcome": "COMPLETED",
+        "requireApproval.$": "$.req.requireApproval"
+      },
+      "ResultPath": "$.summary",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "S3ApHelperError",
+            "States.Timeout"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "FailSummary"
+        }
+      ],
+      "End": true,
+      "TimeoutSeconds": 330
+    },
+    "SummarizeRejected": {
+      "Type": "Task",
+      "Resource": "${IngestFunctionArn}",
+      "Parameters": {
+        "action": "summarize",
+        "runId.$": "$.req.runId",
+        "outcome": "REJECTED_OR_TIMED_OUT",
+        "requireApproval.$": "$.req.requireApproval"
+      },
+      "ResultPath": "$.summary",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "S3ApHelperError",
+            "States.Timeout"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "FailSummary"
+        }
+      ],
+      "End": true,
+      "TimeoutSeconds": 330
+    },
+    "SummarizeApprovalRefused": {
+      "Type": "Task",
+      "Resource": "${IngestFunctionArn}",
+      "Parameters": {
+        "action": "summarize",
+        "runId.$": "$.req.runId",
+        "outcome": "APPROVAL_REFUSED",
+        "requireApproval.$": "$.req.requireApproval"
+      },
+      "ResultPath": "$.summary",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "S3ApHelperError",
+            "States.Timeout"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "FailSummary"
+        }
+      ],
+      "End": true,
+      "TimeoutSeconds": 330
+    },
+    "SummarizeFailed": {
+      "Type": "Task",
+      "Resource": "${IngestFunctionArn}",
+      "Parameters": {
+        "action": "summarize",
+        "runId.$": "$.req.runId",
+        "outcome": "FAILED",
+        "requireApproval.$": "$.req.requireApproval"
+      },
+      "ResultPath": "$.summary",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "S3ApHelperError",
+            "States.Timeout"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "FailSummary"
+        }
+      ],
+      "End": true,
+      "TimeoutSeconds": 330
+    },
+    "FailInvalidInput": {
+      "Type": "Fail",
+      "Error": "InvalidInput",
+      "Cause": "The start input was rejected."
+    },
+    "FailIngest": {
+      "Type": "Fail",
+      "Error": "IngestFailed",
+      "Cause": "The selection step failed."
+    },
+    "FailSummary": {
+      "Type": "Fail",
+      "Error": "IngestSummaryFailed",
+      "Cause": "The summary step failed. The ledger holds each object's state."
+    }
+  }
+}

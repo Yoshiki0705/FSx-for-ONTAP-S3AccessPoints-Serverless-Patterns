@@ -1,6 +1,6 @@
 """Fargate task for files above the Lambda threshold (default 5 GiB).
 
-Reads ``TASK_INPUT`` (JSON, set by the state machine) and runs one of three modes:
+Reads ``TASK_INPUT`` (JSON, set by the state machine) and runs one of these modes:
 
 * ``archive``       hash the file through the Access Point, write the digests to the ledger, then
                     copy it to the archive bucket with a multipart ``UploadPartCopy`` and
@@ -9,6 +9,12 @@ Reads ``TASK_INPUT`` (JSON, set by the state machine) and runs one of three mode
 * ``restore``       copy from the archive bucket back to the Access Point
 * ``verify_restore`` read the restored file back through the Access Point, hash it, compare with
                     the ledger, set ``RESTORE_VERIFIED`` or ``RESTORE_MISMATCH``
+
+* ``ingest``         copy an object of the source bucket to the Access Point (multipart ``UploadPartCopy``;
+                    ``CopySourceIfMatch`` pins the ETag seen at listing time)
+* ``verify_ingest``  read the ingested file back through the Access Point and compare it with the source
+                    checksum (the source is hashed here when the ledger holds none), set
+                    ``INGEST_VERIFIED`` or ``INGEST_MISMATCH``
 
 Exit codes: 0 done, 2 bad input, 3 the source changed (set aside as ``CHANGED``), 4 the restored file
 does not match the ledger (``RESTORE_MISMATCH``), 1 any other
@@ -24,6 +30,7 @@ import sys
 
 from shared.archive_verify import ledger as L
 from shared.archive_verify.checksums import CRC64NVME, hash_stream
+from shared.archive_verify.ingest import verify_ingested
 from shared.archive_verify.ledger import Ledger
 from shared.archive_verify.plan import etag_equal
 from shared.archive_verify.restore_verify import verify_restored
@@ -113,6 +120,28 @@ def run_verify_restore(task: dict, helper: S3ApHelper, ledger: Ledger) -> int:
     return EXIT_OK if result["status"] == L.RESTORE_VERIFIED else EXIT_MISMATCH
 
 
+def run_ingest(task: dict, helper: S3ApHelper, ledger: Ledger) -> int:
+    item = task["item"]
+    helper.copy_between(
+        item["sourceBucket"],
+        item["sourceKey"],
+        helper.bucket_param,
+        item["key"],
+        {"CopySourceIfMatch": item["etag"]},
+        multipart_threshold=1,
+        multipart_chunksize=PART_SIZE,
+    )
+    return EXIT_OK
+
+
+def run_verify_ingest(task: dict, helper: S3ApHelper, ledger: Ledger) -> int:
+    import boto3
+
+    result = verify_ingested(helper, boto3.client("s3"), ledger, task["runId"], task["key"])
+    logger.info("ingest check: %s", result)
+    return EXIT_OK if result["status"] == L.INGEST_VERIFIED else EXIT_MISMATCH
+
+
 def main() -> int:
     try:
         mode = os.environ["TASK_MODE"]
@@ -128,6 +157,8 @@ def main() -> int:
         "second": run_second,
         "restore": run_restore,
         "verify_restore": run_verify_restore,
+        "ingest": run_ingest,
+        "verify_ingest": run_verify_ingest,
     }
     if mode not in runners:
         logger.error("unknown TASK_MODE %r", mode)
