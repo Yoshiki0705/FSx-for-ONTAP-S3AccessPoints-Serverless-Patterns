@@ -76,7 +76,7 @@ dry run（`dryRun=true`）会把选中的文件复制到归档用存储桶并核
 
 ### 准备事项
 
-- 工具：AWS CLI、AWS SAM CLI、Python 3（用于 `tools/render_access_point_policy.py` 和 `tools/verify_approval_chain.py`）。Lambda 函数的运行时是 `python3.13`（`template.yaml` 的 `Globals`）。本地的 Python 版本是否适合 `sam build`，没有确认。本地没有 Python 3.13 时，可以用 `sam build --use-container` 在容器中构建（需要 Docker。[Building applications with sam build](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/using-sam-cli-build.html)，2026-12-08 确认）。用 Fargate 处理超过 5 GiB 的文件时也需要 Docker
+- 工具：AWS CLI、AWS SAM CLI、Python 3（用于 `tools/render_access_point_policy.py` 和 `tools/verify_approval_chain.py`）。`tools/verify_approval_chain.py` 会 import `boto3`，所以要用 `python3 -m pip install boto3` 安装到运行它的 Python 中。Homebrew 的 Python 因 PEP 668 会拒绝 `pip install`，所以创建虚拟环境（`python3 -m venv .venv && .venv/bin/python -m pip install boto3`），用 `.venv/bin/python tools/verify_approval_chain.py ...` 运行（2026-12-08，在 Homebrew 的 Python 3.15 上，确认没有 `boto3` 时会出现 `ModuleNotFoundError: No module named 'boto3'`）。`tools/render_access_point_policy.py` import 的只有标准库的 `argparse`、`json`、`sys`。Lambda 函数的运行时是 `python3.13`（`template.yaml` 的 `Globals`）。本地的 Python 版本是否适合 `sam build`，没有确认。本地没有 Python 3.13 时，可以用 `sam build --use-container` 在容器中构建（需要 Docker。[Building applications with sam build](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/using-sam-cli-build.html)，2026-12-08 确认）。用 Fargate 处理超过 5 GiB 的文件时也需要 Docker
 - 部署所用账户的权限：可以创建 CloudFormation 堆栈，以及堆栈所创建的 IAM 角色、KMS 密钥、Lambda 函数、Step Functions 状态机、DynamoDB 表、SNS 主题、S3 存储桶、CloudWatch 告警和 EventBridge 规则。SAM 的首次部署还会创建存放构建产物的 S3 存储桶（`samconfig.toml` 的 `resolve_s3 = true`）。`capabilities = "CAPABILITY_IAM"` 是堆栈创建 IAM 角色所必需的
 - 附加在 FSx for ONTAP 卷上的 Access Point。请满足下面 3 点
   - 状态为 `AVAILABLE`
@@ -110,7 +110,7 @@ aws s3control get-access-point --account-id <12 位的账户 ID> --name <Access 
    | `AccessPointAlias` | 查询 Access Point 的命令中的 `Alias`。包含末尾的 `-ext-s3alias`，全部照写 |
    | `AccessPointArn` | 查询 Access Point 的命令中的 `Arn` |
    | `ArchiveBucketName` | 由堆栈创建的新存储桶的名称。在 S3 的所有账户中必须唯一 |
-   | `NotificationEmail` | 接收批准请求的地址 |
+   | `NotificationEmail` | 接收批准请求的地址。只是试用的话，收不到邮件也能通过（步骤 4 的补充） |
 
    `<stack>` 是 `samconfig.toml` 的 `stack_name`（示例的值为 `fsxn-s3ap-archive-verify-delete`）。后面命令中的 `<stack>`，请替换为这个值。在东京区域（`ap-northeast-1`）之外试用时，请把 `samconfig.toml` 的 `region` 和 `AccessPointArn` 的区域设为相同的值。
 
@@ -130,6 +130,8 @@ aws s3control get-access-point --account-id <12 位的账户 ID> --name <Access 
      --query 'Subscriptions[].SubscriptionArn'   # 不应残留 PendingConfirmation
    ```
 
+   `NotificationEmail` 收不到邮件时，试运行也能执行到最后。批准的任务令牌在 Parameter Store 的 `/<stack>/approvals/<runId>` 中，`runId` 在步骤 5 由自己决定，所以步骤 6 不需要邮件。这种情况下，批准请求和结果的邮件不会送达。订阅会保持 `PendingConfirmation`。2026-12-08，用收不到邮件的 `example.com` 地址部署，确认从批准到删除都能走通（1 次）。`NotificationEmail` 请填入符合参数 `AllowedPattern` 的值。
+
 5. 开始 dry run。`<ArchiveStateMachineArn>` 在 `outputs.json` 中。`runId` 由自己决定（省略时使用 Step Functions 执行的名称）。恢复和中断后的整理会使用同一个 `runId`，请记下来。
 
    `prefix` 是从 Access Point 看到的键的前缀。它是相对于卷根目录的路径，以 `/` 结尾。用下面的命令查看最上层的文件夹，以及其下 128 KiB 以上的文件，选出符合条件的文件不超过 5 个的文件夹（这 2 个命令没有为本 README 执行过）。
@@ -148,7 +150,7 @@ aws s3control get-access-point --account-id <12 位的账户 ID> --name <Access 
 
    省略 `storageClass` 时会复制到 `DEEP_ARCHIVE`（最短保管期限 180 天）。示例中为了降低试用的费用，明确指定了 `GLACIER`（90 天）。因为 `olderThanDays` 为 0，所以 `prefix` 之下 128 KiB 以上的所有文件都是对象。正式运行时，填入想要选择的天数。
 
-6. 等待批准请求的邮件（主题为 `Approval needed: archive run trial-001`）送达，然后批准。dry run 也会等待批准。如果不批准，会在 `ApprovalTimeoutHours`（默认 72 小时）后结束，结果为 `REJECTED_OR_TIMED_OUT`。dry run 中不会运行区分启动者和批准者的检查（步骤 7 只在 `dryRun=false` 时运行），因此试用时可以用自己的主体批准。所需权限是读取令牌的 `ssm:GetParameter` 和 KMS 解密，以及 `states:SendTaskSuccess`。
+6. 等待批准请求的邮件（主题为 `Approval needed: archive run trial-001`）送达，然后批准。收不到邮件时，可以不等请求，用下面的命令批准（步骤 4 的补充）。dry run 也会等待批准。如果不批准，会在 `ApprovalTimeoutHours`（默认 72 小时）后结束，结果为 `REJECTED_OR_TIMED_OUT`。dry run 中不会运行区分启动者和批准者的检查（步骤 7 只在 `dryRun=false` 时运行），因此试用时可以用自己的主体批准。所需权限是读取令牌的 `ssm:GetParameter` 和 KMS 解密，以及 `states:SendTaskSuccess`。
 
    ```bash
    TOKEN=$(aws ssm get-parameter --name /<stack>/approvals/trial-001 --with-decryption --query Parameter.Value --output text)
@@ -240,7 +242,7 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 | 名称 | 类别 | 类型与默认值 | 约束 | 查询方法 | 选择方法 | 决定者，以及需要一起决定的项目 |
 |---|---|---|---|---|---|---|
 | `ArchivePrefix` | 可默认 | String，`data/` | AllowedPattern: `^([A-Za-z0-9_-][A-Za-z0-9._-]*/)+$` | 这不是需要查询的值 | 这是存储桶内的存放位置。使用以 `/` 结尾的 1 层以上的路径（例如 `data/`、`archive/2026/`）。不要留空。IAM 允许读取 `<ArchivePrefix>*`，因此留空会扩大到包含清单的整个存储桶，没有 `/` 时 `data` 也会匹配 `database/`。保存的键为 `<ArchivePrefix><runId>/<原来的键>` | 基础设施管理员。`ArchiveBucketName` |
-| `EnableArchiveVersioning` | 可默认 | String，`false` | AllowedValues: true, false | 这不是需要查询的值 | 为 `false` 时，对同一个键的覆盖写入会变成对之前对象的删除，在有最短保管期限的类别中，可能产生提前删除的费用。键中包含 `runId`，因此通常的执行不会覆盖同一个键。希望保留版本，以便从误覆盖中恢复时，设为 `true`。保管量会增加，并且版本在有权限时也可以删除，因此不能代替 Object Lock | 安全负责人和基础设施管理员。`ArchiveBucketKmsKeyArn` |
+| `EnableArchiveVersioning` | 可默认 | String，`false` | AllowedValues: true, false | 这不是需要查询的值 | 为 `false` 时，对同一个键的覆盖写入会变成对之前对象的删除，在有最短保管期限的类别中，可能产生提前删除的费用。键中包含 `runId`，因此通常的执行不会覆盖同一个键。希望保留版本，以便从误覆盖中恢复时，设为 `true`。保管量会增加，并且版本在有权限时也可以删除，因此不能代替 Object Lock。`false` 时，模板不是把版本控制设为“从未启用”，而是设为 `Suspended`（暂停）（`aws s3api get-bucket-versioning` 返回 `Suspended`）。在这种状态下调用 `DeleteObject`，会加上版本 ID 为 `null` 的删除标记，该键就读取不到了。与 `true` 时的删除标记不同，之前的版本不会保留（2026-12-08，1 次。确认了 `Suspended` 的返回，以及删除之后的列表中只能看到 `null` 的删除标记。没有用覆盖写入试过）。要保留版本，请设为 `true` | 安全负责人和基础设施管理员。`ArchiveBucketKmsKeyArn` |
 | `ArchiveBucketKmsKeyArn` | 有条件 | String，空（SSE-S3） | AllowedPattern: `^$\|^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/(mrk-[0-9a-f]{32}\|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$` | `aws kms describe-key --key-id alias/<别名> --query KeyMetadata.Arn --output text`（[KeyMetadata](https://docs.aws.amazon.com/kms/latest/APIReference/API_KeyMetadata.html)，2026-12-08 查阅）。使用与存储桶相同区域的密钥 | 为空是 SSE-S3，有值是 SSE-KMS。需要审计密钥的使用、希望通过禁用密钥使数据不可读，或者组织的规程要求 KMS 时，才指定。传入的不是别名，而是密钥的 ARN（`key/<ID>`）（因为 IAM 的语句用 ARN 指向密钥）。会产生密钥的月费和 KMS 请求的费用。单价请在 [AWS KMS 的定价](https://aws.amazon.com/kms/pricing/)中，按区域和日期确认 | 安全负责人。`EnableArchiveVersioning`、`IngestSourceBucketName`（与导入源存储桶的 KMS 不同） |
 | `SecondCopyBucketName` | 有条件 | String，空（不创建） | AllowedPattern: `^$\|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$` | `aws s3api list-buckets --query "Buckets[].Name"`，区域用 `aws s3api get-bucket-location --bucket <名称>` | 为空时，删除之后的副本只有归档用存储桶中的 1 份（批准通知中会这样写明）。有值时，也会复制到同一区域的另一个已有存储桶，并进行同样的核对。不能使用其他区域（从 Access Point 直接复制到其他区域的存储桶时是 `AccessDenied`。“限制与未确认事项”）。只有在因故障或误删的需要而要求保存 2 份副本时才指定。存储桶需要事先创建（堆栈不会创建） | 数据所有者和安全负责人。`ArchiveBucketName`（使用不同的存储桶） |
 
@@ -258,18 +260,18 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 | 名称 | 类别 | 类型与默认值 | 约束 | 查询方法 | 选择方法 | 决定者，以及需要一起决定的项目 |
 |---|---|---|---|---|---|---|
 | `RequireSeparateApprover` | 可默认 | String，`true` | AllowedValues: true, false | 这不是需要查询的值 | 为 `true` 时，执行删除的运行需要启动者的 ARN（`requestedBy`），批准者是同一主体时会被拒绝。正式环境保持 `true`。`false` 用于验证，允许启动者自己批准。该值是调用方的申报，实际的主体要用 CloudTrail 确认。只有把启动和批准的 IAM 角色分开，才算实现了职责分离 | 安全负责人。`ApprovalSigning`、`requestedBy`（启动时的输入） |
-| `ApprovalSigning` | 可默认 | String，`true` | AllowedValues: true, false | 这不是需要查询的值 | 为 `true` 时，每次批准都用 KMS 的非对称密钥签名，并在删除之前验证。可以在删除之前检测到对台账和清单的改写。费用是 1 个密钥，以及 `Sign` 和 `Verify` 的请求（单价请在 [AWS KMS 的定价](https://aws.amazon.com/kms/pricing/)中确认）。`false` 不创建密钥，也检测不到批准记录的篡改。正式环境是否设为 `false`，由组织决定。签名密钥即使删除堆栈也会保留，月费会持续产生（[签名密钥的保存](#签名密钥的保存)） | 安全负责人。`AuditPrincipalArn`、`RequireSeparateApprover` |
-| `AuditPrincipalArn` | 有条件 | String，空（可以验证的只有 delete 函数的角色） | AllowedPattern: `^$\|^arn:aws[a-z-]*:iam::[0-9]{12}:(role\|user)/[A-Za-z0-9+=,.@_/-]+$` | `aws iam get-role --role-name <名称> --query Role.Arn --output text` | 这是运行 `tools/verify_approval_chain.py` 的审计用 IAM 角色（或用户）的 ARN。只允许 `kms:Verify` 和 `kms:GetPublicKey`，不附加 `kms:Sign`。不要传入 assumed-role 的会话 ARN。`ApprovalSigning=false` 时会被忽略 | 审计负责人。`ApprovalSigning` |
+| `ApprovalSigning` | 可默认 | String，`true` | AllowedValues: true, false | 这不是需要查询的值 | 为 `true` 时，每次批准都用 KMS 的非对称密钥签名，并在删除之前验证。可以在删除之前检测到对台账和清单的改写。费用是 1 个密钥，以及 `Sign` 和 `Verify` 的请求（单价请在 [AWS KMS 的定价](https://aws.amazon.com/kms/pricing/)中确认）。`false` 不创建密钥，也检测不到批准记录的篡改。正式环境是否设为 `false`，由组织决定。签名密钥即使删除堆栈也会保留，月费会持续产生（[签名密钥的保存](#签名密钥的保存)）。`true` → `false` → `true` 切换后，会新建签名密钥，切换之前批准的导入全部被 `APPROVAL_SIGNATURE_INVALID` 拒绝（2026-12-08，2 次执行的全部 10 个文件）。请在没有等待批准的执行时切换，已批准但尚未执行的导入和删除，要从批准重新开始（[签名密钥的保存](#签名密钥的保存)） | 安全负责人。`AuditPrincipalArn`、`RequireSeparateApprover` |
+| `AuditPrincipalArn` | 有条件 | String，空（可以验证的只有 delete 函数的角色） | AllowedPattern: `^$\|^arn:aws[a-z-]*:iam::[0-9]{12}:(role\|user)/[A-Za-z0-9+=,.@_/-]+$` | `aws iam get-role --role-name <名称> --query Role.Arn --output text` | 这是运行 `tools/verify_approval_chain.py` 的审计用 IAM 角色（或用户）的 ARN。只允许 `kms:Verify` 和 `kms:GetPublicKey`，不附加 `kms:Sign`。不要传入 assumed-role 的会话 ARN。密钥策略会点名这个 ARN，所以要在部署之前创建角色（[批准者角色与启动者角色的示例](#批准者角色与启动者角色的示例)）。`ApprovalSigning=false` 时会被忽略 | 审计负责人。`ApprovalSigning` |
 | `ApprovalTimeoutHours` | 可默认 | Number，`72` | 1〜720 | 询问批准者，最晚什么时候可以响应 | 范围为 1〜720。批准的等待超过该时间时，执行会以 `States.Timeout` 结束，不会删除任何内容（用 1 小时确认过）。跨越连休的运维要设长，当天就要决定的运维要设短 | 批准者所在的组织。`ApprovalAlarmHours`（要比它小）、`NotificationEmail` |
-| `ApprovalValidityHours` | 可默认 | Number，`24` | 1〜720 | 根据数量和 `MapConcurrency`，估算批准之后的删除所需时间（256 KiB 的文件 1,000 个的执行，`MapConcurrency=1` 时整体为 69 分 10 秒，10 时为 7 分 7 秒。包含批准的等待，各 1 次的值） | 范围为 1〜720。这是从批准到删除完成的允许时间。太短时，批准会在删除完成之前失效，剩下的会回到 `VERIFIED`，需要重新批准。太长时，批准之后停止执行的情况下，已批准的条目保持有效的时间会变长。导入时，S3 Glacier 的还原等待也包含在这个时间中。默认的 24 对 S3 Glacier Deep Archive 的 `Bulk` 不够。依据见“选择依据与警告”的 `ApprovalValidityHours` | 安全负责人和运维负责人。`MapConcurrency`、`ApprovalTimeoutHours` |
+| `ApprovalValidityHours` | 可默认 | Number，`24` | 1〜720 | 根据数量和 `MapConcurrency`，估算批准之后的删除所需时间（256 KiB 的文件 1,000 个的执行，`MapConcurrency=1` 时整体为 69 分 10 秒，10 时为 7 分 7 秒。包含批准的等待，各 1 次的值） | 范围为 1〜720。这是从批准到删除完成的允许时间。太短时，批准会在删除完成之前失效，剩下的会回到 `VERIFIED`，需要重新批准。太长时，批准之后停止执行的情况下，已批准的条目保持有效的时间会变长。导入时，S3 Glacier 的还原等待也包含在这个时间中。默认的 24 对 S3 Glacier Deep Archive 的 `Bulk` 不够。S3 Glacier Flexible Retrieval 的 `Standard`，以 `MapConcurrency=1` 导入 5 个文件时，要逐个文件等待还原，可以算出约 16〜17.5 小时（是计算，不是观测。按 AWS 记载的 5 小时一侧是 25 小时，最后的文件可能变为 `APPROVAL_EXPIRED`）。以 `Standard` 以下的取回方式导入时，请提高 `MapConcurrency`，或者延长这个值。依据是 1 个环境的 1 次观测和计算，不是一般规律（[导入](#导入)）。依据见“选择依据与警告”的 `ApprovalValidityHours` | 安全负责人和运维负责人。`MapConcurrency`、`ApprovalTimeoutHours` |
 | `ApprovalAlarmHours` | 可默认 | Number，`24` | 1〜720 | 这不是需要查询的值 | 范围为 1〜720。批准请求等待回答超过该时间时，`ApprovalPendingAlarm` 会触发。要比 `ApprovalTimeoutHours` 小（如果更大，会在告警之前因超时而结束）。测量每 15 分钟一次，因此即使设为不到 1 小时，也只会以 15 分钟为单位响应 | 运维负责人。`ApprovalTimeoutHours`、`NotificationEmail` |
 
 #### 组 5：并行度与恢复的等待
 
 | 名称 | 类别 | 类型与默认值 | 约束 | 查询方法 | 选择方法 | 决定者，以及需要一起决定的项目 |
 |---|---|---|---|---|---|---|
-| `MapConcurrency` | 可默认 | Number，`1` | 1〜1000 | 在执行期间查看 CloudWatch 的文件系统指标 `DataReadBytes` 和 `NetworkThroughputUtilization`，以及业务客户端的延迟 | 这是同时处理的文件数，归档和恢复都会使用。每个文件会被读取 2 次，并且同一个卷还要承接业务的读写，所以默认为 1。提高之前，请先测量对业务的影响。实测值，以及达到 Lambda 并发执行数上限时的行为，见“选择依据与警告”的 `MapConcurrency` 和[并行度的决定方法](#并行度的决定方法) | 运维负责人和存储管理员。`ApprovalValidityHours`、`RestorePollMinutes` |
-| `RestorePollMinutes` | 可默认 | Number，`30` | 1〜720 | AWS 的记载：S3 Glacier Flexible Retrieval 的 `Expedited` 为 1〜5 分钟，`Standard` 为 3〜5 小时，`Bulk` 为 5〜12 小时。S3 Glacier Deep Archive 的 `Standard` 在 12 小时以内，`Bulk` 在 48 小时以内（[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查阅） | 范围为 1〜720。这是确认还原是否完成的间隔。太短会增加状态转换，太长会延迟发现完成。还原数分钟即可完成的 `Expedited` 设短一些，需要数小时的 `Standard`、`Bulk` 和 S3 Glacier Deep Archive 则设为默认值以上。相对于 `RestoreMaxWaitHours` 过短的值，会被 `restore` 和 `ingest` 的 `select` 以 `InvalidConfiguration` 拒绝（[能放入历史上限的最小值](#还原等待的间隔)）。实测的等待时间见“选择依据与警告”的 `RestorePollMinutes` | 运维负责人。`RestoreMaxWaitHours`、`tier`（恢复的输入） |
+| `MapConcurrency` | 可默认 | Number，`1` | 1〜1000 | 在执行期间查看 CloudWatch 的文件系统指标 `DataReadBytes` 和 `NetworkThroughputUtilization`，以及业务客户端的延迟 | 这是同时处理的文件数，归档和恢复都会使用。每个文件会被读取 2 次，并且同一个卷还要承接业务的读写，所以默认为 1。提高之前，请先测量对业务的影响。实测值，以及达到 Lambda 并发执行数上限时的行为，见“选择依据与警告”的 `MapConcurrency` 和[并行度的决定方法](#并行度的决定方法)。导入时使用 S3 Glacier 的 `Standard` 以下的还原时，保持 1 的话会逐个文件等待还原，5 个文件可以算出约 16〜17.5 小时。提高之后，还原请求会同时发出（`MapConcurrency=4` 时 4 个请求在 0.2 秒内发出，3 小时 2 分〜3 小时 13 分完成。2026-12-08，1 次）。与批准有效期的关系，见 `ApprovalValidityHours` 的行 | 运维负责人和存储管理员。`ApprovalValidityHours`、`RestorePollMinutes` |
+| `RestorePollMinutes` | 可默认 | Number，`30` | 1〜720 | AWS 的记载：S3 Glacier Flexible Retrieval 的 `Expedited` 为 1〜5 分钟，`Standard` 为 3〜5 小时，`Bulk` 为 5〜12 小时。S3 Glacier Deep Archive 的 `Standard` 在 12 小时以内，`Bulk` 在 48 小时以内（[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查阅） | 范围为 1〜720。这是确认还原是否完成的间隔。太短会增加状态转换，太长会延迟发现完成。还原数分钟即可完成的 `Expedited` 设短一些，需要数小时的 `Standard`、`Bulk` 和 S3 Glacier Deep Archive 则设为默认值以上。相对于 `RestoreMaxWaitHours` 过短的值，会在创建和更新堆栈的时点被拒绝（模板的 `Rules` 的 `RestorePollMinutes1FitsRestoreMaxWaitHours` 到 `RestorePollMinutes7FitsRestoreMaxWaitHours`。在 CloudFormation 本体中的评估，还没有确认）。被拒绝的组合是：`1` 分钟时 `RestoreMaxWaitHours` 为 24 以上，`2` 分钟时为 48 以上，`3` 分钟时为 72 以上，`4` 分钟时为 96 以上，`5` 分钟时为 120 以上，`6` 分钟时为 143 以上，`7` 分钟时为 167 以上。`8` 分钟以上可以接受到 168 小时。以 `Expedited` 设短间隔时，也要降低 `RestoreMaxWaitHours`（例：`RestorePollMinutes=1` 和 `RestoreMaxWaitHours=6`）。在没有 `Rules` 的版本的堆栈中，更新可以通过，最初的恢复（`restore` 的 `select`）会以 `InvalidConfiguration` 失败。2026-12-08，用 `RestorePollMinutes=1` 和 `RestoreMaxWaitHours=72` 确认了 1 次，执行在开始 1 秒后失败（`RestorePollMinutes=1 is too short for RestoreMaxWaitHours=72: the wait would add up to 60480 events`）。运行时的拒绝（`restore` 和 `ingest` 的 `select`），与 `Rules` 分开保留（[能放入历史上限的最小值](#还原等待的间隔)）。实测的等待时间见“选择依据与警告”的 `RestorePollMinutes` | 运维负责人。`RestoreMaxWaitHours`、`tier`（恢复的输入） |
 | `RestoreMaxWaitHours` | 可默认 | Number，`72` | 1〜168 | 在 [Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)（2026-12-08 查阅）中，确认所用存储类别和 `tier` 的还原时间 | 范围为 1〜168。这是等待的上限，超过的条目会报告为 `RESTORE_TIMEOUT`。AWS 的记载是 S3 Glacier Deep Archive 的 `Standard` 在 12 小时以内，`Bulk` 在 48 小时以内，72 相当于在这 48 小时上加了余量。不使用 Deep Archive 的 `Bulk` 时可以调低 | 运维负责人。`RestorePollMinutes`、`storageClass`（启动时的输入） |
 
 #### 组 6：日志与数据分类
@@ -319,8 +321,8 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 
 - `AccessPointAlias`：网络源用 `aws s3control get-access-point --account-id <12 位> --name <名称> --query NetworkOrigin` 确认。VPC 源的 Access Point 会拒绝不经过该 VPC 的 VPC 终端节点的请求，所以在 VPC 之外运行的函数无法通过（[Configuring network access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/configuring-network-access-for-s3-access-points.html)，2026-12-08 查阅）。文件系统用户在创建之后不能更改。选择方法见 [Access Point 的文件系统用户](#access-point-的文件系统用户)
 - `ExcludePatterns`：只写 1 个，会使 VM 磁盘映像和数据库文件的保护失效。添加时，要接在 `template.yaml` 中默认清单的全部内容之后书写，或者使用启动时的输入 `excludePatterns`（只能追加）。分隔符是逗号，不能写含有逗号的名称
-- `ApprovalValidityHours`：导入会在还原完成时再次确认批准。还原的等待很长时，批准会过期，该文件不会被复制（`NOT_APPROVED`，理由 `APPROVAL_EXPIRED`）。AWS 的记载是 S3 Glacier Deep Archive 的 `Bulk` 在 48 小时以内，`Standard` 在 12 小时以内（[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查阅）。导入的 `tier` 默认为 `Bulk`，因此要把 `ApprovalValidityHours` 设为比 48 更长的值（例如 72），或者把导入的 `tier` 设为 `Standard`。AWS 的记载是通常的耗时（`Bulk` 通常在 48 小时以内，`Standard` 通常在 12 小时以内），并不是上限的保证。该值是同时用于归档删除有效期的共用参数，所以调高之后，批准之后停止执行的情况下，已批准的条目保持有效的时间也会变长。被拒绝的条目会保留在结果 JSON 的 `approvalExpired` 和台账的 `notCopiedReason=APPROVAL_EXPIRED` 中。还原的费用已经付出，所以要调高 `ApprovalValidityHours`，重新进行导入
-- `MapConcurrency`：在 128 MBps 的文件系统上处理 4 个 2 GiB 的文件，同时从另一个 NFS 客户端对同一个卷读取 4 KiB，其延迟在 `MapConcurrency=4` 时为 p99 554 ms，在 1 时为 p99 2.7 ms（各 1 次）。256 KiB 的文件很多时，设为 10 使整体耗时从 69 分钟缩短到 7 分钟。达到账户的 Lambda 并发执行数上限时，会对 `Lambda.TooManyRequestsException` 最多重试 3 次，用尽重试的条目变为 `FAILED`
+- `ApprovalValidityHours`：导入会在还原完成时再次确认批准。还原的等待很长时，批准会过期，该文件不会被复制（`NOT_APPROVED`，理由 `APPROVAL_EXPIRED`）。AWS 的记载是 S3 Glacier Deep Archive 的 `Bulk` 在 48 小时以内，`Standard` 在 12 小时以内（[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查阅）。导入的 `tier` 默认为 `Bulk`，因此要把 `ApprovalValidityHours` 设为比 48 更长的值（例如 72），或者把导入的 `tier` 设为 `Standard`。AWS 的记载是通常的耗时（`Bulk` 通常在 48 小时以内，`Standard` 通常在 12 小时以内），并不是上限的保证。该值是同时用于归档删除有效期的共用参数，所以调高之后，批准之后停止执行的情况下，已批准的条目保持有效的时间也会变长。被拒绝的条目会保留在结果 JSON 的 `approvalExpired` 和台账的 `notCopiedReason=APPROVAL_EXPIRED` 中。还原的费用已经付出，所以要调高 `ApprovalValidityHours`，重新进行导入。S3 Glacier Flexible Retrieval 的 `Standard`，同时请求 4 个 256 KiB 的对象，3 小时 2 分〜3 小时 13 分还原完成（2026-12-08，ap-northeast-1，1 次。AWS 的记载是 3〜5 小时。[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查阅）。这个观测只是到还原完成为止的时间。等待之后的复制，在这次执行中没有观测（“测量记录”）。以 `MapConcurrency=1` 导入 5 个文件的话，可以算出约 16〜17.5 小时（是计算，不是观测）。按 5 小时一侧是 25 小时，默认的 24 时最后的文件可能变为 `APPROVAL_EXPIRED`。导入时使用 `Standard` 以下的取回方式的话，请提高 `MapConcurrency`，或者延长 `ApprovalValidityHours`。该值的依据是 1 个环境的观测和计算，不是一般规律
+- `MapConcurrency`：在 128 MBps 的文件系统上处理 4 个 2 GiB 的文件，同时从另一个 NFS 客户端对同一个卷读取 4 KiB，其延迟在 `MapConcurrency=4` 时为 p99 554 ms，在 1 时为 p99 2.7 ms（各 1 次）。256 KiB 的文件很多时，设为 10 使整体耗时从 69 分钟缩短到 7 分钟。达到账户的 Lambda 并发执行数上限时，会对 `Lambda.TooManyRequestsException` 最多重试 3 次，用尽重试的条目变为 `FAILED`。导入时等待 S3 Glacier 的还原的话，`MapConcurrency=1` 会逐个文件依次等待，所以整体耗时约为还原时间乘以文件数。`MapConcurrency=4` 时，4 个还原请求在 0.2 秒内发出，第 5 个文件等待空出的名额（2026-12-08，S3 Glacier Flexible Retrieval 的 `Standard`，1 次）
 - `RestorePollMinutes`：实测的等待时间（均为 1 次）是，S3 Glacier Flexible Retrieval 的 `Standard` 第 1 个为 3 小时 10 分钟，`Bulk` 为 5 小时 28 分钟，S3 Glacier Deep Archive 的 `Standard` 约为 8 小时 21 分钟。AWS 的记载是，S3 Glacier Flexible Retrieval 的 `Expedited` 为 1〜5 分钟，`Standard` 为 3〜5 小时，`Bulk` 为 5〜12 小时，S3 Glacier Deep Archive 的 `Standard` 在 12 小时以内，`Bulk` 在 48 小时以内（[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查阅）
 - `SubnetIds`：即使把 Lambda 连接到公有子网，也无法访问互联网（[Enable internet access for VPC-connected Lambda functions](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc-internet.html)，2026-12-08 查阅）。如果为了 Fargate 而选择公有子网（`FargateAssignPublicIp=ENABLED`），同一子网中的 ONTAP REST 函数就无法到达 Secrets Manager 和 S3。这是因为连接到公有子网的 Lambda 的 ENI 不会分配公有 IP
 - `OntapSecretArn`：本模式使用的 ONTAP REST API，只有读取卷中文件的列表和属性（`/api/storage/volumes/{uuid}/files`）。ONTAP 的管理用户可能因认证失败的反复发生而被锁定。次数请在 ONTAP 的文档中确认。为了不让密码留在命令历史中，从文件（权限 600）传入（[部署前收集值的命令](#部署前收集值的命令)的 5）
@@ -338,6 +340,7 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 | 第 2 份副本 | `SecondCopyBucketName` 与 `ArchiveBucketName` 不同 | `SecondCopyBucketName must be a different bucket from ArchiveBucketName.` |
 | 导入源 | `IngestSourceBucketName` 与 `ArchiveBucketName` 不同 | `IngestSourceBucketName must not be the archive bucket.` |
 | 前缀 | `ArchivePrefix` 不是 `manifests/` | `ArchivePrefix must not be manifests/, which holds the run manifests.` |
+| 还原等待的间隔 | `RestorePollMinutes` 为 1〜7 时，`RestoreMaxWaitHours` 在该间隔下能放入历史上限的范围内（1 分钟为 23 以下，2 分钟为 47 以下，3 分钟为 71 以下，4 分钟为 95 以下，5 分钟为 119 以下，6 分钟为 142 以下，7 分钟为 166 以下。8 分钟以上到 168） | `RestorePollMinutes=<n> is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to <m> or less, or raise RestorePollMinutes.` |
 | Fargate 的 CPU 与内存 | 各 `FargateCpu` 对应的 `FargateMemory`（MiB）。1024 为 2048〜8192，2048 为 4096〜16384（到这里以 1024 为步长），4096 为 8192〜30720（以 1024 为步长），8192 为 16384〜61440（以 4096 为步长），16384 为 32768〜122880（以 8192 为步长）（[Amazon ECS 的 Task CPU and memory](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html)，2026-12-08 确认） | `For FargateCpu <n>, FargateMemory must be one of: …（MiB）.` |
 
 `Rules` 无法检查的组合，用表中的“选择方法”来确认。
@@ -426,10 +429,11 @@ aws cloudformation describe-stacks --stack-name <stack> \
 
 ### 还原等待的间隔
 
-恢复和导入的还原等待，在每个文件的执行中，每隔 `RestorePollMinutes` 重复一次。一次执行的历史最多 25,000 个事件。一次重复按 14 个事件计算（Wait 2、Task 5、Task 5、Choice 2。这是根据事件的种类算出的值，没有在执行历史中测量）。放不进上限 80 % 的 `RestorePollMinutes`，会被 `restore` 和 `ingest` 的 `select` 以 `InvalidConfiguration` 拒绝。
+恢复和导入的还原等待，在每个文件的执行中，每隔 `RestorePollMinutes` 重复一次。一次执行的历史最多 25,000 个事件。一次重复按 14 个事件计算（Wait 2、Task 5、Task 5、Choice 2。这是根据事件的种类算出的值，没有在执行历史中测量）。放不进上限 80 % 的 `RestorePollMinutes`，在创建和更新堆栈时会被模板的 `Rules` 拒绝（在 CloudFormation 本体中的评估，还没有确认）。通过了 `Rules` 的值，也会被 `restore` 和 `ingest` 的 `select` 以 `InvalidConfiguration` 拒绝。在 2026-12-08 的实际环境中，没有 `Rules` 的版本的堆栈接受了 `RestorePollMinutes=1`、`RestoreMaxWaitHours=72` 的更新，最初的恢复在 1 秒后变为 `InvalidConfiguration`。`RestorePollMinutes=1` 时可以接受的 `RestoreMaxWaitHours` 为 23 以下（因为 `floor(24 × 60 ÷ 1) × 14` 为 20,160，超过上限 80 % 的 20,000）。
 
 | `RestoreMaxWaitHours` | 最大重复次数（`RestorePollMinutes=1` 时） | 可接受的 `RestorePollMinutes` 的最小值 |
 |---|---|---|
+| 6 | 360 | 1 |
 | 24 | 1,440 | 2 |
 | 48 | 2,880 | 3 |
 | 72（默认） | 4,320 | 4 |
@@ -511,7 +515,11 @@ aws cloudformation describe-stacks --stack-name <stack> \
 5. 副本不存在、校验和不同、没有校验和或无法读取时，变为 `NOT_VERIFIED`（status 为 `archive copy missing or changed: …`），文件不会被删除。
 6. 暂时性的失败（限流、5xx）会重试。
 
-`selection=ATIME` 依赖于卷的 atime（最后访问时间）的更新设置。使用之前，要在 ONTAP 中读取下面 2 个设置。用 `ssh fsxadmin@<文件系统管理端点的 DNS 名称>` 连接，在 `set -privilege advanced` 之后执行 `volume show -vserver <SVM 名称> -volume <卷名> -fields atime-update,atime-update-period`。这是只读的命令，没有为本 README 执行过。ONTAP 的命令参考，把 `-atime-update` 说明为“读取文件时是否更新 inode 的最后访问时间”的设置，并写明默认值为 `true`。`-atime-update-period` 是两次更新之间至少要间隔的秒数，只在 `-atime-update` 启用时使用。该页面没有写默认值（[volume modify](https://docs.netapp.com/us-en/ontap-cli/volume-modify.html)，2026-12-08 查阅）。在 FSx for ONTAP 的卷上读取到的值，本模式的记录中没有。
+`selection=ATIME` 依赖于卷的 atime（最后访问时间）的更新设置。使用之前，要在 ONTAP 中读取下面 2 个设置。用 ONTAP REST API 的非公开 CLI 读取 `GET /api/private/cli/volume?volume=<卷名>&fields=atime_update,atime_update_period` 即可读取（不需要 ssh）。用 ONTAP 的命令读取时，用 `ssh fsxadmin@<文件系统管理端点的 DNS 名称>` 连接，在 `set -privilege advanced` 之后执行 `volume show -vserver <SVM 名称> -volume <卷名> -fields atime-update,atime-update-period`（这条 ssh 的路径，没有为本 README 执行过）。ONTAP 的命令参考，把 `-atime-update` 说明为“读取文件时是否更新 inode 的最后访问时间”的设置，并写明默认值为 `true`。`-atime-update-period` 是两次更新之间至少要间隔的秒数，只在 `-atime-update` 启用时使用。该页面没有写默认值（[volume modify](https://docs.netapp.com/us-en/ontap-cli/volume-modify.html)，2026-12-08 查阅）。2026-12-08，在第 1 代 `SINGLE_AZ_1`（128 MBps）的 1 个卷上用 REST 读取，`atime_update` 为 `true`，`atime_update_period` 为 `0`（1 次。其他设置没有测量）。
+
+本模式的读取会更新所读文件的 atime。dry run（哈希计算和复制的读取）、经由 Access Point 的其他读取、NFS 的读取、`touch -a`，全都会把 atime 变成当前时间。因此，在 `selection=ATIME` 的 dry run 之后，用相同的输入运行 `olderThanDays` 为 1 以上的 `selection=ATIME`，结果为 0 个。实测（2026-12-08，各 3 个文件）如下。把 atime 恢复到 10 天前的 3 个文件，用 `olderThanDays=5` 的 dry run 选择，3 次中有 3 次，读取之后 atime 立即变成当前时间，用相同的输入接着运行的执行选中了 0 个。NFS 的读取和 `touch -a` 也使 atime 变成当前时间（各 3 个文件，3 次中 3 次）。更新出现在 ONTAP 的文件列表中，有一定的延迟，在经由 Access Point 的读取之后，晚于 7 秒、在 28 秒以内（3 次。读取后 7、20、21 秒时看不到，14、27、28 秒时能看到）。恢复的读取也读取同一个卷，但恢复的读取对 atime 的影响，没有测量。想用 `selection=ATIME` 选择的文件，请不要在另一次执行之前读取。dry run 之后想在正式运行中选中相同的候选时，使用 `selection=MTIME`。
+
+有无法解释的 0 个。6 次确认中有 2 次，恢复 atime 之后立即的选择为 0 个，8 秒之后和 80 秒之后选中了相同的文件。当时没有取得 ONTAP 的响应，所以上面的延迟是否能解释，没有确认。更改 `atime_update` 和 `atime_update_period` 的情况，没有测量。
 
 即使是 `dryRun=true`，也会进行到步骤 6。也就是说，会执行复制，并产生归档用类别的保管费用（有最短保管期限）。试用时请把 `maxFiles` 设小。不会执行删除。结果的 `outcome` 的含义，见“首次 dry run”的表。删除之前的确认，用来防止这样的情形：在复制之后的核对（`VERIFIED`）到删除之间（包含批准的等待），副本被删除或被替换，只有卷上的文件被删除了。
 
@@ -537,12 +545,12 @@ Iceberg、Delta、Hive 格式的表的数据文件、使用中的数据库文件
 
 输入是 `runId`，以及 `keys` 或 `prefix` 二选一。可以指定 `tier`（默认 `Bulk`）和 `days`（默认 7）。
 1. 在台账中选择 `DELETED` 的文件。`DELETING` 和 `CHANGED` 的文件，只要归档用存储桶中有副本，也会选择（以便恢复删除中断时残留的条目）
-2. Access Point 中已经有相同键时，以 `EXISTS` 保留，不覆盖。这个确认进行 2 次。第 1 次在还原请求之前，第 2 次在 S3 Glacier 的还原等待刚结束之后，即复制之前。超过 5 GiB 的文件，在 Fargate 的任务开始写入之前还会再确认一次，存在时不写入，作为失败保留（记入结果的 `failed`）。确认与写入之间的空窗，见“限制与未确认事项”
+2. Access Point 中已经有相同键时，以 `EXISTS` 保留，不覆盖。台账的条目保持 `DELETED`，并附加 `restoreRunId`、`restoreOutcome=EXISTS`、`restoreNote`（说明 Access Point 上已有文件，没有写入任何内容）。这个把记录写入台账的变更，只用单元测试确认过，没有在实际环境中确认（在 2026-12-08 的实际环境确认中，`EXISTS` 的结果只在执行输出中，台账保持 `DELETED`）。即使看台账的 `status`，卷上已有的文件也不一定与原文件相同。需要时，把该文件的 SHA-256 与归档用存储桶中的副本比较。这个确认进行 2 次。第 1 次在还原请求之前，第 2 次在 S3 Glacier 的还原等待刚结束之后，即复制之前。超过 5 GiB 的文件，在 Fargate 的任务开始写入之前还会再确认一次，存在时不写入，作为失败保留（记入结果的 `failed`）。确认与写入之间的空窗，见“限制与未确认事项”
 3. 对 S3 Glacier Flexible Retrieval 和 S3 Glacier Deep Archive 的对象请求 `RestoreObject`（S3 Glacier Instant Retrieval 不需要）
 4. 完成的等待采用轮询（每隔 `RestorePollMinutes` 读取 `HeadObject` 的 `Restore` 头，到 `RestoreMaxWaitHours` 时中止）。没有使用 EventBridge 的 `Object Restore Completed`。存储桶的 EventBridge 通知已启用，所以以后可以切换
 5. 从存储桶用 `CopyObject` 复制到 Access Point（超过 5 GiB 的用 Fargate）。台账为 `RESTORED`
 6. 把恢复的文件从 Access Point 重新读取并计算哈希，与台账的 SHA-256、CRC64NVME 和大小比较（超过 5 GiB 的用 Fargate）。一致则为 `RESTORE_VERIFIED`，不同则为 `RESTORE_MISMATCH`
-7. 写入用于重新设置属性的脚本 `manifests/<runId>-reapply.sh`。对象只限 `RESTORE_VERIFIED` 的文件
+7. 写入用于重新设置属性的脚本 `manifests/<runId>-reapply.sh`，以及这次恢复的结果 `manifests/<runId>-restore-<restoreRunId>-result.json`。脚本的对象只限 `RESTORE_VERIFIED` 的文件。结果文件的内容与执行输出的 `reapply` 相同（`outcome`、`files`、`restoreMismatch`、`restoredNotVerified`、`restoredInBucketOnly`、`failed`），再加上 `runId`、`restoreRunId`、`resultKey` 等。写入结果文件的这一变更，只用单元测试确认过，没有在实际环境中确认。2026-12-08 实际环境的恢复（2 次）没有写入，结果只在执行输出（`reapply.outcome`、`reapply.failed`）中
 
 超过 50 GiB（Access Point 的上传上限）的文件，会请求 S3 Glacier 的还原，在还原结束之后不会复制到 Access Point。台账变为 `RESTORED_IN_BUCKET`，理由保留在台账的 `restoreNote` 中。恢复的文件在归档用存储桶的 `archiveKey` 中，用 `aws s3 cp s3://<归档用存储桶>/<archiveKey> <保存位置>` 下载（临时副本在 `days` 指定的天数之后消失）。
 
@@ -552,6 +560,8 @@ Iceberg、Delta、Hive 格式的表的数据文件、使用中的数据库文件
 - 停留在 `RESTORED` 而未核对的条目
 - 失败的条目，或者还原的等待超过 `RestoreMaxWaitHours` 的条目（结果的 `failed`）
 - 只恢复到归档用存储桶中的条目（结果的 `restoredInBucketOnly`。包含存储桶、`archiveKey` 和 `s3Uri`）
+
+归档用存储桶中的副本已经消失时，条目的结果为 `FAILED`，台账会附加 `restoreOutcome=FAILED` 和 `restoreError`（`status` 保持 `DELETED`，卷上不会写入任何内容）。`restoreError` 是把 AWS SDK 的错误（`S3.NoSuchKeyException`）原样转成 JSON 的字符串，不是易读的说明文字。它会出现在结果的 `failed` 中，`outcome` 为 `COMPLETED_WITH_ERRORS`（2026-12-08，1 次。在 `EnableArchiveVersioning=false` 的存储桶中，对副本执行 `DeleteObject` 之后用 `Expedited` 恢复）。
 
 超过 50 GiB 的文件的恢复，在 AWS 上确认过 1 次（2026-12-06，ap-northeast-1，51 GiB 的文件，`Standard`）。对已还原的对象的恢复，在 1 分钟内以 `RESTORED_IN_BUCKET` 结束，结果为 `COMPLETED_WITH_ERRORS` 和 `restoredInBucketOnly` 的 S3 URI。用 `aws s3 cp` 从该 URI 复制到 NFS 的卷，用了 420 秒，SHA-256 与原文件一致。
 
@@ -583,7 +593,7 @@ Iceberg、Delta、Hive 格式的表的数据文件、使用中的数据库文件
 `requireApproval` 的默认值是 `true`。省略时，会把清单写入 `manifests/<runId>.json` 并等待人的批准，批准之前不会复制任何内容。要省略批准，用 JSON 的布尔值传入 `"requireApproval": false`。
 
 1. 列出源存储桶（`keys` 用 `HeadObject`），对每个文件，把大小、ETag、存储类别、整体校验和，以及 `file-owner`、`file-group`、`file-permissions`、`file-mtime` 的元数据，以 `INGEST_LISTED` 记入台账。条目带有 `direction: INGEST`
-2. `requireApproval: true` 时，用与归档相同的 `approval` 函数、任务令牌和 SNS 通知来请求批准。批准的有效期是 `ApprovalValidityHours`，签名是 `ApprovalSigning`，两者都使用与归档相同的堆栈参数（没有导入专用的值）。`ApprovalSigning=true` 时，导入的每个文件在复制之前，都要通过与 `delete` 函数相同的验证（签名记录覆盖台账的条目）。不符合的文件为 `NOT_APPROVED`（status 为 `approval signature invalid`），不会被复制。与启动者相同的主体的批准为 `APPROVAL_REFUSED`。被批准的条目变为 `INGEST_APPROVED`。批准被拒绝和超时的情况，以 `REJECTED_OR_TIMED_OUT` 结束，不复制任何内容。为 `false` 时，不等待而直接进入步骤 3
+2. `requireApproval: true` 时，用与归档相同的 `approval` 函数、任务令牌和 SNS 通知来请求批准。批准的有效期是 `ApprovalValidityHours`，签名是 `ApprovalSigning`，两者都使用与归档相同的堆栈参数（没有导入专用的值）。`ApprovalSigning=true` 时，导入的每个文件在复制之前，都要通过与 `delete` 函数相同的验证（签名记录覆盖台账的条目）。不符合的文件不会被复制，该条目的结果为 `outcome: NOT_APPROVED`、`reason: APPROVAL_SIGNATURE_INVALID`（`status` 为 `approval signature invalid`）。这个理由会保留在 Step Functions 的条目输出和结果文件的 `notCopied` 中。台账的条目保持 `INGEST_APPROVED`，不会附加理由的属性（只有批准过期，才会在台账中写入 `notCopiedReason`）。2026-12-08，在批准之后改写台账的 `size`，确认了 1 次。与启动者相同的主体的批准为 `APPROVAL_REFUSED`。被批准的条目变为 `INGEST_APPROVED`。批准被拒绝和超时的情况，以 `REJECTED_OR_TIMED_OUT` 结束，不复制任何内容。为 `false` 时，不等待而直接进入步骤 3
 3. 对每个文件，如果有批准，要确认该条目是当前执行设为 `INGEST_APPROVED` 的，并且批准在有效期之内。Access Point 中已有相同键时，记录 `EXISTS`，不覆盖。有 S3 Glacier 还原等待的文件，在等待之后再次确认这两点，然后复制。还原的等待超过 `ApprovalValidityHours` 时，批准过期，该文件不会被复制（`NOT_APPROVED`）。超过 5 GiB 的文件，在 Fargate 的任务开始写入之前再次确认是否存在相同的键，存在时不写入，把条目设为 `FAILED`
 4. 对 S3 Glacier Flexible Retrieval 和 S3 Glacier Deep Archive 的对象请求 `RestoreObject`，每隔 `RestorePollMinutes` 确认是否完成（与恢复相同）
 5. 超过 50 GiB 的对象不复制到 Access Point，记录 `RESTORED_IN_BUCKET`（保留 `restoreNote` 和 `s3Uri`）。使用者用 `aws s3 cp s3://<源存储桶>/<键> <NFS 的挂载点>` 从存储桶复制
@@ -594,6 +604,8 @@ Iceberg、Delta、Hive 格式的表的数据文件、使用中的数据库文件
 在执行的最后，写入 `manifests/<runId>-result.json`，输出 EMF 的指标（`IngestVerified`、`IngestMismatch`、`IngestExists`、`IngestFailed`、`IngestNotCopied`、`IngestBytesCopied`），发送通知，并删除残留的任务令牌。`outcome` 在全部为 `INGEST_VERIFIED` 或 `EXISTS` 时是 `COMPLETED`，残留其他状态时是 `COMPLETED_WITH_ERRORS`。`INGEST_MISMATCH` 的文件会留在 Access Point 中。这个方向不删除任何内容，所以是否清除，请看结果之后再决定。
 
 导入的条目不会与归档的条目混在一起。条目带有 `direction: INGEST`，状态名（`INGEST_LISTED`、`INGEST_APPROVED`、`INGESTED`、`INGEST_VERIFIED`、`INGEST_MISMATCH`、`EXISTS`）不重叠，也不会变为 `APPROVED`，所以 `delete` 函数不会选择它们。为慎重起见，`delete` 函数会以 `NOT_APPROVED` 拒绝 `direction` 为 `INGEST` 的条目，恢复的选择也会把它们排除。
+
+导入中使用 S3 Glacier 的 `Standard` 以下的取回方式时，要决定还原的等待与批准有效期的关系。S3 Glacier Flexible Retrieval 的 `Standard`，同时请求 4 个 256 KiB 的对象，3 小时 2 分〜3 小时 13 分还原完成（2026-12-08，ap-northeast-1，1 次。AWS 的记载是 3〜5 小时）。`MapConcurrency=1` 时，下一个文件的还原请求，在前一个文件的执行结束之后才发出。5 个文件可以算出约 16〜17.5 小时（是计算，不是观测）。按 AWS 记载的 5 小时一侧是 25 小时，在默认的 `ApprovalValidityHours=24` 下，最后的文件可能变为 `APPROVAL_EXPIRED`。请提高 `MapConcurrency`，或者延长 `ApprovalValidityHours`。这个值是 1 个环境的观测和计算，不是一般规律。等待之后的复制，在 `Standard` 下没有观测（因为在还原完成之后的签名确认中被拒绝。“测量记录”）。`Expedited` 的还原之后的复制走通了（2026-12-08，1 次）。
 
 源对象带有 POSIX 元数据（`file-owner`、`file-group`、`file-permissions`、`file-mtime`。[Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-posix-permissions.html) 和 [FSx for Lustre](https://docs.aws.amazon.com/fsx/latest/LustreGuide/posix-metadata-support.html) 的指南中的格式）时，会对 `INGEST_VERIFIED` 的文件写入与恢复相同形式的 `manifests/<runId>-reapply.sh`。用法与“属性的重新设置”相同。模式只使用低 9 位，不继承 setuid 等。没有元数据时，所有者是 Access Point 的文件系统用户（在这个环境中为 0:1，模式 644，修改时间为复制的时刻）。
 
@@ -606,7 +618,7 @@ aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
 
 | 情形 | 适用的手段 | 手段一侧的条件 |
 |---|---|---|
-| 仅此一次，1,000 个以下，希望留下批准和核对 | 本模式的导入 | 一个堆栈只能有一个源存储桶。键已存在时以 `EXISTS` 保留，不覆盖。即使源对象更新，第 2 次以后的执行也不会反映（不能持续同步）。1,000 个文件的执行耗时没有测量（归档一侧，256 KiB 的文件 1,000 个，`MapConcurrency=1` 为 69 分 10 秒） |
+| 仅此一次，1,000 个以下，希望留下批准和核对 | 本模式的导入 | 一个堆栈只能有一个源存储桶。键已存在时以 `EXISTS` 保留，不覆盖。即使源对象更新，第 2 次以后的执行也不会反映（不用于持续同步）。1,000 个文件的执行耗时，对于 1 KiB 的对象 1,000 个（S3 Standard，`ApprovalSigning=true`，包含批准的等待 13 秒），`MapConcurrency=1` 为 37 分 46 秒，4 为 10 分 7 秒（2026-12-08，各 1 次。其他对象大小和包含还原的情况没有测量。归档一侧，256 KiB 的文件 1,000 个，`MapConcurrency=1` 为 69 分 10 秒） |
 | 需要持续同步、超过 1,000 个的迁移，或者完整继承元数据（包括 ACL） | 用于迁移和复制的 AWS 服务，或者 ONTAP 的功能 | 请在各自的文档中，确认对 FSx for ONTAP 的 S3 Access Points 的支持情况和可继承的元数据后再选择 |
 | 手工操作即可的少量文件 | 用 `aws s3 cp` 等直接复制 | 核对和批准的记录要自己保留 |
 
@@ -667,6 +679,8 @@ aws stepfunctions send-task-failure --task-token "$TOKEN" --error Rejected --cau
 令牌除了在 Parameter Store 中，也包含在 Step Functions 执行的输入（`RequestApproval` 传给 Lambda 函数的负载）中。执行历史（`GetExecutionHistory`）中是否留有令牌，没有确认。如果留有，被允许 `states:GetExecutionHistory` 的主体，不需要 Parameter Store 和 KMS 的权限，就能读取令牌。`states:SendTaskSuccess` 和 `states:SendTaskFailure` 在 IAM 中不能指定资源（[Step Functions 的授权参考](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsstepfunctions.html)，2026-11-26 确认），不能只限定于这个状态机的执行。持有令牌的人可以批准该执行。因此，对不是批准主体的角色，除了 `states:SendTaskSuccess`、`states:SendTaskFailure` 之外，也不要允许 `states:GetExecutionHistory`。
 
 ### 批准者角色与启动者角色的示例
+
+创建有顺序要求。审计用的角色，要在部署之前创建。因为要把它的 ARN 传给 `AuditPrincipalArn`，密钥策略会点名这个 ARN。批准者角色的 `kms:Decrypt` 语句，要在部署之后创建。因为 `Resource` 的 `ApprovalTokenKeyArn` 在部署之后的堆栈输出中。最初版本的语句，可以把 `Resource` 设为 `key/*`（账户的全部 KMS 密钥），用 `kms:ViaService` 的条件来收窄。拿到输出之后，替换为 `ApprovalTokenKeyArn`。在 2026-12-08 的确认中，分别创建了批准者和启动者的角色，在同一个账户的不同会话中承担角色并走通了。
 
 这是批准者角色的 IAM 策略示例。请不要把 `StartExecution` 附加到这个角色上。
 
@@ -735,7 +749,7 @@ aws stepfunctions send-task-failure --task-token "$TOKEN" --error Rejected --cau
 
 `approval` 函数在受理批准时（批准者确认之后，把任何条目设为 `APPROVED` 之前），生成规范化的 JSON 负载（键按升序、没有空白、UTF-8、没有浮点数），并用堆栈的密钥（`ECC_NIST_P256`、`ECDSA_SHA_256`）对其 SHA-256 签名。负载包含 `version`、`runId`、`executionArn`、`approver`、`requestedBy`、`approvedAt`（与写入台账的值相同）、`manifestKey`、`manifestSha256`（已保存清单的字节序列的 SHA-256）、`items`（按键的顺序排列的，与台账中一致的 key、size、ETag、sha256、crc64nvme）和 `prevSignature`。记录 `manifests/<runId>-approval-signed.json` 中包含负载、`payloadSha256`、base64 的 `signature`、`keyId` 和 `signingAlgorithm`。批准的台账各条目附有 `approvalSigKey` 和 `approvalPayloadSha256`。
 
-`prevSignature` 是链的头部，也就是台账条目 `#CHAIN`/`head` 的签名。头部通过以前一个签名为条件的条件更新来推进，所以不会发生同时的 2 个批准指向同一个前一个签名的情况。失败的一方读取新的头部重新签名，最多 10 次，用尽后批准失败，不会把任何内容设为 `APPROVED`。同一个批准的重试（Step Functions 会重试任务），只会把相同执行和相同批准者的记录，当作第一次尝试写入的记录来重用。对同一个 `runId` 执行 `resume` 的执行的批准，不会改写之前的记录，而是作为下一轮的记录 `manifests/<runId>/resume-<n>-approval-signed.json`（`n` 从 2 开始。上限见“中断的删除的修复”）追加到同一条链中。`runId` 中不能使用 `/`，所以其他执行不会写入这个键。
+`prevSignature` 是链的头部，也就是台账条目 `#CHAIN`/`head` 的签名。头部通过以前一个签名为条件的条件更新来推进，所以不会发生同时的 2 个批准指向同一个前一个签名的情况。失败的一方读取新的头部重新签名，最多 10 次，用尽后批准失败，不会把任何内容设为 `APPROVED`。同一个批准的重试（Step Functions 会重试任务），只会把相同执行和相同批准者的记录，当作第一次尝试写入的记录来重用。对同一个 `runId` 执行 `resume` 的执行的批准，不会改写之前的记录，而是作为下一轮的记录 `manifests/<runId>/resume-<n>-approval-signed.json`（`n` 从 2 开始。上限见“中断的删除的修复”）追加到同一条链中。该轮的清单也不会覆盖第一轮的 `manifests/<runId>.json`，而是写入 `manifests/<runId>/resume-<n>.json`（条目的列表在同一位置的 `resume-<n>-items.json`），记录的 `manifestKey` 指向它。`runId` 中不能使用 `/`，所以其他执行不会写入这个键。
 
 | 操作 | 主体 | 强制的机制 |
 |---|---|---|
@@ -749,11 +763,12 @@ aws stepfunctions send-task-failure --task-token "$TOKEN" --error Rejected --cau
 
 ### 签名密钥的保存
 
-签名密钥即使删除堆栈也会保留（`DeletionPolicy: Retain`、`UpdateReplacePolicy: Retain`）。因为密钥一旦消失，就无法用 `kms:Verify` 验证归档用存储桶中残留的签名记录。请了解下面 4 点。
+签名密钥即使删除堆栈也会保留（`DeletionPolicy: Retain`、`UpdateReplacePolicy: Retain`）。因为密钥一旦消失，就无法用 `kms:Verify` 验证归档用存储桶中残留的签名记录。请了解下面 5 点。
 
 - 密钥的月费会持续产生。AWS KMS 的定价是每个密钥每月 1 美元（按小时折算。非对称密钥也是同样的金额）。签名和验证的请求另外计费（[AWS KMS 的定价](https://aws.amazon.com/kms/pricing/)，2026-12-08 确认。单价会变化，请确认区域和日期）。已预约删除的密钥不计费（同一页面）
 - 别名（`alias/<stack>-approval-signing`）会随堆栈一起消失。删除堆栈之前，请记下输出 `ApprovalSigningKeyArn` 中的密钥 ID。删除之后，从 `aws kms list-keys` 的清单中，查找说明为 `Signs the <stack> approval records` 的密钥
-- 把 `ApprovalSigning` 改为 `false` 的更新，密钥也会保留。AWS 的记载是，在堆栈更新使资源脱离堆栈的情况下，`Retain` 也适用（[DeletionPolicy attribute](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-attribute-deletionpolicy.html)，2026-12-08 确认）。本模式没有在实际环境中确认
+- 把 `ApprovalSigning` 改为 `false` 的更新，密钥也会保留。AWS 的记载是，在堆栈更新使资源脱离堆栈的情况下，`Retain` 也适用（[DeletionPolicy attribute](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-attribute-deletionpolicy.html)，2026-12-08 确认）。在实际环境中，`true` → `false` 的更新使别名消失而密钥保留，`false` → `true` 的更新新建了密钥（2026-12-08，1 次。用堆栈事件确认）
+- 把 `ApprovalSigning` 切换为 `true` → `false` → `true` 后，切换之前批准的导入，会全部被拒绝。因为 `delete` 函数和 `ingest` 函数，不是用签名记录的 `keyId`，而是用函数的环境变量中的密钥（堆栈当前的密钥）调用 `kms:Verify`（阅读实现后确认）。在实际环境中，切换之前批准的导入 2 次的全部 10 个文件，以 `NOT_APPROVED`、理由 `APPROVAL_SIGNATURE_INVALID`（`kms:Verify failed: KMSInvalidSignatureException`）被拒绝（2026-12-08）。归档的 `delete` 的拒绝，是阅读同一个验证的代码后推导的，没有在实际环境中观测。请在没有等待批准的执行时切换。切换之后，已批准但尚未执行的导入和删除，要从批准重新开始（归档用 `reconcile` 和 `resume`，导入用新的 `runId`）。能否用旧密钥验证切换之前的记录，没有确认
 - 不再需要时，在批准记录的保存期限结束之后，用 `aws kms schedule-key-deletion --key-id <密钥 ID>` 预约删除
 
 部署之后，请立即获取公钥，放在与归档用存储桶不同的保管位置（审计用账户等）。有了公钥，即使密钥消失之后，也可以用 `tools/verify_approval_chain.py --offline-public-key` 验证。
@@ -764,7 +779,24 @@ aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey
 
 ### 审计工具的运行
 
-`tools/verify_approval_chain.py` 会列出所有 `*-approval-signed.json` 和 `resume` 各轮的键（`<runId>/resume-<n>-approval-signed.json`），按 `approvedAt` 的顺序排列，验证每个签名，确认各 `prevSignature` 与前一个记录的签名相等，以及最后的签名与台账链的头部相等，并根据当前保存的清单重新计算 `manifestSha256`。每个记录输出 `OK` 或 `BREAK` 的 1 行，只要有 1 个损坏，就以退出代码 1 结束。需要归档用存储桶的 `s3:GetObject` 和 `s3:ListBucket`、台账的 `dynamodb:GetItem`，以及 `kms:Verify`（附加 `--offline-public-key` 时不需要）。
+`tools/verify_approval_chain.py` 会列出所有 `*-approval-signed.json` 和 `resume` 各轮的键（`<runId>/resume-<n>-approval-signed.json`），按链的顺序（各记录把前一个签名作为 `prevSignature` 的顺序。头部是 `prevSignature` 为空的记录）遍历。它不按 `approvedAt` 的顺序排列。同时的批准是先取得 `approvedAt`，再以条件更新链的头部，所以相差数毫秒的 2 个批准，可能以与时间相反的顺序连接。没能遍历到的记录（分叉、缺失、被改写的 `prevSignature`），按时间顺序追加在最后，并报告 `prevSignature` 的 `BREAK`。对每个记录确认下面的内容。
+
+- 签名可以验证
+- `prevSignature` 与前一个记录的签名相等
+- 最后的签名与台账链的头部相等
+- 根据记录的 `manifestKey` 所指的清单重新计算的 `manifestSha256`，与记录相等。第一轮是 `manifests/<runId>.json`，`resume` 的轮是 `manifests/<runId>/resume-<n>.json`。每一轮与自己的清单核对，所以 `resume` 时不会出现前一轮的 `BREAK`
+- 对于记录列出的文件，台账条目的大小、ETag 和校验和，与签名时的值相等。台账条目消失、缺少大小或 ETag、值不同，都是 `BREAK`。在之后的轮中重新批准的条目，与之后的轮的记录比较。不属于任何记录的条目也是 `BREAK`。`approvedBy`、`approvedAt`、执行的 ARN、`requestedBy`、`reference`，本审计工具不比较（`delete` 函数会比较）
+
+每个记录输出 `OK` 或 `BREAK` 的 1 行，只要有 1 个损坏，就以退出代码 1 结束。需要归档用存储桶的 `s3:GetObject` 和 `s3:ListBucket`、台账的 `dynamodb:GetItem`（记录列出的每个文件 1 次。1,000 个文件就是 1,000 次），以及 `kms:Verify`（附加 `--offline-public-key` 时不需要）。
+
+输出的读法如下（输出的文字是 `tools/verify_approval_chain.py` 的内容）。
+
+| 输出 | 含义 | 查看的内容 |
+|---|---|---|
+| `OK    <runId> <批准时刻> approver=... files=<件数>`（每个记录），以及最后的 `OK    chain head matches the last record (<N> records)` | 所有记录的签名、链、清单、台账的值都一致，最后的签名与链的头部相等 | 无 |
+| `BREAK <runId> ...: manifest differs from manifestSha256` | 记录所指的清单，与批准时不同 | 该清单被改写或替换。但是，在加入把清单按轮分开的变更之前执行过 `resume` 的执行，第一轮的记录会指向被覆盖之后的清单，出现这个 `BREAK`。该记录无法恢复被覆盖的第一轮的清单，所以无法修复 |
+| `BREAK <runId> ...: prevSignature is not the signature of the record before it` | 按链的顺序，没有指向前一个记录的签名 | 记录的缺失、替换、分叉。在按链的顺序遍历的版本中，仅凭相差数毫秒的并行批准不会出现 |
+| 台账的值的 `BREAK`（没有条目、缺少大小或 ETag、值不同、不属于任何记录的条目） | 批准之后，台账的条目被改写 | 台账的条目，以及签名的记录 |
 
 ```bash
 python3 tools/verify_approval_chain.py \
@@ -785,7 +817,7 @@ python3 tools/verify_approval_chain.py \
 
 ### 签名验证失败时
 
-`kms:Verify`、签名记录的读取和 `states:DescribeExecution` 暂时失败时（限流、5xx），不尝试删除，而是重试（从 10 秒开始成倍增加，最多 5 次）。重试用尽的文件会保持 `APPROVED`，`FilesStuckDeletingAlarm` 会触发。这与签名不一致时（没有记录、被改写）的 `NOT_APPROVED`（status 为 `approval signature invalid`）是有区别的。后者会在条目上标记 `approvalCheck=INVALID`，计入结果文件的 `approvalSignatureInvalid` 和指标 `ApprovalSignatureInvalid`，并触发 `ApprovalSignatureInvalidAlarm`。这个告警触发时，在 `resume` 之前运行 `tools/verify_approval_chain.py`。
+`kms:Verify`、签名记录的读取和 `states:DescribeExecution` 暂时失败时（限流、5xx），不尝试删除，而是重试（从 10 秒开始成倍增加，最多 5 次）。重试用尽的文件会保持 `APPROVED`，`FilesStuckDeletingAlarm` 会触发。这与签名不一致时（没有记录、被改写）的 `NOT_APPROVED`（status 为 `approval signature invalid`）是有区别的。后者会在条目上标记 `approvalCheck=INVALID`，计入结果文件的 `approvalSignatureInvalid` 和指标 `ApprovalSignatureInvalid`，并触发 `ApprovalSignatureInvalidAlarm`。这个告警触发时，在 `resume` 之前运行 `tools/verify_approval_chain.py`。导入的条目不会标记 `approvalCheck=INVALID`（标记的只有 `delete`）。导入中签名不一致的条目，不会触发 `ApprovalSignatureInvalidAlarm`（这是从实现推导的记述，没有在实际环境中观测到告警不触发）。导入的失败，用结果的 `notCopied` 和 `IngestNotCopiedAlarm` 查看。切换 `ApprovalSigning` 之后，切换之前批准的条目，全部以这种形式被拒绝（[签名密钥的保存](#签名密钥的保存)）。台账的条目保持 `INGEST_APPROVED`，不附加理由，所以原因要从执行输出和 `ingest` 函数的日志（`kms:Verify failed`）中读取。
 
 ### 无法检测的内容
 
@@ -863,18 +895,20 @@ aws ecr describe-images --repository-name <仓库> --image-ids imageTag=<tag> \
 | ONTAP 管理端点的证书验证 | 读取 `OntapVerifySsl` 的值。为 `false` 时，确认 `OntapRestSecurityGroup` 的出站目标 | 为 `false` 期间，出站只有 ONTAP 管理端点的 443，以及通往 AWS 服务的路径。验证证书的配置（`true`）在目前的部署中不能使用（函数会读取环境变量 `ONTAP_CA_CERT_PATH` 的证书，但模板中没有传递证书的设置。未测量。理由：技术上尚未着手） | 收窄出站。需要验证时，加入把证书传给函数的变更，并先确认用 FSx for ONTAP 的证书能否通过 |
 | 对 ONTAP 管理端点的入站许可 | 用 `aws cloudformation describe-stack-resources --stack-name <stack> --logical-resource-id OntapRestSecurityGroup --query 'StackResources[0].PhysicalResourceId'` 获取 ID，并确认 FSx for ONTAP 网络接口的安全组的入站规则中，有来自该 ID 的 443 | 存在入站规则。`selection=ATIME` 的 dry run（`maxFiles` 为 1）可以通过 | 添加规则。在因超时而失败期间，不要继续重新执行（不要增加 ONTAP 一侧认证失败的次数） |
 | 网络路径 | 按照[网络的前提](#网络的前提)，确认 `ontap_rest` 和 Fargate 可以到达的目标。没有把 `ontap_rest` 放在公有子网中 | 把 `maxFiles` 设为 1 的 `selection=ATIME` 的 dry run，以及包含 1 个超过 5 GiB 的文件的 dry run 可以通过 | 添加路径（NAT 或 VPC 终端节点）。公有子网中的 Lambda 无法访问外部 |
+| 归档用存储桶的版本控制 | `aws s3api get-bucket-versioning --bucket <ArchiveBucketName>` | `EnableArchiveVersioning=true` 时为 `Enabled`，`false`（默认）时为 `Suspended`（2026-12-08，`false` 时 1 次）。在 `Suspended` 的存储桶中，`DeleteObject` 会加上不保留前一个版本的 `null` 的删除标记 | 希望能从覆盖和删除中恢复签名记录和副本时，设为 `EnableArchiveVersioning=true` 并更新 |
 
 #### 批准、删除、恢复
 
 | 项目 | 确认方法 | 期望的结果 | 失败时的处理 |
 |---|---|---|---|
 | 第一次执行的输入 | 在输入中写入 `storageClass`。把 `maxFiles` 设为 20。不写 `dryRun` | 台账中 `archiveKey` 的对象，其 `aws s3api head-object --bucket <ArchiveBucketName> --key <archiveKey> --query StorageClass` 与所选的类别一致 | 如果以不同的类别复制了，该副本会保留最短保管期限的费用。删除后，用新的 `runId` 重新执行 |
-| 通知邮件的订阅 | `aws sns list-subscriptions-by-topic --topic-arn <NotificationTopicArn> --query 'Subscriptions[].SubscriptionArn'` | 没有 `PendingConfirmation`。可以收到 dry run 的批准请求邮件 | 点击订阅的确认链接。收不到时，确认垃圾邮件的分拣，以及目标是共享的目标 |
+| 通知邮件的订阅 | `aws sns list-subscriptions-by-topic --topic-arn <NotificationTopicArn> --query 'Subscriptions[].SubscriptionArn'` | 没有 `PendingConfirmation`。可以收到 dry run 的批准请求邮件。在收不到邮件的试用堆栈中，`PendingConfirmation` 会保留，批准通过 Parameter Store 的令牌走通（2026-12-08，1 次） | 点击订阅的确认链接。收不到时，确认垃圾邮件的分拣，以及目标是共享的目标。正式环境中，使用可以收到邮件的共享目标 |
 | 等待批准的告警设置 | `aws cloudformation describe-stacks --stack-name <stack> --query "Stacks[0].Parameters[?starts_with(ParameterKey, 'Approval')].[ParameterKey,ParameterValue]"` | `ApprovalAlarmHours` 小于 `ApprovalTimeoutHours`（默认为 24 和 72） | `ApprovalAlarmHours` 在 `ApprovalTimeoutHours` 以上时，在等待批准因超时而结束之前，告警不会触发。调小 `ApprovalAlarmHours` 并更新 |
 | 拒绝自我批准 | 用与启动者相同的主体批准（`send-task-success`） | 以 `APPROVAL_REFUSED` 结束，没有任何条目变为 `DELETED` | 确认 `RequireSeparateApprover` 是否为 `true` |
 | 等待批准期间的改写 | 不是 dry run，而是在测试用的卷上，在批准之前通过 NFS 改写 1 个文件 | 批准之后，该文件以 `CHANGED` 保留 | 确认台账的 `etag` 和 `size`，并读取 `delete` 函数的日志 |
-| 恢复的完整运行 | 删除小文件，然后执行 `restore` | `RESTORE_VERIFIED`，写入 `reapply.sh`。耗时接近所选类别和 `tier` 的实测（恢复一节） | 在[还原等待的间隔](#还原等待的间隔)中确认恢复的等待设置 |
-| 签名的验证与公钥的保存 | `python3 tools/verify_approval_chain.py --bucket <ArchiveBucketName> --table <LedgerTableName> --key-id alias/<stack>-approval-signing`、`aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey --output text > approval-key.b64` | 所有记录都是 `OK`。公钥文件已保存在堆栈之外 | `BREAK` 表示台账或记录被改写。参见[故障时的处理](#故障时的处理)的“怀疑批准者或启动者的凭据泄露” |
+| dry run 之后的 `selection=ATIME` | 在 `selection=ATIME` 的 dry run（`olderThanDays` 为 1 以上）之后，用相同的输入再运行一次 `selection=ATIME`。卷的设置，用 `GET /api/private/cli/volume?volume=<卷名>&fields=atime_update,atime_update_period`（ONTAP REST）读取 | 第 2 次为 0 个（在 `atime_update=true`、`atime_update_period=0` 的卷上，3 次中 3 次。所读文件的 atime 变成当前时间）。新的 atime 出现在 ONTAP 的文件列表中，要有延迟：读取之后晚于 7 秒、在 28 秒以内 | 希望在正式运行中选中相同的候选时，设为 `selection=MTIME`。在 dry run 之后恢复 atime 之后立即的选择，可能为 0 个，2 次观测无法解释（8 秒之后和 80 秒之后被选中） |
+| 恢复的完整运行 | 删除小文件，然后执行 `restore`。接着，用测试用的文件，进行向 Access Point 写入相同的键的其他内容之后再恢复的对照，以及删除归档用存储桶中的副本之后再恢复的对照 | `RESTORE_VERIFIED`，写入 `reapply.sh` 和 `manifests/<runId>-restore-<restoreRunId>-result.json`。耗时接近所选类别和 `tier` 的实测（恢复一节）。有相同的键时，条目为 `EXISTS`，卷上的文件保持所写入的内容。没有副本时，条目为 `FAILED`（`S3.NoSuchKeyException`），`outcome` 为 `COMPLETED_WITH_ERRORS`，台账保持 `DELETED`，并带有 `restoreOutcome=FAILED` 和 `restoreError`（2026-12-08，各 1 次。此时 `EXISTS` 的理由只在执行输出中） | 在[还原等待的间隔](#还原等待的间隔)中确认恢复的等待设置。没有结果文件时，确认堆栈是否是写入结果文件的版本 |
+| 签名的验证与公钥的保存 | `python3 tools/verify_approval_chain.py --bucket <ArchiveBucketName> --table <LedgerTableName> --key-id alias/<stack>-approval-signing`（用已安装 `boto3` 的 Python 运行）、`aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey --output text > approval-key.b64` | 所有记录都是 `OK`，最后一行是 `OK    chain head matches the last record (<N> records)`。`resume` 的轮，也与该轮的清单核对并为 `OK`（2026-12-08 的实际环境中，在 `resume` 之前的版本中第一轮出现 `BREAK`，相差数毫秒的并行批准出现了 3 个 `BREAK`，两者都已修复。修复后的版本只有单元测试）。公钥文件已保存在堆栈之外 | `BREAK` 表示台账或记录被改写。参见[故障时的处理](#故障时的处理)的“怀疑批准者或启动者的凭据泄露” |
 
 #### 监控与停止
 
@@ -891,7 +925,8 @@ aws ecr describe-images --repository-name <仓库> --image-ids imageTag=<tag> \
 |---|---|---|---|
 | Lambda 的并发执行数 | `aws lambda get-account-settings --query 'AccountLimit'` | `UnreservedConcurrentExecutions` 是 `MapConcurrency` 的数倍 | `Lambda.TooManyRequestsException` 持续出现时，条目会变为 `FAILED`。调低 `MapConcurrency`，或者通过 Service Quotas 申请提高 |
 | `MapConcurrency` | 按照[并行度的决定方法](#并行度的决定方法)确定起点，并在执行期间查看 FSx for ONTAP 的 `NetworkThroughputUtilization` 和业务客户端的延迟 | 使用率的最大值在 58% 以下，客户端的 p99 在执行前的 2 倍以内 | 把 `MapConcurrency` 调低 1 |
-| 恢复的轮询间隔 | 相对于 `RestoreMaxWaitHours`，`RestorePollMinutes` 在[还原等待的间隔](#还原等待的间隔)的表中的值以上 | 在表中的值以上。用 `aws stepfunctions get-execution-history --execution-arn <子执行的 ARN> --reverse-order --max-items 1 --query 'events[0].id'`，分别在第 1 次和第 2 次轮询之后读取，取 1 次轮询的实际事件数之差 | 如果大于 14，重新计算表中的最小值 |
+| 恢复的轮询间隔 | 相对于 `RestoreMaxWaitHours`，`RestorePollMinutes` 在[还原等待的间隔](#还原等待的间隔)的表中的值以上 | 在表中的值以上。在有 `Rules` 的版本中，不足的组合（1 分钟和 24 小时以上等），在更新的时点被拒绝（`Rules` 的评估在 CloudFormation 本体中没有确认。先用变更集各试 1 次会被拒绝的组合 `1` 和 `72`，以及会被接受的组合 `4` 和 `72`）。在没有 `Rules` 的版本中，更新可以通过，最初的恢复会以 `InvalidConfiguration` 失败（2026-12-08，1 次）。用 `aws stepfunctions get-execution-history --execution-arn <子执行的 ARN> --reverse-order --max-items 1 --query 'events[0].id'`，分别在第 1 次和第 2 次轮询之后读取，取 1 次轮询的实际事件数之差 | 如果大于 14，重新计算表中的最小值 |
+| 导入的还原等待与批准有效期 | 导入中使用 S3 Glacier 的 `Standard` 以下的取回方式时，计算（文件数 ÷ `MapConcurrency`，向上取整）× 还原所需时间，是否小于 `ApprovalValidityHours`。`MapConcurrency=1` 时，为文件数 × 还原所需时间 | 计算结果比 `ApprovalValidityHours` 短。参考：S3 Glacier Flexible Retrieval 的 `Standard`，同时请求 4 个文件，为 3 小时 2 分〜3 小时 13 分（2026-12-08，1 次）。以 `MapConcurrency=1` 导入 5 个文件的话，可以算出约 16〜17.5 小时（是计算，不是观测）。这个值是 1 个环境的，不是一般规律。没有观测 `Standard` 的还原之后的复制 | 计算超过 `ApprovalValidityHours` 时，提高 `MapConcurrency`，或者延长 `ApprovalValidityHours`。超过而被拒绝的条目，会出现在 `approvalExpired` 中（还原的费用已经付出） |
 | 规模与所需时间 | 在[规模与所需时间](#规模与所需时间)中，根据数量估算所需时间和状态转换的费用 | 一次执行的数量，是批准者可以确认清单的数量，并且在预定的时间段内完成 | 用 `prefix` 分开，确定 `maxFiles` 后重复执行 |
 | 保留期限的决定 | 与管理记录的人一起，决定台账、`manifests/`、dry run 的副本和日志的保留期限 | 文档中写明了决定的期限，以及到期之后的删除方式 | 在决定之前，不要删除台账和 `manifests/` |
 
@@ -901,6 +936,7 @@ aws ecr describe-images --repository-name <仓库> --image-ids imageTag=<tag> \
 |---|---|---|---|
 | 更新前的变更集确认 | 在 `sam deploy` 的变更集确认（`confirm_changeset = true`）中，读取 `aws cloudformation describe-change-set --change-set-name <名称> --stack-name <stack> --query "Changes[?ResourceChange.Replacement=='True'].ResourceChange.[LogicalResourceId,ResourceType]"` | 存储桶、台账表和 KMS 密钥没有被替换 | 有替换时，不要执行。确认[部署后不更改的参数](#部署后不更改的参数) |
 | 部署后不更改的参数 | [部署后不更改的参数](#部署后不更改的参数)，以及没有等待批准的执行（`aws stepfunctions list-executions --state-machine-arn <ArchiveStateMachineArn> --status-filter RUNNING`） | 没有正在运行的执行 | 等待执行结束。要停止时，参见[故障时的处理](#故障时的处理) |
+| `ApprovalSigning` 的切换 | 切换之前，用 `aws stepfunctions list-executions --state-machine-arn <ArchiveStateMachineArn> --status-filter RUNNING`，以及台账中没有 `APPROVED`、`INGEST_APPROVED` 的条目，来确认（导入时也要确认 `<IngestStateMachineArn>`） | 没有等待批准的执行，也没有已批准但尚未执行的条目。切换之后会新建签名密钥，切换之前批准的导入全部被 `APPROVAL_SIGNATURE_INVALID` 拒绝（导入 2 次的全部 10 个文件，2026-12-08）。归档的删除是从实现推导的，没有在实际环境中观测 | 切换之后，已批准但尚未执行的导入和删除，要从批准重新开始。能否用旧密钥验证切换之前的记录，没有确认 |
 | 撤除前的保存 | 公钥（[签名密钥的保存](#签名密钥的保存)）、台账的导出、`manifests/` 的副本、Step Functions 执行历史的导出（结束 90 天之后无法获取） | 导出的文件在堆栈之外 | 保存之后再执行 `aws cloudformation delete-stack` |
 | Lambda 运行时的期限 | `python3.13` 的预定废弃日期是 2029-06-30（[AWS 的记载](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html)，2026-12-08 确认。这是预定日期，可能变化） | 在期限的 6 个月之前，有更新的计划 | 把 `template.yaml` 的 `Runtime` 换成新的版本，并通过 `tests/` 和 dry run |
 | 文件系统的维护时间 | `aws fsx describe-file-systems --query 'FileSystems[].[FileSystemId,OntapConfiguration.WeeklyMaintenanceStartTime]'` | 与执行的时间段不重叠（重叠时的行为未测量。理由：无法有意触发） | 错开时间段 |
@@ -915,7 +951,7 @@ aws ecr describe-images --repository-name <仓库> --image-ids imageTag=<tag> \
 | 执行失败的通知（`ArchiveExecutionsFailedAlarm`、`RestoreExecutionsFailedAlarm`、失败的 EventBridge 规则的邮件） | `aws stepfunctions list-executions --state-machine-arn <ArchiveStateMachineArn> --status-filter FAILED --max-items 5`、`aws stepfunctions get-execution-history --execution-arn <执行的 ARN> --reverse-order --max-items 20` | 末尾的 `ExecutionFailed` 的 `error` 和 `cause`。在批准之前失败的执行，没有删除任何内容 | 输入的错误（已使用的 `runId`、`dryRun` 的字符串），修正后用新的 `runId` 执行。权限的错误，读取 `delete` 等函数的日志 `/aws/lambda/<stack>-<函数名>`。批准之后失败时，进入“删除的滞留”一行 |
 | 等待批准的告警（`ApprovalPendingAlarm`、`WatchdogHeartbeatAlarm`） | `aws ssm describe-parameters --parameter-filters Key=Path,Option=Recursive,Values=/<stack>/approvals --query 'Parameters[].[Name,LastModifiedDate]'`、`aws sns list-subscriptions-by-topic --topic-arn <NotificationTopicArn>` | 正在等待的 `runId` 及其经过的时间。如果订阅是 `PendingConfirmation`，说明邮件没有送达 | 通知批准者。不批准时，拒绝（`aws stepfunctions send-task-failure`），或者等待在 `ApprovalTimeoutHours` 时结束。无论哪种，都不会删除任何内容。`WatchdogHeartbeatAlarm` 时，确认 `/aws/lambda/<stack>-watchdog` 的日志和调度规则 |
 | 删除的滞留（`FilesStuckDeletingAlarm`） | 用台账的查询（“中断的删除的修复”中的台账查询），读取残留 `DELETING` 和 `APPROVED` 的条目 | 残留的键和 `status`。结果 JSON 的 `stuckDeleting` 和 `notDeleted` | 对同一个 `runId` 附加 `"resume": true`，启动归档的状态机（“中断的删除的修复”）。`reconcile` 会整理，对残留的文件再次请求批准 |
-| 导入中没有被复制的条目（`IngestFailedAlarm`、`IngestNotCopiedAlarm`） | 导入结果 JSON（`manifests/<runId>-result.json`）的 `approvalExpired` 和 `notCopied`，以及台账中 `FAILED` 条目的 `reason` | 批准过期的条目会出现在 `approvalExpired` 中，台账的 `notCopiedReason` 为 `APPROVAL_EXPIRED`。签名不一致的条目为 `NOT_APPROVED`（status 为 `approval signature invalid`）。没有删除任何内容 | 批准过期时，调高 `ApprovalValidityHours`，或者把导入的 `tier` 设为 `Standard`，然后重新导入（还原的费用已经付出）。`FAILED` 的话，读取台账的 `reason` 和 `ingest` 函数的日志 |
+| 导入中没有被复制的条目（`IngestFailedAlarm`、`IngestNotCopiedAlarm`） | 导入结果 JSON（`manifests/<runId>-result.json`）的 `approvalExpired` 和 `notCopied`，以及台账中 `FAILED` 条目的 `reason` | 批准过期的条目会出现在 `approvalExpired` 中，台账的 `notCopiedReason` 为 `APPROVAL_EXPIRED`。签名不一致的条目，条目的结果为 `NOT_APPROVED`（`reason` 为 `APPROVAL_SIGNATURE_INVALID`），记入结果的 `notCopied`。台账保持 `INGEST_APPROVED`，不附加理由。没有删除任何内容 | 批准过期时，调高 `ApprovalValidityHours`，或者把导入的 `tier` 设为 `Standard`，然后重新导入（还原的费用已经付出）。`FAILED` 的话，读取台账的 `reason` 和 `ingest` 函数的日志 |
 | 副本的不一致（`FilesMismatchAlarm`） | 读取台账中 `MISMATCH` 的条目，并用 `aws s3api head-object --bucket <ArchiveBucketName> --key <archiveKey> --checksum-mode ENABLED` 读取副本的校验和 | 原文件没有被删除（`MISMATCH` 会被排除在删除对象之外）。台账的值与存储桶的值不同 | 不能使用同一个 `runId`。查明原因（改写、传输的失败），用新的 `runId` 重新执行。不一致的副本，在确认最短保管期限之后删除 |
 | 恢复的不一致（`RestoreMismatchAlarm`） | 读取台账中 `RESTORE_MISMATCH` 的条目 | Access Point 中的副本与台账不一致 | 确认归档用存储桶中的副本是正确的，附加 `"retryMismatched": true` 执行恢复（会覆盖 Access Point 中不一致的副本） |
 | 失败的条目（`FilesFailedAlarm`） | 读取台账中 `FAILED` 的条目，并读取台账的 `reason` 和相应函数的日志 | 失败的阶段（复制、哈希计算、删除）和理由。如果是限流，则是 `Lambda.TooManyRequestsException` | 限流时，调低 `MapConcurrency`。权限问题，确认 `AccessDenied` 的主体和操作。重新执行用新的 `runId` |
@@ -956,7 +992,11 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
   --input '{"runId": "<runId>", "olderThanDays": 0, "resume": true, "dryRun": false, "requestedBy": "<your IAM principal ARN>"}'
 ```
 
-`ApprovalSigning=true`（默认）时，也可以对同一个 `runId` 使用 `"resume": true`。`resume` 的批准不会改写最初的签名记录（`manifests/<runId>-approval-signed.json`），而是作为下一轮的记录，追加到 `manifests/<runId>/resume-<n>-approval-signed.json`（`n` 从 2 开始）。之前的记录会保留，并接在同一条签名链上。同一个 `runId` 的批准最多 50 次。超过时，用新的 `runId` 重新选择。这个行为只用单元测试（moto）确认过，没有在实际环境中确认。
+`ApprovalSigning=true`（默认）时，也可以对同一个 `runId` 使用 `"resume": true`。`resume` 的批准不会改写最初的签名记录（`manifests/<runId>-approval-signed.json`），而是作为下一轮的记录，追加到 `manifests/<runId>/resume-<n>-approval-signed.json`（`n` 从 2 开始）。之前的记录会保留，并接在同一条签名链上。同一个 `runId` 的批准最多 50 次。超过时，用新的 `runId` 重新选择。
+
+重新开始的轮是新的批准的对象。该轮的清单不会改写第一轮的 `manifests/<runId>.json`，而是写入 `manifests/<runId>/resume-<n>.json`（条目的列表是 `resume-<n>-items.json`）。第一次批准所签名的清单不会改变。新的批准以什么为对象，打开 `manifests/<runId>/resume-<n>.json` 确认。批准请求的通知，用 `Manifest: s3://.../<manifestKey>` 显示该轮的键。`tools/verify_approval_chain.py` 把每个记录，与该记录的 `manifestKey` 所指的清单核对。不使用批准签名时（`ApprovalSigning=false`），没有需要保护的记录，所以轮保持为 1，清单与以前一样被覆盖。
+
+确认的范围如下。带签名的 `resume`（2026-12-08，15 个文件，`MapConcurrency=1`）在实际环境中走通了。删除 2 个之后停止执行，用同一个 `runId` 加上 `"resume": true` 启动，`reconcile` 把剩下的 13 个恢复为 `VERIFIED`，写入了新的批准记录 `manifests/a4/resume-2-approval-signed.json`（13 个），15 个全部变为 `DELETED`（1 次）。该版本中，`resume` 用 13 个文件的清单覆盖了 `manifests/<runId>.json`，所以审计工具对第一轮的记录输出了 `manifest differs from manifestSha256` 的 `BREAK`（退出代码 1。链的连接和头部一致），为了修复这一点，改为按轮分开的清单。按轮分开的清单这一变更，只用单元测试（moto）确认过，没有在实际环境中确认。
 
 需要把 `DELETING` 状态的文件恢复时，由恢复的状态机从归档用存储桶的副本恢复。
 
@@ -996,7 +1036,7 @@ aws stepfunctions list-executions --state-machine-arn <ArchiveStateMachineArn> -
 |---|---|---|
 | `ArchiveBucketName`、`ArchivePrefix` | 只有新值的存储桶或前缀会被允许用于恢复的 IAM，用旧值复制的条目将无法恢复。批准之后更改，尚未删除的条目的删除也会以 `NOT_VERIFIED` 被拒绝（因为删除之前的确认，会根据当前的设置组装存储桶和键）。更改存储桶名称时，会创建新的存储桶，原来的存储桶保留（`UpdateReplacePolicy: Retain`） | 不要更改。需要其他位置时，用另一个堆栈名称创建堆栈，原来的堆栈为了恢复而保留 |
 | `AccessPointAlias`、`AccessPointArn` | 函数的环境变量和 IAM 会被替换。等待批准的执行，会尝试对新的 Access Point 执行删除 | 没有正在运行的执行和等待批准的执行时 |
-| `ApprovalSigning` | `true` → `false`：删除之前的签名验证消失。`false` → `true`：没有签名记录的 `APPROVED` 条目不会被删除（`NOT_APPROVED`）。无论哪种情况，签名密钥都会保留 | 没有正在运行的执行，也没有 `APPROVED` 的条目时 |
+| `ApprovalSigning` | `true` → `false`：删除之前的签名验证消失。`false` → `true`：没有签名记录的 `APPROVED` 条目不会被删除（`NOT_APPROVED`）。无论哪种情况，签名密钥都会保留。`false` → `true` 会新建密钥，`true` → `false` → `true` 切换后，切换之前批准的条目全部被 `APPROVAL_SIGNATURE_INVALID` 拒绝（导入 2 次的全部 10 个文件中观测到。2026-12-08。归档的删除是从实现推导的） | 没有正在运行的执行，也没有 `APPROVED` 和 `INGEST_APPROVED` 的条目时。切换之后，已批准但尚未执行的导入和删除，要从批准重新开始 |
 | `RequireSeparateApprover` | 设为 `false` 时，启动者与批准者的比较消失 | 由另一个人批准了该变更时 |
 | `ApprovalTimeoutHours` | `watchdog` 会删除比“新值加 1 小时”更早的令牌。调低该值时，等待批准的执行的令牌会先消失 | 没有等待批准的执行时 |
 | `ApprovalValidityHours` | 从下一次 `delete` 调用开始，用新的有效期判定 | 没有残留的 `APPROVED` 条目时 |
@@ -1167,7 +1207,7 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 - 默认不选择超过 50 GiB 的文件。用 `allowOversize: true` 包含时，恢复会请求 S3 Glacier 的还原，但不会复制到 Access Point，台账变为 `RESTORED_IN_BUCKET`。要从存储桶的键直接下载
 - `requestedBy` 和 `approver` 是申报的值。以主体为单位的分离，请用 IAM 和 CloudTrail 确认
 - 导入在 1 个堆栈中只以 1 个源存储桶为对象（`IngestSourceBucketName`）。一次执行最多 1,000 个，清单的 `HeadObject` 由 1 个 Lambda 完成。没有继续中断的执行的机制，再次导入相同内容时要使用新的 `runId`。已复制的键会变为 `EXISTS`
-- 导入中没有测量的内容。理由的分类：技术上困难，或者不在这次确认的范围内。复制的内容与源不同时的 `INGEST_MISMATCH`（只有单元测试。没有有意破坏的手段）、SSE-KMS 的源存储桶、在 S3 Glacier Deep Archive 上使用 `Standard`、`Bulk` 导入、1,000 个文件的执行和 `MapConcurrency` 的更改、对导入批准记录执行 `tools/verify_approval_chain.py` 的签名验证（用于确认的主体不是 `AuditPrincipalArn`。链头部的一致已确认）、`ApprovalSigning=false` 时的导入
+- 导入中没有测量的内容。理由的分类：技术上困难，或者不在这次确认的范围内。SSE-KMS 的源存储桶，在 S3 Glacier Deep Archive 上使用 `Standard`、`Bulk` 导入。S3 Glacier Flexible Retrieval 的 `Standard` 还原完成之后的复制（测量了还原完成之前的时间，复制被签名确认拒绝），以及超过批准有效期的自然等待下的 `APPROVAL_EXPIRED`。2026-12-07 的确认中没有测量的下面 4 项，已在 2026-12-08 测量（“变更后版本的实际环境确认”）。复制的内容与源不同时的 `INGEST_MISMATCH`（并行运行改写复制目标 Access Point 的键的处理来重现）、1,000 个文件的执行和 `MapConcurrency` 的更改、对导入批准记录执行 `tools/verify_approval_chain.py` 的验证、`ApprovalSigning=false` 时的导入
 - 在不覆盖的确认与写入之间，仍留有空窗。因为 FSx for ONTAP 的 S3 Access Points 不支持条件写入（FSx for ONTAP User Guide 的“Access point compatibility”的 Limitations，2026-12-08 确认），所以在确认之后、写入完成之前，如果创建了同名的文件，就会被覆盖。空窗在阈值（默认 5 GiB）以下的文件中，是从确认到 `CopyObject` 完成为止。对于超过的文件，是从 Fargate 任务的确认到分段复制完成为止。空窗的长度没有测量。在恢复之前先创建卷的快照，就可以从快照恢复被覆盖之前的内容
 - 删除之前的确认的空窗：Access Point 的 `DeleteObject` 不支持条件删除，所以在用 `HeadObject` 确认之后到删除之前被改写，也检测不出来。这个空窗相当于 1 次 API 调用的往返
 - 恢复和导入不会恢复 NTFS 的 ACL 和所有者（“属性的重新设置”）
@@ -1175,10 +1215,10 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 
 ## 测量记录
 
-本模式的运行，通过单元测试和 AWS 上的实际环境确认进行了验证。实际环境的确认，从 2026-11-24 到 2026-12-07，在 ap-northeast-1 的 FSx for ONTAP（ONTAP 9.19.1P4D1）上进行，各项目均为 1 次。除非特别注明，文件系统是第 1 代 `SINGLE_AZ_1`（128 MBps）。第 2 代的 `MULTI_AZ_2`（384 MBps）只使用了 1 次。加入 AD 的 SVM 也只有 1 次。作为对照，创建在与未加入 AD 的 SVM 相同的文件系统（第 1 代）上（“在实际环境的运行中确认的行为”的 Active Directory 一项）。结论是：(1) 复制、核对、批准、删除、恢复、导入的流程走通了；(2) 没有批准的删除、副本核对的不一致、等待批准期间的改写，都没有删除文件；(3) 没有测量的范围，写在“没有确认的内容”和“限制与未确认事项”中。需要数值依据时，请展开下面的折叠部分。
+本模式的运行，通过单元测试和 AWS 上的实际环境确认进行了验证。实际环境的确认，从 2026-11-24 到 2026-12-08（UTC。按日本时间到 12-09 凌晨），在 ap-northeast-1 的 FSx for ONTAP（ONTAP 9.19.1P4D1。只有 2026-12-08 的确认没有记录版本）上进行，各项目均为 1 次。除非特别注明，文件系统是第 1 代 `SINGLE_AZ_1`（128 MBps）。第 2 代的 `MULTI_AZ_2`（384 MBps）只使用了 1 次。加入 AD 的 SVM 也只有 1 次。作为对照，创建在与未加入 AD 的 SVM 相同的文件系统（第 1 代）上（“在实际环境的运行中确认的行为”的 Active Directory 一项）。结论是：(1) 复制、核对、批准、删除、恢复、导入的流程走通了；(2) 没有批准的删除、副本核对的不一致、等待批准期间的改写，都没有删除文件；(3) 没有测量的范围，写在“没有确认的内容”和“限制与未确认事项”中。需要数值依据时，请展开下面的折叠部分。
 
 <details>
-<summary>确认的清单、各步骤的结果、使用量、在实际环境中确认的行为、签名与导入的确认结果（约 200 行）</summary>
+<summary>确认的清单、各步骤的结果、使用量、在实际环境中确认的行为、签名与导入的确认结果（约 290 行）</summary>
 
 ### 确认的清单
 
@@ -1308,6 +1348,18 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 - 导入了超过 50 GiB（约 50.8 GiB）的对象，以及经 Fargate 处理的超过 5 GiB（约 5.08 GiB）的对象
 - 结果见“[导入的确认结果](#导入的确认结果)”
 
+#### 变更后版本的实际环境确认（2026-12-08 UTC）
+
+条件：各确认 1 次（2026-12-08 UTC，ap-northeast-1，第 1 代 `SINGLE_AZ_1`（128 MBps），UNIX 样式的卷，Access Point 的用户为 UNIX root。这次确认没有记录 ONTAP 的版本。启动者的角色和批准者的角色分开，在不同的会话中承担角色使用，`RequireSeparateApprover=true`，`ApprovalSigning=true`，`ApprovalValidityHours=24`。部署的版本，是修复后述缺陷之前的代码）
+
+- 在归档方向确认了从批准到删除的完整运行、`NOT_VERIFIED`、`MANIFEST_CHANGED` 和带签名的 `resume`
+- 在恢复方向确认了 `EXISTS` 和 `FAILED`，以及对 `RestorePollMinutes=1` 的拒绝
+- 在导入方向确认了导入的签名失败、无签名、批准过期（通过改写批准时刻来重现）、1,000 个文件和 `INGEST_MISMATCH`
+- 对整条链以及并行的批准运行了审计工具
+- 确认了 ATIME 的更新及其在 ONTAP 文件列表中出现之前的延迟、`chown` 和 `chmod` 之后的 ETag、启用版本控制的存储桶中旧版本的类别
+- 在导入中，用 `MapConcurrency` 1 和 4，测量了 S3 Glacier Flexible Retrieval 的 `Standard` 还原完成之前的时间。各 5 个文件，`ApprovalValidityHours=24`。两次执行都在验证中途切换过 `ApprovalSigning`，所以还原之后的复制，全部文件都被签名确认拒绝
+- 结果见“[变更后版本的确认结果](#变更后版本的确认结果)”
+
 ### 环境与各步骤的结果
 
 环境为 ap-northeast-1、FSx for ONTAP 第 1 代 `SINGLE_AZ_1`、ONTAP 9.19.1P4D1、UNIX 安全样式的卷，Access Point 的文件系统用户为 UNIX root。运行日期为 2026-11-26（时间为日本标准时间），每个步骤只运行了 1 次。配置为 `selection=ATIME`、`GLACIER`、有第 2 份副本，Fargate 为 arm64 的 2 vCPU 和 8 GiB。数据为 6 个小文件（3 个 64 B、3 个 8 MiB，所有者 1234:5678，模式 640，mtime 和 atime 为 2020-01-02）和 1 个 5,905,580,032 B 的文件。
@@ -1357,7 +1409,7 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 ### 在实际环境的运行中确认的行为
 
 这是本模式的设计所依据的行为。
-- 在 `selection=ATIME` 时，本模式自身的读取会更新 `accessed_time`（dry run 之后在 NFS 上读取的 atime，变成了执行时刻。2026-11-26，1 次）。用 `dryRun=true` 运行一次后，哈希计算的读取会使文件的 atime 变成执行时刻，用相同的输入运行 `dryRun=false`，可能不会被选中。结果为 0 个而结束的是 2026-11-26 的 2 次（dry run 之后立即用相同输入运行的正式运行，以及用 `touch -d` 恢复 atime 约 10 秒后的运行）。在另一次 7 个文件的运行中，dry run 之后没有恢复 atime 的记录，紧接着的正式运行选中了 7 个文件。原因没有查明。在 dry run 之后立即用相同的候选运行正式运行时，请使用 `selection=MTIME`（`LastModified` 不会因读取而改变）。在 `touch -a` 约 10 秒之后运行 `selection=ATIME` 的 dry run 的确认，10 次中有 10 次选中了 2 个文件（结果为 0 个的 2 次，两次都没有重现）。dry run 的复制也会读取文件，所以 atime 会变成复制的时刻
+- 在 `selection=ATIME` 时，本模式自身的读取会更新 `accessed_time`（dry run 之后在 NFS 上读取的 atime，变成了执行时刻。2026-11-26，1 次）。用 `dryRun=true` 运行一次后，哈希计算的读取会使文件的 atime 变成执行时刻，用相同的输入运行 `dryRun=false`，可能不会被选中。结果为 0 个而结束的是 2026-11-26 的 2 次（dry run 之后立即用相同输入运行的正式运行，以及用 `touch -d` 恢复 atime 约 10 秒后的运行）。在另一次 7 个文件的运行中，dry run 之后没有恢复 atime 的记录，紧接着的正式运行选中了 7 个文件。原因没有查明。在 dry run 之后立即用相同的候选运行正式运行时，请使用 `selection=MTIME`（`LastModified` 不会因读取而改变）。在 `touch -a` 约 10 秒之后运行 `selection=ATIME` 的 dry run 的确认，10 次中有 10 次选中了 2 个文件（结果为 0 个的 2 次，两次都没有重现）。dry run 的复制也会读取文件，所以 atime 会变成读取的时刻。2026-12-08 的测量中，3 次中有 3 次重现了 dry run 之后的重新选择为 0 个的条件（“处理流程”的 `selection=ATIME` 的说明）。上面 2026-11-26 的 0 个中，dry run 之后立即的正式运行是相同的条件，但在 7 个文件的运行中，相同条件的正式运行选中了 7 个，这个差异没有得到解释
 - 关于 ETag，官方的记述和本环境的测量如下。官方页面（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)，2026-11-26 查阅）写明 "The ETag reflects changes only to the contents of an object, not its metadata"。在本环境的 1 次测量中，大小相同、mtime 相同而内容不同的 3 个文件，返回了相同的 ETag。因此，本模式把大小和 mtime 都不变的内容变更，视为无法通过删除之前的 ETag 和大小的确认发现的情况。等待批准期间，大小相同而 mtime 更新的改写被检测到了（包含 5.5 GiB 的 7 个文件的运行的步骤 3，确认排除与批准的运行的正式运行）
 - 通过 Access Point 删除最后一个文件后，变空的父目录也会消失（在确认排除与批准的运行中确认）。恢复的 `CopyObject` 会重新创建父目录
 - 恢复的文件，所有者为 0:1，模式为 644，修改时间为恢复的时刻。在通过 NFS 挂载了该卷的主机上，以 root 身份执行生成的 `reapply.sh`，就恢复为原来的 uid、gid、mode、mtime（1234:5678、640、2020-01-02 03:04:05），内容的 SHA-256 没有变化
@@ -1421,6 +1473,47 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 `kms:Sign` 和 `SendTaskSuccess` 的事件，是从 CloudTrail 的事件历史中读取的。因为在该账户中，记录管理事件的跟踪没有启用日志文件完整性验证。核对步骤 1 需要启用这个验证。
 
 只用单元测试（moto）确认的内容：台账的 `approvedAt`、size、ETag 和校验和的改写，用其他键创建的签名，`kms:Verify` 的失败和不可到达，`ApprovalSigning=false`，同时的批准，删除中间或最后的记录。没有确认的内容：`kms:Verify` 的限流，4 个以上文件的执行。“把已签名的记录替换为另一个执行的副本时”“删除台账链头部的条目时”“该删除之后的下一个批准”这 3 行，在 2026-11-29〜2026-11-30（UTC）于同一环境中确认。
+
+### 变更后版本的确认结果
+
+环境见“变更后版本的实际环境确认（2026-12-08 UTC）”。各用例为 1 次（写了次数或个数的，按所写的为准）。只有 1,000 个文件的导入，把 `MapConcurrency` 设为 1 和 4，各测量了 1 次。
+
+| 确认的内容 | 结果 |
+|---|---|
+| 从批准到删除的完整运行（3 个文件，`dryRun=false`，启动者和批准者是不同角色的会话） | `COMPLETED`。台账 3 个都是 `DELETED`，`deletedBy` 是批准者的会话。卷上的文件消失了。`tools/verify_approval_chain.py` 为 `OK`（记录 1 个），与链的头部一致 |
+| 批准之后、删除之前，用不同的内容覆盖归档用存储桶中的副本 | `NOT_VERIFIED`。没有校验和的 `put-object` 是 `ChecksumSHA256 absent on the archived object`，附加了其他内容的 SHA-256 的 `put-object` 是 `ChecksumSHA256 differs`。文件留在卷上，`outcome` 为 `COMPLETED_WITH_ERRORS`，记入 `notDeleted`。台账的 `status` 保持 `APPROVED` |
+| 批准之前，改写清单的 `selectionRule.olderThanDays` | 批准记录了 `{approved: false, reason: MANIFEST_CHANGED}`，`outcome` 为 `APPROVAL_REFUSED`。台账为 `VERIFIED`，没有写入签名记录，文件保留 |
+| 带签名的 `resume`（15 个文件，删除 2 个之后停止） | 写入了新的批准记录，15 个全部变为 `DELETED`。第一轮的记录出现 `BREAK`（清单被覆盖）。处理流程见“中断的删除的修复” |
+| 恢复时，Access Point 上已有相同的键（`Expedited`，还原等待的间隔 60 秒，在 S3 Glacier 的还原完成之前，向 Access Point 写入了其他内容） | 条目为 `EXISTS`，卷上的文件保持所写入的内容，台账为 `DELETED`，`outcome` 为 `COMPLETED`。理由不在台账中，只在执行输出中 |
+| 恢复时，归档用存储桶中的副本已被删除 | 条目为 `FAILED`（`S3.NoSuchKeyException`），`outcome` 为 `COMPLETED_WITH_ERRORS`，台账保持 `DELETED`，并带有 `restoreOutcome=FAILED` 和 `restoreError`（AWS SDK 的错误的 JSON 字符串）。卷上没有写入任何内容 |
+| 以 `RestorePollMinutes=1`、`RestoreMaxWaitHours=72` 开始恢复 | CloudFormation 接受了更新，恢复在 1 秒后以 `InvalidConfiguration`（60480 个事件）失败 |
+| 导入时，批准之后改写台账的 `size`（带签名，S3 Glacier Flexible Retrieval 的 `Expedited` 的还原等待中） | 条目为 `NOT_APPROVED`，不复制。`outcome` 为 `COMPLETED_WITH_ERRORS`，记入结果的 `notCopied`。台账保持 `INGEST_APPROVED`，没有理由。审计工具没有报告这一改写（该版本的审计工具没有比较台账的值） |
+| 导入时，`ApprovalSigning=false`（3 个文件） | 3 个都是 `INGEST_VERIFIED`。没有签名记录，台账中没有 `approvalSigKey` 和 `approvalPayloadSha256` |
+| 导入时，把台账的批准时刻改写为 2026-12-07T10:00Z（`ApprovalValidityHours=24`。不是实际的等待，而是通过改写来重现） | 台账带有 `notCopiedReason=APPROVAL_EXPIRED`（`status` 为 `INGEST_APPROVED`）。结果的 `approvalExpired` 和 `notCopied` 中有该键，`outcome` 为 `COMPLETED_WITH_ERRORS`。没有在实际超过批准有效期的等待下确认 |
+| 导入的 1,000 个文件（1 KiB 的对象，S3 Standard，`maxFiles` 1,000） | `MapConcurrency=1` 为 37 分 46 秒，4 为 10 分 7 秒（3.7 倍）。两者都是 1,000 个 `INGEST_VERIFIED`。包含批准的等待 13 秒。每个文件的子执行，状态转换 11 次，Lambda 调用 3 次。没有估算金额（没能取得单价） |
+| 导入的 `INGEST_MISMATCH`（128 MiB 的对象 3 个。并行运行一个处理，在键出现在 Access Point 之后立即用 21 字节覆盖） | 3 个都是 `INGEST_MISMATCH`，`outcome` 为 `COMPLETED_WITH_ERRORS`，`mismatches` 中有 3 个。被覆盖的 21 字节的文件留在 Access Point 上。覆盖发生在键可见之后的 58〜169 ms。没有用小对象试过 |
+| 导入时，S3 Glacier Flexible Retrieval（`GLACIER`）的 `Standard` 还原（以 `MapConcurrency=4` 同时请求 4 个 256 KiB 的对象。第 5 个等待空出的名额） | 从请求到还原完成，分别为 3 小时 2 分 23 秒、3 小时 4 分 23 秒、3 小时 12 分 26 秒、3 小时 13 分 27 秒（每 60 秒确认一次，2026-12-08，1 次）。AWS 的记载是 3〜5 小时。4 个请求在 0.2 秒内发出，但没有同时结束。用 `MapConcurrency=1` 每 30 分钟确认 1 个对象的另一次执行，在 3 小时 0 分〜3 小时 30 分完成。第 5 个文件在第 1 个完成之后（3 小时 2 分之后）开始。没有测量的是对象大小造成的差异（全部是 256 KiB）、时间段造成的差异、第 2 次执行 |
+| 导入时，`Standard` 的还原完成之后的复制，以及 `MapConcurrency=1` 的 5 个文件的等待 | 没有观测。2 次执行（共 10 个文件）是在切换了 `ApprovalSigning` 之后，所以全部文件都以 `NOT_APPROVED`、理由 `APPROVAL_SIGNATURE_INVALID` 被签名确认拒绝（从批准到最后一次拒绝，为 3 小时 14 分和 3 小时 30 分，在有效期 24 小时之内。不是过期）。在 `MapConcurrency=1` 的执行中，第 2〜5 个文件在请求还原之前，于批准 3 小时 30 分之后被拒绝。5 个文件的等待 16〜17.5 小时，不是观测，而是计算 |
+| 把 `ApprovalSigning` 切换为 `true` → `false` → `true`（2 分钟，2026-12-08） | `false` 的更新使别名消失，密钥保留；`true` 的更新新建了密钥。切换之前批准的导入 2 次的全部 10 个文件，以 `kms:Verify failed: KMSInvalidSignatureException` 变为 `APPROVAL_SIGNATURE_INVALID`。台账保持 `INGEST_APPROVED`，没有理由 |
+| 审计工具的整体（记录 15 个） | 在并行的批准中，把相差数毫秒（9 ms）的 2 个批准按时间顺序排列，所以链明明是正确的，却有 3 个 `BREAK`（`prevSignature is not the signature of the record before it`）。链的头部与最后的记录一致。另有 1 个第一轮的 `BREAK`（`resume` 的清单被覆盖）。包括 1,000 个文件的记录在内，其余为 `OK` |
+| ATIME 的更新（各 3 个文件，把 atime 设为 10 天前之后，`olderThanDays=5`） | 见“处理流程”的 `selection=ATIME` 的说明。dry run 的读取 3 次中有 3 次，NFS 的读取和 `touch -a` 3 次中有 3 次，变成了当前时间。延迟晚于 7 秒、在 28 秒以内（3 次）。恢复 atime 之后立即的选择为 0 个的 2 次，无法解释 |
+| `chown` 和 `chmod` 之后的 ETag 和修改时间（100,000 字节的文件 3 个） | 3 个的 ETag 和 `LastModified` 都没有变化。内容相同的 3 个文件，是 3 个不同的 ETag |
+| 在启用版本控制的存储桶中，用 `CopyObject` 把相同的键替换为 `GLACIER` | 旧版本的存储类别保持 `STANDARD`，新版本为 `GLACIER` |
+| `EnableArchiveVersioning=false` 的堆栈的归档用存储桶 | `get-bucket-versioning` 为 `Suspended`。`DeleteObject` 加上了 `null` 的删除标记 |
+
+这次确认中发现的缺陷，以及修复后的状态如下。修复后版本的代码，只用单元测试（moto）确认过，没有部署到实际环境。
+
+| 发现的缺陷 | 修复后的状态 |
+|---|---|
+| `resume` 覆盖了 `manifests/<runId>.json`，审计工具对第一轮输出了 `BREAK` | 改为按轮分开的清单（`manifests/<runId>/resume-<n>.json`）。只有单元测试 |
+| 在并行的批准（相差数毫秒）中，审计工具对链中正确的记录输出了 `BREAK` | 改为按链的顺序遍历的版本。只有单元测试 |
+| 审计工具没有报告批准之后对台账的 `size` 的改写 | 改为比较台账的值的版本。只有单元测试 |
+| 恢复没有写入结果文件 | 改为写入的版本。只有单元测试 |
+| 恢复的 `EXISTS` 的理由不在台账中 | 改为写入台账的版本。只有单元测试 |
+| CloudFormation 接受了 `RestorePollMinutes` 和 `RestoreMaxWaitHours` 的组合 | 在模板中添加了 `Rules`。用 `cfn-lint` 和 SAM 的转换确认，CloudFormation 中的评估没有确认 |
+| 切换 `ApprovalSigning` 使签名密钥变新，切换之前的批准全部被拒绝。在 `MapConcurrency=1` 时，拒绝要到每个文件的轮次才被发现 | 没有修复。把切换的条件，写在本 README 的 `ApprovalSigning` 的行、签名密钥的保存、部署后不更改的参数中 |
+| 导入的签名失败、`EnableArchiveVersioning=false` 的 `Suspended`、dry run 的 atime 更新 | 没有更改代码。在本 README 中写明了实际的行为 |
+
 
 </details>
 

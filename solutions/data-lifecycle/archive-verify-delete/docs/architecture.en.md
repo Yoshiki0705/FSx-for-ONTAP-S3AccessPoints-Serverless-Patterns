@@ -18,10 +18,10 @@ This pattern uses the S3 Access Points and the S3 API of Amazon FSx for NetApp O
 | `ontap_rest` | List candidates by `accessed_time` and read file attributes. | Lambda (inside the VPC; optional) |
 | `record` | Read each file from the Access Point, compute the hashes, and write them to the ledger. | Lambda (outside the VPC) |
 | `ledger` (function) | Compare the bucket's `HeadObject` with the ledger and mark the item `VERIFIED` or `MISMATCH`. Record failures. | Lambda |
-| `approval` | Write the manifest for approval, store the task token, and send the notification. After the approval, check that the approver and the starter differ, and mark the ledger items `APPROVED`. | Lambda |
+| `approval` | Write the manifest for approval (`manifests/<runId>.json` for the first round, `manifests/<runId>/resume-<n>.json` for a `resume` round), store the task token, and send the notification. After the approval, check that the approver and the starter differ, and mark the ledger items `APPROVED`. | Lambda |
 | `delete` | For `APPROVED` items only, check the ETag and size, and delete the file on the Access Point if they match. Tidy up interrupted items with `reconcile`. | Lambda |
 | `summarize` | Write the result JSON, emit the EMF metrics, send the notification, and delete the token. | Lambda |
-| `restore` (function) | Helpers for restore: select, check existence, judge the retrieval state, finalize, verify after the restore, and write the re-apply script. | Lambda |
+| `restore` (function) | Helpers for restore: select, check existence, judge the retrieval state, finalize, verify after the restore, and write the re-apply script and the result file. | Lambda |
 | `watchdog` | Emit the time that an approval request has waited (`ApprovalPendingHours`) every 15 minutes. | Lambda (EventBridge schedule) |
 | Fargate tasks (one for archive, one for restore) | For files larger than 5 GiB: hashing and multipart copy, and the restore with its verification. | ECS Fargate (ARM64; optional; two task roles) |
 | The ledger (table) | The state, checksums, and attributes of each `(runId, key)`. | DynamoDB (PAY_PER_REQUEST, PITR, deletion protection; you can remove deletion protection with UpdateTable) |
@@ -73,7 +73,7 @@ If the bucket returns `COMPOSITE`, or no checksum, the pattern does not count it
 | `secondCopyRequired`, `secondCopy` | Whether a second copy is required, and its verification result. |
 | `approvedBy`, `approvedAt`, `approvalExecutionArn`, `requestedBy` | The approval record. Only the `approval` function writes it, after an approval. |
 | `claimedBy` | The ARN of the execution that holds the deletion. It lets a retry of a deletion decide whether it continues its own work. |
-| `deletedBy`, `deletedAt`, `restoredAt`, `restoreRunId` | The records of a deletion and a restore. `deletedBy` is taken from `approvedBy` in the ledger. |
+| `deletedBy`, `deletedAt`, `restoredAt`, `restoreRunId`, `restoreOutcome`, `restoreError`, `restoreNote` | The records of a deletion and a restore. `deletedBy` is taken from `approvedBy` in the ledger. `restoreOutcome` is `FAILED`, `RESTORE_TIMEOUT`, or `EXISTS` (`restoreError` is the AWS SDK error as a JSON string, and `restoreNote` is the reason for `EXISTS` and `RESTORED_IN_BUCKET`). Writing them does not change `status`. |
 
 The move to `APPROVED` is a conditional write that the `approval` function makes after an approval, and only for items that are `VERIFIED`. An item can move to `DELETING` only from `APPROVED`, or from a `DELETING` that carries its own `claimedBy`. As a result, two executions never delete the same file at the same time, and an item without an approval record is never deleted. If a delete call ends with an exception, the pattern does not know whether the file was deleted, so it leaves `DELETING` and `claimedBy` in place. A Step Functions retry decides from the state of the Access Point. If the file is gone, it sets `DELETED` (`already gone on retry`). If the file exists, it deletes it.
 
@@ -110,7 +110,7 @@ You allow permissions on the Access Point on both sides: in the IAM role and in 
 | The approver does not respond. | The run stops at `ApprovalTimeoutHours` with `REJECTED_OR_TIMED_OUT`. Nothing is deleted. `ApprovalPendingAlarm` warns you first. | The run |
 | The starter approves their own run (`RequireSeparateApprover=true`). | `RecordApproval` rejects it with `APPROVAL_REFUSED`. No item becomes `APPROVED`, and nothing is deleted. | The run |
 | Signing the approval, or updating the head of the chain, fails (`ApprovalSigning=true`). | `RecordApproval` fails and the run goes to `SummarizeFailed`. No item becomes `APPROVED`, and nothing is deleted. | The run |
-| Someone rewrote the ledger or a signed record, a record is missing, or `kms:Verify` fails (`ApprovalSigning=true`). | `delete` returns `NOT_APPROVED` (status `approval signature invalid`). The pattern does not delete the file. `tools/verify_approval_chain.py` checks the whole chain (the README section "Tamper detection for approval records"). | That file |
+| Someone rewrote the ledger or a signed record, a record is missing, or `kms:Verify` fails (`ApprovalSigning=true`). | `delete` returns `NOT_APPROVED` (status `approval signature invalid`). The pattern does not delete the file. `tools/verify_approval_chain.py` checks the whole chain in the order of the chain: the signatures, `prevSignature`, the manifest that each record points to, and the size, ETag, and checksums of the ledger items (the README section "Tamper detection for approval records"). If you switch `ApprovalSigning` from `true` to `false` and back to `true`, the signing key changes, and this row refuses every approval from before the switch (observed for ingest; derived from the verification code for `delete`). | That file |
 | You pass `dryRun` as a string. | An input error. Nothing happens. | The run |
 | You start a run with a `runId` that was already used. | An input error (the run continues only if you add `resume`). | The run |
 | A Lambda function or a Fargate task fails. | After the retries, the item is `FAILED`, and the ledger keeps the reason. The pattern does not delete the file. | That file |
@@ -119,8 +119,8 @@ You allow permissions on the Access Point on both sides: in the IAM role and in 
 | The retries ran out, or an execution stopped and left `DELETING` or `APPROVED`. | The result is `COMPLETED_WITH_ERRORS`, and `FilesStuckDeletingAlarm` notifies you. You tidy up with `resume` (the README section "Recovering an interrupted deletion"). | That file |
 | A restored file differs from the ledger. | `RESTORE_MISMATCH`, and `RestoreMismatchAlarm` notifies you. The pattern leaves the file out of the attribute re-apply script. | That file |
 | A restored file is larger than the upload limit of an Access Point (50 GiB). | The pattern requests the S3 Glacier retrieval but does not copy, and the item becomes `RESTORED_IN_BUCKET`. It appears in `restoredInBucketOnly` in the result, and `outcome` is `COMPLETED_WITH_ERRORS`. | That file |
-| A restore item fails, or exceeds the wait limit. | The pattern records the reason on the ledger item (`restoreOutcome` and `restoreError`; it does not change the status). The item appears in `failed` in the result, and `outcome` is `COMPLETED_WITH_ERRORS`. | That file |
-| The restore destination already has a file with the same name. | `EXISTS`. The pattern does not overwrite it. | That file |
+| A restore item fails, or exceeds the wait limit. | The pattern records the reason on the ledger item (`restoreOutcome` and `restoreError`; it does not change the status). The item appears in `failed` in the result, and `outcome` is `COMPLETED_WITH_ERRORS`. The pattern also writes the result to `manifests/<runId>-restore-<restoreRunId>-result.json` (I checked the writing with unit tests only. In the real restores of 2026-12-08, the result was only in the execution output). | That file |
+| The restore destination already has a file with the same name. | `EXISTS`. The pattern does not overwrite it. It writes `restoreOutcome=EXISTS` and `restoreNote` to the ledger and does not change `status` (I checked the writing with unit tests only. In the real check of 2026-12-08, the reason remained only in the execution output). | That file |
 
 ## Rollback
 

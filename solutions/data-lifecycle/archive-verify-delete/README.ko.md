@@ -76,7 +76,7 @@ dry run(`dryRun=true`)은 선택한 파일을 아카이브용 버킷으로 복�
 
 ### 준비물
 
-- 도구: AWS CLI, AWS SAM CLI, Python 3(`tools/render_access_point_policy.py`와 `tools/verify_approval_chain.py`에 사용). Lambda 함수의 런타임은 `python3.13`입니다(`template.yaml`의 `Globals`). 사용 중인 환경의 Python 버전이 `sam build`에 맞는지는 확인하지 않았습니다. 사용 중인 환경에 Python 3.13이 없으면 `sam build --use-container`로 컨테이너 안에서 빌드할 수 있습니다(Docker가 필요합니다. [Building applications with sam build](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/using-sam-cli-build.html), 2026-12-08 확인). Docker는 5 GiB를 넘는 파일을 Fargate로 처리할 때도 필요합니다
+- 도구: AWS CLI, AWS SAM CLI, Python 3(`tools/render_access_point_policy.py`와 `tools/verify_approval_chain.py`에 사용). `tools/verify_approval_chain.py`는 `boto3`를 import하므로, 실행하는 Python에 `python3 -m pip install boto3`로 설치합니다. Homebrew의 Python은 PEP 668 때문에 `pip install`이 거부되므로, 가상 환경(`python3 -m venv .venv && .venv/bin/python -m pip install boto3`)을 만들고 `.venv/bin/python tools/verify_approval_chain.py ...`로 실행합니다(2026-12-08, Homebrew의 Python 3.15에서 `boto3`가 없으면 `ModuleNotFoundError: No module named 'boto3'`가 되는 것을 확인). `tools/render_access_point_policy.py`가 import하는 것은 표준 라이브러리의 `argparse`, `json`, `sys`뿐입니다. Lambda 함수의 런타임은 `python3.13`입니다(`template.yaml`의 `Globals`). 사용 중인 환경의 Python 버전이 `sam build`에 맞는지는 확인하지 않았습니다. 사용 중인 환경에 Python 3.13이 없으면 `sam build --use-container`로 컨테이너 안에서 빌드할 수 있습니다(Docker가 필요합니다. [Building applications with sam build](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/using-sam-cli-build.html), 2026-12-08 확인). Docker는 5 GiB를 넘는 파일을 Fargate로 처리할 때도 필요합니다
 - 배포하는 계정의 권한: CloudFormation 스택과, 스택이 만드는 IAM 역할, KMS 키, Lambda 함수, Step Functions 상태 머신, DynamoDB 테이블, SNS 토픽, S3 버킷, CloudWatch 경보, EventBridge 규칙을 만들 수 있을 것. SAM의 첫 배포는 산출물을 두는 S3 버킷도 만듭니다(`samconfig.toml`의 `resolve_s3 = true`). `capabilities = "CAPABILITY_IAM"`은 스택이 IAM 역할을 만들기 위해 필요합니다
 - FSx for ONTAP 볼륨에 연결된 Access Point. 다음 3가지를 충족하십시오
   - 상태가 `AVAILABLE`일 것
@@ -110,7 +110,7 @@ aws s3control get-access-point --account-id <12자리 계정 ID> --name <Access 
    | `AccessPointAlias` | Access Point를 조회하는 명령의 `Alias`. 끝의 `-ext-s3alias`까지 전부 |
    | `AccessPointArn` | Access Point를 조회하는 명령의 `Arn` |
    | `ArchiveBucketName` | 스택이 만드는 새 버킷의 이름. S3의 모든 계정에서 고유해야 합니다 |
-   | `NotificationEmail` | 승인 요청을 받을 주소 |
+   | `NotificationEmail` | 승인 요청을 받을 주소. 시험만 한다면 수신할 수 없어도 통과합니다(절차 4의 보충) |
 
    `<stack>`은 `samconfig.toml`의 `stack_name`입니다(샘플의 값은 `fsxn-s3ap-archive-verify-delete`). 이후 명령의 `<stack>`은 이 값으로 바꿉니다. 도쿄 리전(`ap-northeast-1`) 이외에서 시험할 때는 `samconfig.toml`의 `region`과 `AccessPointArn`의 리전을 같은 값으로 합니다.
 
@@ -130,6 +130,8 @@ aws s3control get-access-point --account-id <12자리 계정 ID> --name <Access 
      --query 'Subscriptions[].SubscriptionArn'   # PendingConfirmation이 남아 있지 않을 것
    ```
 
+   `NotificationEmail`로 메일을 수신할 수 없을 때도, 시험 실행은 끝까지 통과합니다. 승인의 태스크 토큰은 Parameter Store의 `/<stack>/approvals/<runId>`에 있고, `runId`는 절차 5에서 직접 정하므로 절차 6에 메일은 필요 없습니다. 이 경우 승인 요청과 결과 메일은 도착하지 않습니다. 구독은 `PendingConfirmation`인 채로 남습니다. 2026-12-08에 수신할 수 없는 `example.com` 주소로 배포하여, 승인부터 삭제까지 통과하는 것을 확인했습니다(1회). `NotificationEmail`에는 파라미터의 `AllowedPattern`에 맞는 값을 넣습니다.
+
 5. dry run을 시작합니다. `<ArchiveStateMachineArn>`은 `outputs.json`에 있습니다. `runId`는 직접 정합니다(생략하면 Step Functions 실행의 이름이 사용됩니다). 되돌리기와 중단 정리에서 같은 `runId`를 사용하므로 적어 두십시오.
 
    `prefix`는 Access Point에서 본 키의 접두사입니다. 볼륨 루트에서의 상대 경로이며 끝은 `/`로 합니다. 다음 명령으로 최상위 폴더와 그 아래의 128 KiB 이상 파일을 조사하고, 해당 파일이 5개 이하인 폴더를 고릅니다(이 두 명령은 이 README를 위해 실행하지 않았습니다).
@@ -148,7 +150,7 @@ aws s3control get-access-point --account-id <12자리 계정 ID> --name <Access 
 
    `storageClass`를 생략하면 `DEEP_ARCHIVE`(최소 보관 기간 180일)로 복사됩니다. 예에서는 시험 비용을 줄이려고 `GLACIER`(90일)를 명시했습니다. `olderThanDays`가 0이므로 `prefix` 아래의 128 KiB 이상 파일이 모두 대상이 됩니다. 운영에서는 고르려는 일수를 넣습니다.
 
-6. 승인 요청 메일(제목 `Approval needed: archive run trial-001`)이 도착할 때까지 기다렸다가 승인합니다. dry run도 승인을 기다립니다. 승인하지 않으면 `ApprovalTimeoutHours`(기본 72시간)가 지나 끝나며, 결과는 `REJECTED_OR_TIMED_OUT`이 됩니다. dry run에서는 시작한 사람과 승인한 사람을 나누는 검사가 동작하지 않으므로(단계 7은 `dryRun=false`일 때만), 시험할 때는 자신의 주체로 승인할 수 있습니다. 필요한 권한은 토큰을 읽는 `ssm:GetParameter`와 KMS 복호화, `states:SendTaskSuccess`입니다.
+6. 승인 요청 메일(제목 `Approval needed: archive run trial-001`)이 도착할 때까지 기다렸다가 승인합니다. 메일을 수신할 수 없을 때는 요청을 기다리지 않고 다음 명령으로 승인할 수 있습니다(절차 4의 보충). dry run도 승인을 기다립니다. 승인하지 않으면 `ApprovalTimeoutHours`(기본 72시간)가 지나 끝나며, 결과는 `REJECTED_OR_TIMED_OUT`이 됩니다. dry run에서는 시작한 사람과 승인한 사람을 나누는 검사가 동작하지 않으므로(단계 7은 `dryRun=false`일 때만), 시험할 때는 자신의 주체로 승인할 수 있습니다. 필요한 권한은 토큰을 읽는 `ssm:GetParameter`와 KMS 복호화, `states:SendTaskSuccess`입니다.
 
    ```bash
    TOKEN=$(aws ssm get-parameter --name /<stack>/approvals/trial-001 --with-decryption --query Parameter.Value --output text)
@@ -240,7 +242,7 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 | 이름 | 구분 | 타입과 기본값 | 제약 | 조회 방법 | 선택 방법 | 정하는 사람과 함께 정하는 것 |
 |---|---|---|---|---|---|---|
 | `ArchivePrefix` | 기본값 가능 | String, `data/` | AllowedPattern: `^([A-Za-z0-9_-][A-Za-z0-9._-]*/)+$` | 조회하는 값이 아닙니다 | 버킷 안의 저장 위치입니다. 끝이 `/`인 1개 이상의 경로(예 `data/`, `archive/2026/`)로 합니다. 비워 두지 않습니다. IAM은 `<ArchivePrefix>*`에 대한 읽기를 허용하므로, 비어 있으면 매니페스트를 포함한 버킷 전체로 넓어지고, `/`가 없으면 `data`가 `database/`에도 일치합니다. 저장되는 키는 `<ArchivePrefix><runId>/<원본 키>`입니다 | 인프라 관리자. `ArchiveBucketName` |
-| `EnableArchiveVersioning` | 기본값 가능 | String, `false` | AllowedValues: true, false | 조회하는 값이 아닙니다 | `false`에서는 같은 키에 덮어쓰면 이전 객체의 삭제가 되며, 최소 보관 기간이 있는 클래스에서는 조기 삭제 요금이 붙을 수 있습니다. 키에 `runId`가 들어가므로 일반 실행은 같은 키를 덮어쓰지 않습니다. 잘못 덮어썼을 때 되돌릴 수 있도록 버전을 남기려면 `true`로 합니다. 보관량은 늘어나고, 버전도 권한이 있으면 지울 수 있으므로 Object Lock의 대용이 되지 않습니다 | 보안 담당자와 인프라 관리자. `ArchiveBucketKmsKeyArn` |
+| `EnableArchiveVersioning` | 기본값 가능 | String, `false` | AllowedValues: true, false | 조회하는 값이 아닙니다 | `false`에서는 같은 키에 덮어쓰면 이전 객체의 삭제가 되며, 최소 보관 기간이 있는 클래스에서는 조기 삭제 요금이 붙을 수 있습니다. 키에 `runId`가 들어가므로 일반 실행은 같은 키를 덮어쓰지 않습니다. 잘못 덮어썼을 때 되돌릴 수 있도록 버전을 남기려면 `true`로 합니다. 보관량은 늘어나고, 버전도 권한이 있으면 지울 수 있으므로 Object Lock의 대용이 되지 않습니다. `false`일 때 템플릿은 버저닝을 '한 번도 켜지 않은' 상태가 아니라 `Suspended`(일시 중지)로 설정합니다(`aws s3api get-bucket-versioning`이 `Suspended`를 반환합니다). 이 상태에서 `DeleteObject`를 호출하면 버전 ID가 `null`인 삭제 마커가 붙고, 그 키는 읽을 수 없게 됩니다. `true`일 때의 삭제 마커와 달리 이전 버전은 남지 않습니다(2026-12-08, 1회. `Suspended`의 응답과, 삭제 후의 목록에 `null` 삭제 마커만 보인 것을 확인. 덮어쓰기로는 시험하지 않았습니다). 버전을 남기려면 `true`로 합니다 | 보안 담당자와 인프라 관리자. `ArchiveBucketKmsKeyArn` |
 | `ArchiveBucketKmsKeyArn` | 조건부 | String, 빈 값(SSE-S3) | AllowedPattern: `^$\|^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/(mrk-[0-9a-f]{32}\|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$` | `aws kms describe-key --key-id alias/<별칭> --query KeyMetadata.Arn --output text`([KeyMetadata](https://docs.aws.amazon.com/kms/latest/APIReference/API_KeyMetadata.html), 2026-12-08 열람). 버킷과 같은 리전의 키 | 빈 값은 SSE-S3, 값이 있으면 SSE-KMS입니다. 키 사용을 감사하고 싶을 때, 키 비활성화로 읽지 못하게 하고 싶을 때, 조직의 규정이 KMS를 요구할 때 중 하나에 지정합니다. 별칭이 아니라 키의 ARN(`key/<ID>`)을 전달합니다(IAM 문이 키를 ARN으로 가리키기 때문). 키의 월 요금과 KMS 요청 요금이 부과됩니다. 단가는 리전과 날짜를 [AWS KMS 요금](https://aws.amazon.com/kms/pricing/)에서 확인합니다 | 보안 담당자. `EnableArchiveVersioning`, `IngestSourceBucketName`(가져오기 원본 버킷의 KMS와는 별개) |
 | `SecondCopyBucketName` | 조건부 | String, 빈 값(만들지 않음) | AllowedPattern: `^$\|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$` | `aws s3api list-buckets --query "Buckets[].Name"`, 리전은 `aws s3api get-bucket-location --bucket <이름>` | 빈 값이면 삭제 후의 사본이 아카이브용 버킷의 1개뿐이 됩니다(승인 통지에 그렇게 쓰입니다). 값이 있으면 같은 리전의 기존 다른 버킷에도 복사하고, 같은 대조를 합니다. 다른 리전은 사용할 수 없습니다(Access Point에서 다른 리전 버킷으로의 직접 복사는 `AccessDenied`였습니다. "제약과 미확인 사항"). 장애나 실수로 인한 삭제에 대비해 사본을 2개로 해야 하는 요건이 있을 때만 지정합니다. 버킷은 사전에 만들어 둡니다(스택은 만들지 않습니다) | 데이터 소유자와 보안 담당자. `ArchiveBucketName`(다른 버킷으로 한다) |
 
@@ -258,18 +260,18 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 | 이름 | 구분 | 타입과 기본값 | 제약 | 조회 방법 | 선택 방법 | 정하는 사람과 함께 정하는 것 |
 |---|---|---|---|---|---|---|
 | `RequireSeparateApprover` | 기본값 가능 | String, `true` | AllowedValues: true, false | 조회하는 값이 아닙니다 | `true`에서는 삭제하는 실행에 시작한 사람의 ARN(`requestedBy`)이 필요하며, 승인자가 같은 주체이면 거부합니다. 운영에서는 `true` 그대로 둡니다. `false`는 검증용이며 시작한 사람의 자기 승인을 허용합니다. 값은 호출하는 쪽의 신고이며, 실제 주체는 CloudTrail에서 확인합니다. 시작과 승인의 IAM 역할을 분리해야 비로소 직무 분리가 됩니다 | 보안 담당자. `ApprovalSigning`, `requestedBy`(시작 시의 입력) |
-| `ApprovalSigning` | 기본값 가능 | String, `true` | AllowedValues: true, false | 조회하는 값이 아닙니다 | `true`에서는 승인마다 KMS 비대칭 키로 서명하고, 삭제 전에 검증합니다. 원장이나 매니페스트의 변조를 삭제 전에 검출합니다. 비용은 키 1개와 `Sign`, `Verify` 요청입니다(단가는 [AWS KMS 요금](https://aws.amazon.com/kms/pricing/)에서 확인). `false`는 키를 만들지 않으며 승인 기록의 변조를 검출하지 않습니다. 운영에서 `false`로 할지는 조직이 정합니다. 서명 키는 스택을 삭제해도 남으며 월 요금이 계속됩니다([서명 키의 보존](#서명-키의-보존)) | 보안 담당자. `AuditPrincipalArn`, `RequireSeparateApprover` |
-| `AuditPrincipalArn` | 조건부 | String, 빈 값(검증할 수 있는 것은 delete 함수의 역할뿐) | AllowedPattern: `^$\|^arn:aws[a-z-]*:iam::[0-9]{12}:(role\|user)/[A-Za-z0-9+=,.@_/-]+$` | `aws iam get-role --role-name <이름> --query Role.Arn --output text` | `tools/verify_approval_chain.py`를 실행하는 감사용 IAM 역할(또는 사용자)의 ARN입니다. `kms:Verify`와 `kms:GetPublicKey`만 허용되며 `kms:Sign`은 부여되지 않습니다. assumed-role의 세션 ARN은 전달하지 않습니다. `ApprovalSigning=false`일 때는 무시됩니다 | 감사 담당자. `ApprovalSigning` |
+| `ApprovalSigning` | 기본값 가능 | String, `true` | AllowedValues: true, false | 조회하는 값이 아닙니다 | `true`에서는 승인마다 KMS 비대칭 키로 서명하고, 삭제 전에 검증합니다. 원장이나 매니페스트의 변조를 삭제 전에 검출합니다. 비용은 키 1개와 `Sign`, `Verify` 요청입니다(단가는 [AWS KMS 요금](https://aws.amazon.com/kms/pricing/)에서 확인). `false`는 키를 만들지 않으며 승인 기록의 변조를 검출하지 않습니다. 운영에서 `false`로 할지는 조직이 정합니다. 서명 키는 스택을 삭제해도 남으며 월 요금이 계속됩니다([서명 키의 보존](#서명-키의-보존)). `true` → `false` → `true`로 전환하면 서명 키가 새로 만들어지고, 전환 전에 승인한 가져오기는 모두 `APPROVAL_SIGNATURE_INVALID`로 거부되었습니다(2026-12-08, 2회 실행의 전체 10개 파일). 승인 대기 중인 실행이 없는 상태에서 전환하고, 승인했지만 아직 실행하지 않은 가져오기와 삭제는 승인부터 다시 합니다([서명 키의 보존](#서명-키의-보존)) | 보안 담당자. `AuditPrincipalArn`, `RequireSeparateApprover` |
+| `AuditPrincipalArn` | 조건부 | String, 빈 값(검증할 수 있는 것은 delete 함수의 역할뿐) | AllowedPattern: `^$\|^arn:aws[a-z-]*:iam::[0-9]{12}:(role\|user)/[A-Za-z0-9+=,.@_/-]+$` | `aws iam get-role --role-name <이름> --query Role.Arn --output text` | `tools/verify_approval_chain.py`를 실행하는 감사용 IAM 역할(또는 사용자)의 ARN입니다. `kms:Verify`와 `kms:GetPublicKey`만 허용되며 `kms:Sign`은 부여되지 않습니다. assumed-role의 세션 ARN은 전달하지 않습니다. 키 정책이 이 ARN을 지명하므로 역할은 배포 전에 만듭니다([승인자 역할과 시작하는 사람의 역할 예](#승인자-역할과-시작하는-사람의-역할-예)). `ApprovalSigning=false`일 때는 무시됩니다 | 감사 담당자. `ApprovalSigning` |
 | `ApprovalTimeoutHours` | 기본값 가능 | Number, `72` | 1~720 | 승인하는 사람에게 언제까지 응답할 수 있는지 묻습니다 | 범위는 1~720. 승인 대기가 이 시간을 넘으면 실행은 `States.Timeout`으로 끝나며 아무것도 삭제되지 않습니다(1시간으로 확인). 연휴를 넘기는 운용에서는 길게, 당일 중에 결정하는 운용에서는 짧게 합니다 | 승인자의 조직. `ApprovalAlarmHours`(이것보다 작게), `NotificationEmail` |
-| `ApprovalValidityHours` | 기본값 가능 | Number, `24` | 1~720 | 개수와 `MapConcurrency`로 승인 후 삭제의 소요 시간을 추정합니다(256 KiB 파일 1,000개의 실행은 `MapConcurrency=1`에서 전체 69분 10초, 10에서 7분 7초. 승인 대기를 포함하며 각 1회의 값) | 범위는 1~720. 승인부터 삭제가 끝날 때까지의 허용 시간입니다. 짧으면 삭제가 끝나기 전에 승인이 만료되어, 나머지는 `VERIFIED`로 돌아가 재승인이 필요합니다. 길면 승인 후에 실행을 멈췄을 때 승인된 항목이 유효한 채로 있는 시간이 늘어납니다. 가져오기에서는 S3 Glacier 복원 대기도 이 시간에 포함됩니다. 기본값 24는 S3 Glacier Deep Archive의 `Bulk`에는 부족합니다. 근거는 "선택의 근거와 경고"의 `ApprovalValidityHours`에 있습니다 | 보안 담당자와 운영 담당자. `MapConcurrency`, `ApprovalTimeoutHours` |
+| `ApprovalValidityHours` | 기본값 가능 | Number, `24` | 1~720 | 개수와 `MapConcurrency`로 승인 후 삭제의 소요 시간을 추정합니다(256 KiB 파일 1,000개의 실행은 `MapConcurrency=1`에서 전체 69분 10초, 10에서 7분 7초. 승인 대기를 포함하며 각 1회의 값) | 범위는 1~720. 승인부터 삭제가 끝날 때까지의 허용 시간입니다. 짧으면 삭제가 끝나기 전에 승인이 만료되어, 나머지는 `VERIFIED`로 돌아가 재승인이 필요합니다. 길면 승인 후에 실행을 멈췄을 때 승인된 항목이 유효한 채로 있는 시간이 늘어납니다. 가져오기에서는 S3 Glacier 복원 대기도 이 시간에 포함됩니다. 기본값 24는 S3 Glacier Deep Archive의 `Bulk`에는 부족합니다. S3 Glacier Flexible Retrieval의 `Standard`는 `MapConcurrency=1`에서 5개 파일을 가져오면 복원을 파일 하나씩 기다리므로 약 16~17.5시간으로 계산됩니다(관측이 아니라 계산. AWS 기재의 5시간 쪽이면 25시간이며 마지막 파일은 `APPROVAL_EXPIRED`가 될 수 있습니다). `Standard` 이하의 꺼내기로 가져온다면 `MapConcurrency`를 올리거나 이 값을 늘립니다. 근거는 한 환경의 1회 관측과 계산이며 일반 법칙이 아닙니다([가져오기](#가져오기)). 근거는 "선택의 근거와 경고"의 `ApprovalValidityHours`에 있습니다 | 보안 담당자와 운영 담당자. `MapConcurrency`, `ApprovalTimeoutHours` |
 | `ApprovalAlarmHours` | 기본값 가능 | Number, `24` | 1~720 | 조회하는 값이 아닙니다 | 범위는 1~720. 승인 요청이 이 시간보다 오래 응답을 기다리면 `ApprovalPendingAlarm`이 울립니다. `ApprovalTimeoutHours`보다 작게 합니다(크면 경보 전에 시간 초과로 끝납니다). 측정은 15분마다이므로, 1시간 미만으로 해도 15분 단위로만 반응합니다 | 운영 담당자. `ApprovalTimeoutHours`, `NotificationEmail` |
 
 #### 그룹 5: 병렬도와 되돌리기 대기
 
 | 이름 | 구분 | 타입과 기본값 | 제약 | 조회 방법 | 선택 방법 | 정하는 사람과 함께 정하는 것 |
 |---|---|---|---|---|---|---|
-| `MapConcurrency` | 기본값 가능 | Number, `1` | 1~1000 | CloudWatch의 파일 시스템 메트릭 `DataReadBytes`와 `NetworkThroughputUtilization`, 업무 클라이언트의 지연 시간을 실행 중에 봅니다 | 동시에 처리하는 파일의 수이며, 아카이브와 되돌리기 양쪽에서 사용됩니다. 각 파일은 2회 읽히고, 같은 볼륨이 업무의 읽기와 쓰기도 받으므로 기본값은 1입니다. 올리기 전에 업무에 미치는 영향을 측정합니다. 실측값과 Lambda 동시 실행 수의 상한에 닿았을 때의 동작은 "선택의 근거와 경고"의 `MapConcurrency`와 [병렬도 결정 방법](#병렬도-결정-방법)에 있습니다 | 운영 담당자와 스토리지 관리자. `ApprovalValidityHours`, `RestorePollMinutes` |
-| `RestorePollMinutes` | 기본값 가능 | Number, `30` | 1~720 | AWS의 기재: S3 Glacier Flexible Retrieval은 `Expedited`가 1~5분, `Standard`가 3~5시간, `Bulk`가 5~12시간. S3 Glacier Deep Archive는 `Standard`가 12시간 이내, `Bulk`가 48시간 이내([Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), 2026-12-08 열람) | 범위는 1~720. 복원의 완료를 확인하는 간격입니다. 짧으면 상태 전이가 늘고, 길면 완료를 알아차리는 것이 늦어집니다. 복원이 몇 분에 끝나는 `Expedited`는 짧게, 몇 시간이 걸리는 `Standard`, `Bulk`와 S3 Glacier Deep Archive는 기본값 이상으로 합니다. `RestoreMaxWaitHours`에 비해 너무 짧은 값은 `restore`와 `ingest`의 `select`가 `InvalidConfiguration`으로 거부합니다([이력 상한에 들어가는 최솟값](#복원-대기-간격)). 실측 대기 시간은 "선택의 근거와 경고"의 `RestorePollMinutes`에 있습니다 | 운영 담당자. `RestoreMaxWaitHours`, `tier`(되돌리기의 입력) |
+| `MapConcurrency` | 기본값 가능 | Number, `1` | 1~1000 | CloudWatch의 파일 시스템 메트릭 `DataReadBytes`와 `NetworkThroughputUtilization`, 업무 클라이언트의 지연 시간을 실행 중에 봅니다 | 동시에 처리하는 파일의 수이며, 아카이브와 되돌리기 양쪽에서 사용됩니다. 각 파일은 2회 읽히고, 같은 볼륨이 업무의 읽기와 쓰기도 받으므로 기본값은 1입니다. 올리기 전에 업무에 미치는 영향을 측정합니다. 실측값과 Lambda 동시 실행 수의 상한에 닿았을 때의 동작은 "선택의 근거와 경고"의 `MapConcurrency`와 [병렬도 결정 방법](#병렬도-결정-방법)에 있습니다. 가져오기에서 S3 Glacier의 `Standard` 이하 복원을 사용할 때는 1로 두면 복원을 파일 하나씩 기다리므로, 5개 파일에 약 16~17.5시간으로 계산됩니다. 올리면 복원 요청이 동시에 나갑니다(`MapConcurrency=4`에서 4개 요청이 0.2초 이내에 나가 3시간 2분~3시간 13분에 끝났다. 2026-12-08, 1회). 승인 유효 기간과의 관계는 `ApprovalValidityHours`의 행에 있습니다 | 운영 담당자와 스토리지 관리자. `ApprovalValidityHours`, `RestorePollMinutes` |
+| `RestorePollMinutes` | 기본값 가능 | Number, `30` | 1~720 | AWS의 기재: S3 Glacier Flexible Retrieval은 `Expedited`가 1~5분, `Standard`가 3~5시간, `Bulk`가 5~12시간. S3 Glacier Deep Archive는 `Standard`가 12시간 이내, `Bulk`가 48시간 이내([Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), 2026-12-08 열람) | 범위는 1~720. 복원의 완료를 확인하는 간격입니다. 짧으면 상태 전이가 늘고, 길면 완료를 알아차리는 것이 늦어집니다. 복원이 몇 분에 끝나는 `Expedited`는 짧게, 몇 시간이 걸리는 `Standard`, `Bulk`와 S3 Glacier Deep Archive는 기본값 이상으로 합니다. `RestoreMaxWaitHours`에 비해 너무 짧은 값은 스택의 생성과 업데이트 시점에 거부됩니다(템플릿의 `Rules`의 `RestorePollMinutes1FitsRestoreMaxWaitHours`부터 `RestorePollMinutes7FitsRestoreMaxWaitHours`까지. CloudFormation 자체에서의 평가는 아직 확인하지 않았습니다). 거부되는 조합은 `1`분이면 `RestoreMaxWaitHours`가 24 이상, `2`분이면 48 이상, `3`분이면 72 이상, `4`분이면 96 이상, `5`분이면 120 이상, `6`분이면 143 이상, `7`분이면 167 이상입니다. `8`분 이상은 168시간까지 받아들입니다. `Expedited`에서 짧은 간격으로 할 때는 `RestoreMaxWaitHours`도 낮춥니다(예: `RestorePollMinutes=1`과 `RestoreMaxWaitHours=6`). `Rules`가 없는 버전의 스택에서는 업데이트는 통과하고, 첫 되돌리기(`restore`의 `select`)가 `InvalidConfiguration`으로 실패합니다. 2026-12-08에 `RestorePollMinutes=1`과 `RestoreMaxWaitHours=72`로 1회 확인했으며, 실행은 시작 1초 후에 실패했습니다(`RestorePollMinutes=1 is too short for RestoreMaxWaitHours=72: the wait would add up to 60480 events`). 실행 시의 거부(`restore`와 `ingest`의 `select`)는 `Rules`와 별도로 남아 있습니다([이력 상한에 들어가는 최솟값](#복원-대기-간격)). 실측 대기 시간은 "선택의 근거와 경고"의 `RestorePollMinutes`에 있습니다 | 운영 담당자. `RestoreMaxWaitHours`, `tier`(되돌리기의 입력) |
 | `RestoreMaxWaitHours` | 기본값 가능 | Number, `72` | 1~168 | 사용하는 스토리지 클래스와 `tier`의 복원 시간을 [Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)(2026-12-08 열람)에서 확인합니다 | 범위는 1~168. 대기의 상한이며, 넘은 항목은 `RESTORE_TIMEOUT`으로 보고됩니다. S3 Glacier Deep Archive의 `Standard`는 12시간 이내, `Bulk`는 48시간 이내가 AWS의 기재이며, 72는 그 48시간에 여유를 더한 값에 해당합니다. Deep Archive의 `Bulk`를 사용하지 않으면 낮출 수 있습니다 | 운영 담당자. `RestorePollMinutes`, `storageClass`(시작 시의 입력) |
 
 #### 그룹 6: 로그와 데이터 분류
@@ -319,8 +321,8 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 
 - `AccessPointAlias`: 네트워크 오리진은 `aws s3control get-access-point --account-id <12자리> --name <이름> --query NetworkOrigin`으로 확인합니다. VPC 오리진 Access Point는 그 VPC의 VPC 엔드포인트를 거치지 않는 요청을 거부하므로, VPC 밖에서 동작하는 함수는 통과하지 못합니다([Configuring network access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/configuring-network-access-for-s3-access-points.html), 2026-12-08 열람). 파일 시스템 사용자는 생성 후에 바꿀 수 없습니다. 선택 방법은 [Access Point의 파일 시스템 사용자](#access-point의-파일-시스템-사용자)에 있습니다
 - `ExcludePatterns`: 1개만 쓰면 VM 디스크 이미지와 데이터베이스 파일의 보호가 해제됩니다. 추가할 때는 `template.yaml`의 기본 목록 전체에 이어서 쓰거나, 시작 시의 입력 `excludePatterns`(추가만 가능)를 사용합니다. 구분자는 쉼표이며, 쉼표를 포함한 이름은 쓸 수 없습니다
-- `ApprovalValidityHours`: 가져오기는 복원이 끝났을 때 승인을 한 번 더 확인합니다. 복원 대기가 길면 승인의 기한이 지나, 그 파일은 복사되지 않습니다(`NOT_APPROVED`, 이유 `APPROVAL_EXPIRED`). S3 Glacier Deep Archive의 `Bulk`는 48시간 이내, `Standard`는 12시간 이내가 AWS의 기재입니다([Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), 2026-12-08 열람). 가져오기의 `tier` 기본값은 `Bulk`이므로, `ApprovalValidityHours`를 48보다 긴 값(예 72)으로 하거나 가져오기의 `tier`를 `Standard`로 합니다. AWS의 기재는 통상의 소요 시간(`Bulk`는 통상 48시간 이내, `Standard`는 통상 12시간 이내)이며 상한의 보증이 아닙니다. 이 값은 아카이브 삭제의 유효 기간에도 사용하는 공유 파라미터이므로, 올리면 승인 후에 실행을 멈췄을 때 승인된 항목이 유효한 채로 있는 시간도 늘어납니다. 거부된 항목은 결과 JSON의 `approvalExpired`와 원장의 `notCopiedReason=APPROVAL_EXPIRED`에 남습니다. 복원 요금은 이미 지불한 뒤이므로, `ApprovalValidityHours`를 올려서 가져오기를 다시 실행합니다
-- `MapConcurrency`: 128 MBps 파일 시스템에서 2 GiB 파일 4개를 처리하면서 같은 볼륨에서 다른 NFS 클라이언트로 4 KiB를 읽으면, 그 지연 시간은 `MapConcurrency=4`에서 p99 554 ms, 1에서 p99 2.7 ms였습니다(각 1회). 256 KiB 파일이 많을 때는 10에서 전체 소요 시간이 69분에서 7분으로 짧아졌습니다. 계정의 Lambda 동시 실행 수의 상한에 닿으면 `Lambda.TooManyRequestsException`을 최대 3회 재시도하고, 소진된 항목은 `FAILED`가 됩니다
+- `ApprovalValidityHours`: 가져오기는 복원이 끝났을 때 승인을 한 번 더 확인합니다. 복원 대기가 길면 승인의 기한이 지나, 그 파일은 복사되지 않습니다(`NOT_APPROVED`, 이유 `APPROVAL_EXPIRED`). S3 Glacier Deep Archive의 `Bulk`는 48시간 이내, `Standard`는 12시간 이내가 AWS의 기재입니다([Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), 2026-12-08 열람). 가져오기의 `tier` 기본값은 `Bulk`이므로, `ApprovalValidityHours`를 48보다 긴 값(예 72)으로 하거나 가져오기의 `tier`를 `Standard`로 합니다. AWS의 기재는 통상의 소요 시간(`Bulk`는 통상 48시간 이내, `Standard`는 통상 12시간 이내)이며 상한의 보증이 아닙니다. 이 값은 아카이브 삭제의 유효 기간에도 사용하는 공유 파라미터이므로, 올리면 승인 후에 실행을 멈췄을 때 승인된 항목이 유효한 채로 있는 시간도 늘어납니다. 거부된 항목은 결과 JSON의 `approvalExpired`와 원장의 `notCopiedReason=APPROVAL_EXPIRED`에 남습니다. 복원 요금은 이미 지불한 뒤이므로, `ApprovalValidityHours`를 올려서 가져오기를 다시 실행합니다. S3 Glacier Flexible Retrieval의 `Standard`는 256 KiB 객체 4개를 동시에 요청하여 3시간 2분~3시간 13분에 복원이 끝났습니다(2026-12-08, ap-northeast-1, 1회. AWS의 기재는 3~5시간. [Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), 2026-12-08 열람). 이 관측은 복원이 끝날 때까지의 시간뿐입니다. 대기 후의 복사는 이 실행에서는 관측하지 않았습니다("측정 기록"). `MapConcurrency=1`에서 5개 파일이면 약 16~17.5시간으로 계산됩니다(계산이며 관측이 아닙니다). 5시간 쪽이면 25시간이며, 기본값 24에서는 마지막 파일이 `APPROVAL_EXPIRED`가 될 수 있습니다. 가져오기에서 `Standard` 이하의 꺼내기를 사용한다면 `MapConcurrency`를 올리거나 `ApprovalValidityHours`를 늘립니다. 값의 근거는 한 환경의 관측과 계산이며 일반 법칙이 아닙니다
+- `MapConcurrency`: 128 MBps 파일 시스템에서 2 GiB 파일 4개를 처리하면서 같은 볼륨에서 다른 NFS 클라이언트로 4 KiB를 읽으면, 그 지연 시간은 `MapConcurrency=4`에서 p99 554 ms, 1에서 p99 2.7 ms였습니다(각 1회). 256 KiB 파일이 많을 때는 10에서 전체 소요 시간이 69분에서 7분으로 짧아졌습니다. 계정의 Lambda 동시 실행 수의 상한에 닿으면 `Lambda.TooManyRequestsException`을 최대 3회 재시도하고, 소진된 항목은 `FAILED`가 됩니다. 가져오기에서 S3 Glacier의 복원을 기다릴 때 `MapConcurrency=1`은 파일마다 차례로 기다리므로, 전체 소요는 복원 시간의 약 파일 수 배입니다. `MapConcurrency=4`에서는 4개의 복원 요청이 0.2초 이내에 나가고, 5번째 파일은 빈 슬롯을 기다렸습니다(2026-12-08, S3 Glacier Flexible Retrieval의 `Standard`, 1회)
 - `RestorePollMinutes`: 실측 대기 시간(모두 1회)은 S3 Glacier Flexible Retrieval의 `Standard`에서 첫 번째가 3시간 10분, `Bulk`에서 5시간 28분, S3 Glacier Deep Archive의 `Standard`에서 약 8시간 21분이었습니다. AWS의 기재는 S3 Glacier Flexible Retrieval의 `Expedited`가 1~5분, `Standard`가 3~5시간, `Bulk`가 5~12시간, S3 Glacier Deep Archive의 `Standard`가 12시간 이내, `Bulk`가 48시간 이내입니다([Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), 2026-12-08 열람)
 - `SubnetIds`: Lambda를 공개 서브넷에 연결해도 인터넷으로 나갈 수 없습니다([Enable internet access for VPC-connected Lambda functions](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc-internet.html), 2026-12-08 열람). Fargate를 위해 공개 서브넷(`FargateAssignPublicIp=ENABLED`)을 고르면, 같은 서브넷의 ONTAP REST 함수는 Secrets Manager와 S3에 닿지 못합니다. 공개 서브넷에 연결한 Lambda의 ENI에는 공개 IP가 붙지 않기 때문입니다
 - `OntapSecretArn`: 이 패턴이 사용하는 ONTAP REST API는 볼륨의 파일 목록과 속성의 읽기(`/api/storage/volumes/{uuid}/files`)뿐입니다. ONTAP 관리 사용자는 인증 실패의 반복으로 잠길 수 있습니다. 횟수는 ONTAP 문서에서 확인하십시오. 비밀번호를 명령 이력에 남기지 않도록 파일(권한 600)로 전달합니다([배포 전에 값을 모으는 명령](#배포-전에-값을-모으는-명령)의 5)
@@ -338,6 +340,7 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 | 두 번째 사본 | `SecondCopyBucketName`은 `ArchiveBucketName`과 다르다 | `SecondCopyBucketName must be a different bucket from ArchiveBucketName.` |
 | 가져오기 원본 | `IngestSourceBucketName`은 `ArchiveBucketName`과 다르다 | `IngestSourceBucketName must not be the archive bucket.` |
 | 접두사 | `ArchivePrefix`는 `manifests/` 이외 | `ArchivePrefix must not be manifests/, which holds the run manifests.` |
+| 복원 대기 간격 | `RestorePollMinutes`가 1~7일 때, `RestoreMaxWaitHours`가 그 간격으로 이력 상한에 들어가는 범위 안(1분은 23 이하, 2분은 47 이하, 3분은 71 이하, 4분은 95 이하, 5분은 119 이하, 6분은 142 이하, 7분은 166 이하. 8분 이상은 168까지) | `RestorePollMinutes=<n> is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to <m> or less, or raise RestorePollMinutes.` |
 | Fargate의 CPU와 메모리 | `FargateCpu`별 `FargateMemory`(MiB). 1024는 2048~8192, 2048은 4096~16384(여기까지 1024 단위), 4096은 8192~30720(1024 단위), 8192는 16384~61440(4096 단위), 16384는 32768~122880(8192 단위)([Amazon ECS의 Task CPU and memory](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html), 2026-12-08 확인) | `For FargateCpu <n>, FargateMemory must be one of: … (MiB).` |
 
 `Rules`로 검사할 수 없는 조합은 표의 "선택 방법"에서 확인합니다.
@@ -426,10 +429,11 @@ aws cloudformation describe-stacks --stack-name <stack> \
 
 ### 복원 대기 간격
 
-되돌리기와 가져오기의 복원 대기는 파일 하나하나의 실행 안에서 `RestorePollMinutes`마다 반복됩니다. 1회 실행의 이력은 25,000 이벤트까지입니다. 1회 반복은 14 이벤트로 세었습니다(Wait 2, Task 5, Task 5, Choice 2. 이벤트 종류에서 센 값이며, 실행 이력에서 측정한 것은 아닙니다). 상한의 80 %에 들어가지 않는 `RestorePollMinutes`는 `restore`와 `ingest`의 `select`가 `InvalidConfiguration`으로 거부합니다.
+되돌리기와 가져오기의 복원 대기는 파일 하나하나의 실행 안에서 `RestorePollMinutes`마다 반복됩니다. 1회 실행의 이력은 25,000 이벤트까지입니다. 1회 반복은 14 이벤트로 세었습니다(Wait 2, Task 5, Task 5, Choice 2. 이벤트 종류에서 센 값이며, 실행 이력에서 측정한 것은 아닙니다). 상한의 80 %에 들어가지 않는 `RestorePollMinutes`는 스택의 생성과 업데이트 때 템플릿의 `Rules`가 거부합니다(CloudFormation 자체에서의 평가는 아직 확인하지 않았습니다). `Rules`를 통과한 값도 `restore`와 `ingest`의 `select`가 `InvalidConfiguration`으로 거부합니다. 2026-12-08의 실기에서는 `Rules`가 없는 버전의 스택이 `RestorePollMinutes=1`, `RestoreMaxWaitHours=72`의 업데이트를 받아들였고, 첫 되돌리기가 1초 만에 `InvalidConfiguration`이 되었습니다. `RestorePollMinutes=1`에서 받아들이는 `RestoreMaxWaitHours`는 23 이하입니다(`floor(24 × 60 ÷ 1) × 14`가 20,160이며, 상한의 80 %인 20,000을 넘기 때문입니다).
 
 | `RestoreMaxWaitHours` | 최대 반복 횟수(`RestorePollMinutes=1`일 때) | 받아들이는 `RestorePollMinutes`의 최솟값 |
 |---|---|---|
+| 6 | 360 | 1 |
 | 24 | 1,440 | 2 |
 | 48 | 2,880 | 3 |
 | 72(기본값) | 4,320 | 4 |
@@ -511,7 +515,11 @@ aws cloudformation describe-stacks --stack-name <stack> \
 5. 사본이 없거나, 체크섬이 다르거나, 없거나, 읽을 수 없을 때는 `NOT_VERIFIED`(status는 `archive copy missing or changed: …`)가 되며, 파일은 삭제되지 않는다.
 6. 일시적인 실패(스로틀링, 5xx)는 재시도한다.
 
-`selection=ATIME`은 볼륨의 atime(마지막 접근 시각) 갱신 설정에 의존합니다. 사용하기 전에 다음 2가지 설정을 ONTAP에서 읽습니다. `ssh fsxadmin@<파일 시스템의 관리 엔드포인트의 DNS 이름>`으로 접속하고, `set -privilege advanced` 다음에 `volume show -vserver <SVM 이름> -volume <볼륨 이름> -fields atime-update,atime-update-period`를 실행합니다. 읽기만 하는 명령이며, 이 README를 위해 실행하지는 않았습니다. ONTAP 명령 레퍼런스는 `-atime-update`를 "파일을 읽었을 때 inode의 마지막 접근 시각을 갱신할지"의 설정으로 하고, 기본값을 `true`라고 씁니다. `-atime-update-period`는 갱신과 갱신 사이에 두는 최소 초 수이며, `-atime-update`가 유효할 때만 사용됩니다. 기본값은 그 페이지에 쓰여 있지 않습니다([volume modify](https://docs.netapp.com/us-en/ontap-cli/volume-modify.html), 2026-12-08 열람). FSx for ONTAP 볼륨에서 읽은 값은 이 패턴의 기록에 없습니다.
+`selection=ATIME`은 볼륨의 atime(마지막 접근 시각) 갱신 설정에 의존합니다. 사용하기 전에 다음 2가지 설정을 ONTAP에서 읽습니다. ONTAP REST API의 비공개 CLI 읽기 `GET /api/private/cli/volume?volume=<볼륨 이름>&fields=atime_update,atime_update_period`로 읽을 수 있습니다(ssh는 필요 없습니다). ONTAP 명령으로 읽을 때는 `ssh fsxadmin@<파일 시스템의 관리 엔드포인트의 DNS 이름>`으로 접속하고, `set -privilege advanced` 다음에 `volume show -vserver <SVM 이름> -volume <볼륨 이름> -fields atime-update,atime-update-period`를 실행합니다(이 ssh 경로는 이 README를 위해 실행하지 않았습니다). ONTAP 명령 레퍼런스는 `-atime-update`를 "파일을 읽었을 때 inode의 마지막 접근 시각을 갱신할지"의 설정으로 하고, 기본값을 `true`라고 씁니다. `-atime-update-period`는 갱신과 갱신 사이에 두는 최소 초 수이며, `-atime-update`가 유효할 때만 사용됩니다. 기본값은 그 페이지에 쓰여 있지 않습니다([volume modify](https://docs.netapp.com/us-en/ontap-cli/volume-modify.html), 2026-12-08 열람). 2026-12-08에 1세대 `SINGLE_AZ_1`(128 MBps)의 볼륨 1개에서 REST로 읽었더니 `atime_update`는 `true`, `atime_update_period`는 `0`이었습니다(1회. 다른 설정은 측정하지 않았습니다).
+
+이 패턴의 읽기는 읽은 파일의 atime을 갱신합니다. dry run(해시 계산과 복사의 읽기), Access Point를 통한 그 밖의 읽기, NFS의 읽기, `touch -a`는 모두 atime을 현재 시각으로 만듭니다. 그래서 `selection=ATIME`의 dry run 직후에 같은 입력으로 `olderThanDays`가 1 이상인 `selection=ATIME`을 돌리면 0건이 됩니다. 실측(2026-12-08, 각 3개 파일)은 다음과 같습니다. 10일 전으로 되돌린 atime의 파일 3개를 `olderThanDays=5`의 dry run으로 선택하면, 3회 중 3회, 읽은 직후부터 atime이 현재 시각이 되었고, 같은 입력으로 이어서 돌린 실행은 0건을 선택했습니다. NFS의 읽기와 `touch -a`에서도 atime은 현재 시각이 되었습니다(3개 파일씩, 3회 중 3회). 갱신이 ONTAP의 파일 목록에 나타나기까지는 지연이 있으며, Access Point를 통한 읽기 후 7초보다 뒤, 28초 이내였습니다(3회. 읽기 후 7, 20, 21초에는 보이지 않았고, 14, 27, 28초에 보였다). 복원(되돌리기)의 읽기도 같은 볼륨을 읽지만, 되돌리기의 읽기가 atime에 주는 영향은 측정하지 않았습니다. `selection=ATIME`의 대상으로 삼고 싶은 파일은 다른 실행 전에 읽지 마십시오. dry run 후에 같은 후보를 운영에서 선택하고 싶을 때는 `selection=MTIME`을 사용합니다.
+
+설명하지 못한 0건이 있습니다. 6회의 확인 중 2회에서, atime을 되돌린 직후의 선택이 0건이 되었고, 8초 후와 80초 후에 같은 파일이 선택되었습니다. 그때의 ONTAP의 응답을 받지 않았으므로, 위의 지연으로 설명할 수 있는지는 확인하지 않았습니다. `atime_update`와 `atime_update_period`를 바꾼 경우는 측정하지 않았습니다.
 
 `dryRun=true`에서도 단계 6까지는 진행됩니다. 즉 복사는 이루어지며, 아카이브용 클래스의 보관 요금(최소 보관 기간 있음)이 발생합니다. 시험할 때는 `maxFiles`를 작게 하십시오. 삭제는 이루어지지 않습니다. 결과의 `outcome`의 의미는 "첫 dry run"의 표에 있습니다. 삭제 직전의 확인은, 복사 직후의 대조(`VERIFIED`)부터 삭제까지의 사이(승인 대기 포함)에 사본이 사라지거나 바뀌어서 볼륨의 파일만 삭제되는 형태를 막습니다.
 
@@ -537,12 +545,12 @@ Iceberg, Delta, Hive 형식의 표 데이터 파일, 사용 중인 데이터베�
 
 입력은 `runId`와, `keys` 또는 `prefix` 중 하나입니다. `tier`(기본 `Bulk`)와 `days`(기본 7)를 지정할 수 있습니다.
 1. 원장에서 `DELETED`인 파일을 선택한다. `DELETING`과 `CHANGED`인 파일도 아카이브용 버킷에 사본이 있으면 선택한다(삭제의 중단으로 남은 항목을 되돌릴 수 있도록)
-2. Access Point에 같은 키가 이미 있으면 `EXISTS`로 남기고 덮어쓰지 않습니다. 이 확인은 2회 합니다. 1회째는 복원 요청 전, 2회째는 S3 Glacier의 복원 대기가 끝난 직후이며 복사 직전입니다. 5 GiB를 넘는 파일은 Fargate 태스크가 쓰기 시작하기 직전에 한 번 더 확인하고, 있으면 쓰지 않고 실패로 남깁니다(결과의 `failed`에 실립니다). 확인과 쓰기 사이의 틈은 "제약과 미확인 사항"에 있습니다
+2. Access Point에 같은 키가 이미 있으면 `EXISTS`로 남기고 덮어쓰지 않습니다. 원장의 항목은 `DELETED`인 채로, `restoreRunId`, `restoreOutcome=EXISTS`, `restoreNote`(Access Point에 이미 파일이 있어 아무것도 쓰지 않았다는 취지)가 붙습니다. 이 기록을 원장에 쓰는 변경은 단위 테스트로만 확인했으며 실기에서는 확인하지 않았습니다(2026-12-08의 실기 확인에서는 `EXISTS`의 결과가 실행의 출력에만 있었고, 원장은 `DELETED`인 채였습니다). 원장의 `status`를 봐도, 볼륨에 있는 기존 파일이 원래 파일과 같다고는 할 수 없습니다. 필요하면 그 파일의 SHA-256을 아카이브용 버킷의 사본과 비교합니다. 이 확인은 2회 합니다. 1회째는 복원 요청 전, 2회째는 S3 Glacier의 복원 대기가 끝난 직후이며 복사 직전입니다. 5 GiB를 넘는 파일은 Fargate 태스크가 쓰기 시작하기 직전에 한 번 더 확인하고, 있으면 쓰지 않고 실패로 남깁니다(결과의 `failed`에 실립니다). 확인과 쓰기 사이의 틈은 "제약과 미확인 사항"에 있습니다
 3. S3 Glacier Flexible Retrieval과 S3 Glacier Deep Archive의 객체는 `RestoreObject`를 요청한다(S3 Glacier Instant Retrieval은 불필요)
 4. 완료 대기는 폴링입니다(`RestorePollMinutes`마다 `HeadObject`의 `Restore` 헤더를 읽고, `RestoreMaxWaitHours`에서 중단). EventBridge의 `Object Restore Completed`는 사용하지 않습니다. 버킷의 EventBridge 알림은 켜 두었으므로, 나중에 바꿀 수 있습니다
 5. 버킷에서 Access Point로 `CopyObject`(5 GiB 초과는 Fargate). 원장은 `RESTORED`
 6. 되돌린 파일을 Access Point에서 다시 읽어 해시를 계산하고, 원장의 SHA-256, CRC64NVME, 크기와 비교한다(5 GiB 초과는 Fargate). 일치하면 `RESTORE_VERIFIED`, 다르면 `RESTORE_MISMATCH`
-7. 속성 재적용용 스크립트 `manifests/<runId>-reapply.sh`를 쓴다. 대상은 `RESTORE_VERIFIED`인 파일뿐
+7. 속성 재적용용 스크립트 `manifests/<runId>-reapply.sh`와, 이 되돌리기의 결과 `manifests/<runId>-restore-<restoreRunId>-result.json`을 쓴다. 스크립트의 대상은 `RESTORE_VERIFIED`인 파일뿐. 결과 파일은 실행 출력의 `reapply`와 같은 내용(`outcome`, `files`, `restoreMismatch`, `restoredNotVerified`, `restoredInBucketOnly`, `failed`)에 `runId`, `restoreRunId`, `resultKey` 등을 더한 것. 결과 파일을 쓰는 변경은 단위 테스트로만 확인했으며 실기에서는 확인하지 않았습니다. 2026-12-08의 실기 되돌리기(2회)에서는 쓰이지 않았고, 결과는 실행의 출력(`reapply.outcome`, `reapply.failed`)에만 있었습니다
 
 50 GiB(Access Point의 업로드 상한)를 넘는 파일은 S3 Glacier의 복원을 요청하되, 복원이 끝난 뒤에 Access Point로는 복사하지 않습니다. 원장은 `RESTORED_IN_BUCKET`이 되고, 이유는 원장의 `restoreNote`에 남습니다. 되돌린 파일은 아카이브용 버킷의 `archiveKey`에 있으므로, `aws s3 cp s3://<아카이브용 버킷>/<archiveKey> <저장 위치>`로 다운로드합니다(임시 사본은 `days`로 지정한 일수가 지나면 사라집니다).
 
@@ -552,6 +560,8 @@ Iceberg, Delta, Hive 형식의 표 데이터 파일, 사용 중인 데이터베�
 - `RESTORED`인 채로 대조되지 않은 항목
 - 실패한 항목, 또는 복원 대기가 `RestoreMaxWaitHours`를 넘은 항목(결과의 `failed`)
 - 아카이브용 버킷에만 되돌린 항목(결과의 `restoredInBucketOnly`. 버킷, `archiveKey`, `s3Uri`를 포함)
+
+아카이브용 버킷의 사본이 사라져 있을 때는 항목의 결과가 `FAILED`가 되고, 원장에 `restoreOutcome=FAILED`와 `restoreError`가 붙습니다(`status`는 `DELETED`인 채로, 볼륨에는 아무것도 쓰이지 않습니다). `restoreError`는 AWS SDK의 오류(`S3.NoSuchKeyException`)를 그대로 JSON으로 만든 문자열이며, 읽기 쉬운 설명문이 아닙니다. 결과의 `failed`에 실리고 `outcome`은 `COMPLETED_WITH_ERRORS`입니다(2026-12-08, 1회. `EnableArchiveVersioning=false`인 버킷에서, 사본을 `DeleteObject`한 뒤 `Expedited`로 되돌렸다).
 
 50 GiB를 넘는 파일의 되돌리기는 AWS에서 1회 확인했습니다(2026-12-06, ap-northeast-1, 51 GiB 파일, `Standard`). 복원이 끝난 객체에 대한 되돌리기는 1분 이내에 `RESTORED_IN_BUCKET`으로 끝났고, 결과는 `COMPLETED_WITH_ERRORS`와 `restoredInBucketOnly`의 S3 URI였습니다. 그 URI에서 `aws s3 cp`로 NFS 볼륨에 복사하자 420초가 걸렸고, SHA-256은 원본 파일과 일치했습니다.
 
@@ -583,7 +593,7 @@ Iceberg, Delta, Hive 형식의 표 데이터 파일, 사용 중인 데이터베�
 `requireApproval`의 기본값은 `true`입니다. 생략하면 목록을 `manifests/<runId>.json`에 쓰고 사람의 승인을 기다리며, 승인 전에는 아무것도 복사하지 않습니다. 승인을 생략하려면 `"requireApproval": false`를 JSON 불리언으로 전달합니다.
 
 1. 원본 버킷을 나열하고(`keys`는 `HeadObject`), 파일마다 크기, ETag, 스토리지 클래스, 전체 체크섬, `file-owner`, `file-group`, `file-permissions`, `file-mtime` 메타데이터를 원장에 `INGEST_LISTED`로 기록한다. 항목에는 `direction: INGEST`가 붙는다
-2. `requireApproval: true`에서는 승인을 아카이브와 같은 `approval` 함수, 태스크 토큰, SNS 통지로 요청한다. 승인의 유효 기간은 `ApprovalValidityHours`, 서명은 `ApprovalSigning`이며, 둘 다 아카이브와 같은 스택 파라미터를 사용한다(가져오기 전용 값은 없다). `ApprovalSigning=true`일 때, 가져오기의 각 파일은 복사 전에 `delete` 함수와 같은 검증(서명 기록이 원장의 항목을 덮고 있을 것)을 통과한다. 맞지 않는 파일은 `NOT_APPROVED`(status는 `approval signature invalid`)이며 복사되지 않는다. 시작한 사람과 같은 주체의 승인은 `APPROVAL_REFUSED`. 승인된 항목은 `INGEST_APPROVED`가 된다. 승인이 거부된 경우와 시간 초과인 경우는 `REJECTED_OR_TIMED_OUT`으로 끝나며 아무것도 복사하지 않는다. `false`에서는 기다리지 않고 절차 3으로 진행한다
+2. `requireApproval: true`에서는 승인을 아카이브와 같은 `approval` 함수, 태스크 토큰, SNS 통지로 요청한다. 승인의 유효 기간은 `ApprovalValidityHours`, 서명은 `ApprovalSigning`이며, 둘 다 아카이브와 같은 스택 파라미터를 사용한다(가져오기 전용 값은 없다). `ApprovalSigning=true`일 때, 가져오기의 각 파일은 복사 전에 `delete` 함수와 같은 검증(서명 기록이 원장의 항목을 덮고 있을 것)을 통과한다. 맞지 않는 파일은 복사되지 않으며, 그 항목의 결과는 `outcome: NOT_APPROVED`, `reason: APPROVAL_SIGNATURE_INVALID`가 된다(`status`는 `approval signature invalid`). 이 이유는 Step Functions의 항목 출력과 결과 파일의 `notCopied`에 남는다. 원장의 항목은 `INGEST_APPROVED`인 채로, 이유의 속성은 붙지 않는다(승인의 기한 만료만 원장에 `notCopiedReason`을 쓴다). 2026-12-08에 승인 후에 원장의 `size`를 바꿔 1회 확인했다. 시작한 사람과 같은 주체의 승인은 `APPROVAL_REFUSED`. 승인된 항목은 `INGEST_APPROVED`가 된다. 승인이 거부된 경우와 시간 초과인 경우는 `REJECTED_OR_TIMED_OUT`으로 끝나며 아무것도 복사하지 않는다. `false`에서는 기다리지 않고 절차 3으로 진행한다
 3. 파일마다, 승인이 있으면 지금의 실행이 `INGEST_APPROVED`로 만든 항목인지와 승인이 유효 기간 안인지를 확인한다. Access Point에 같은 키가 있으면 `EXISTS`를 기록하고 덮어쓰지 않는다. S3 Glacier의 복원 대기가 있는 파일은 대기 후에 이 2가지를 한 번 더 확인하고 나서 복사한다. 복원 대기가 `ApprovalValidityHours`를 넘으면 승인의 기한이 지나, 그 파일은 복사되지 않는다(`NOT_APPROVED`). 5 GiB를 넘는 파일은 Fargate 태스크가 쓰기 시작하기 직전에 한 번 더 같은 키의 유무를 확인하고, 있으면 쓰지 않고 항목을 `FAILED`로 한다
 4. S3 Glacier Flexible Retrieval과 S3 Glacier Deep Archive의 객체는 `RestoreObject`를 요청하고, `RestorePollMinutes`마다 완료를 확인한다(되돌리기와 같다)
 5. 50 GiB를 넘는 객체는 Access Point로 복사하지 않고 `RESTORED_IN_BUCKET`을 기록한다(`restoreNote`와 `s3Uri`가 남는다). 이용자가 버킷에서 `aws s3 cp s3://<원본 버킷>/<키> <NFS 마운트 위치>`로 복사한다
@@ -594,6 +604,8 @@ Iceberg, Delta, Hive 형식의 표 데이터 파일, 사용 중인 데이터베�
 실행의 마지막에 `manifests/<runId>-result.json`을 쓰고, EMF 메트릭(`IngestVerified`, `IngestMismatch`, `IngestExists`, `IngestFailed`, `IngestNotCopied`, `IngestBytesCopied`)을 내보내고, 통지를 보내고, 남은 태스크 토큰을 지웁니다. `outcome`은 전 건이 `INGEST_VERIFIED` 또는 `EXISTS`이면 `COMPLETED`, 그 외가 남으면 `COMPLETED_WITH_ERRORS`입니다. `INGEST_MISMATCH`인 파일은 Access Point에 남습니다. 이 방향은 아무것도 삭제하지 않으므로, 제거할지는 결과를 보고 정하십시오.
 
 가져오기의 항목은 아카이브의 항목과 섞이지 않습니다. 항목에 `direction: INGEST`가 붙고, 상태 이름(`INGEST_LISTED`, `INGEST_APPROVED`, `INGESTED`, `INGEST_VERIFIED`, `INGEST_MISMATCH`, `EXISTS`)이 겹치지 않으며, `APPROVED`도 되지 않으므로 `delete` 함수가 선택하는 일은 없습니다. 만일을 위해 `delete` 함수는 `direction`이 `INGEST`인 항목을 `NOT_APPROVED`로 거부하고, 되돌리기의 선택에서도 제외합니다.
+
+S3 Glacier의 `Standard` 이하의 꺼내기로 가져올 때는, 복원 대기와 승인 유효 기간의 관계를 정합니다. S3 Glacier Flexible Retrieval의 `Standard`는 256 KiB 객체 4개를 동시에 요청하여 3시간 2분~3시간 13분에 복원이 끝났습니다(2026-12-08, ap-northeast-1, 1회. AWS의 기재는 3~5시간). `MapConcurrency=1`에서는 다음 파일의 복원 요청이 이전 파일의 실행이 끝난 뒤에 나갑니다. 5개 파일이면 약 16~17.5시간으로 계산됩니다(계산이며 관측이 아닙니다). AWS 기재의 5시간 쪽이면 25시간이며, 기본값 `ApprovalValidityHours=24`에서는 마지막 파일이 `APPROVAL_EXPIRED`가 될 수 있습니다. `MapConcurrency`를 올리거나 `ApprovalValidityHours`를 늘립니다. 이 값은 한 환경의 관측과 계산이며 일반 법칙이 아닙니다. 대기 후의 복사는 `Standard`에서는 관측하지 않았습니다(복원이 끝난 후의 서명 확인에서 거부되었기 때문. "측정 기록"). `Expedited` 복원 후의 복사는 통과했습니다(2026-12-08, 1회).
 
 원본 객체에 POSIX 메타데이터(`file-owner`, `file-group`, `file-permissions`, `file-mtime`. [Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-posix-permissions.html)와 [FSx for Lustre](https://docs.aws.amazon.com/fsx/latest/LustreGuide/posix-metadata-support.html)의 가이드에 있는 형식)가 붙어 있을 때는, `INGEST_VERIFIED`인 파일에 대해 되돌리기와 같은 형태의 `manifests/<runId>-reapply.sh`를 씁니다. 사용법은 "속성 재적용"과 같습니다. 모드는 하위 9비트만 사용하며 setuid 등은 이어받지 않습니다. 메타데이터가 없으면 소유자는 Access Point의 파일 시스템 사용자(이 환경에서는 0:1, 모드 644, 수정 시각은 복사한 시각)가 됩니다.
 
@@ -606,7 +618,7 @@ aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
 
 | 상황 | 적합한 수단 | 수단 쪽의 조건 |
 |---|---|---|
-| 단 한 번, 1,000건 이하이며 승인과 대조를 남기고 싶다 | 이 패턴의 가져오기 | 스택 1개에 원본 버킷 1개만. 키가 이미 있으면 `EXISTS`로 덮어쓰지 않습니다. 원본 객체가 갱신되어도 2회째 이후의 실행에 반영되지 않습니다(지속적인 동기화는 할 수 없습니다). 1,000건 실행의 소요 시간은 측정하지 않았습니다(아카이브 쪽은 256 KiB 파일 1,000개, `MapConcurrency=1`에서 69분 10초) |
+| 단 한 번, 1,000건 이하이며 승인과 대조를 남기고 싶다 | 이 패턴의 가져오기 | 스택 1개에 원본 버킷 1개만. 키가 이미 있으면 `EXISTS`로 덮어쓰지 않습니다. 원본 객체가 갱신되어도 2회째 이후의 실행에 반영되지 않습니다(지속적인 동기화 용도로는 사용하지 않습니다). 1,000건 실행의 소요 시간은 1 KiB 객체 1,000개(S3 Standard, `ApprovalSigning=true`, 승인 대기 13초 포함)에서 `MapConcurrency=1`이 37분 46초, 4가 10분 7초였습니다(2026-12-08, 각 1회. 다른 객체 크기와 복원을 포함하는 경우는 측정하지 않았습니다. 아카이브 쪽은 256 KiB 파일 1,000개, `MapConcurrency=1`에서 69분 10초) |
 | 지속적인 동기화, 1,000건을 넘는 마이그레이션, 메타데이터의 완전한 인계(ACL 포함)가 필요하다 | 마이그레이션이나 복제용 AWS 서비스, ONTAP의 기능 | 각각의 문서에서 FSx for ONTAP의 S3 Access Points 지원과 인계할 수 있는 메타데이터를 확인하고 선택합니다 |
 | 수작업으로 충분한 소수의 파일 | `aws s3 cp` 등으로 직접 복사한다 | 대조와 승인의 기록은 직접 남깁니다 |
 
@@ -667,6 +679,8 @@ aws stepfunctions send-task-failure --task-token "$TOKEN" --error Rejected --cau
 토큰은 Parameter Store 외에도 Step Functions 실행의 입력(`RequestApproval`이 Lambda 함수로 전달하는 페이로드)에도 포함됩니다. 실행 이력(`GetExecutionHistory`)에 토큰이 남는지는 확인하지 않았습니다. 남는 경우, `states:GetExecutionHistory`가 허용된 주체는 Parameter Store와 KMS 권한 없이 토큰을 읽을 수 있습니다. `states:SendTaskSuccess`와 `states:SendTaskFailure`는 IAM에서 리소스를 지정할 수 없어([Step Functions의 인가 레퍼런스](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsstepfunctions.html), 2026-11-26 확인), 이 상태 머신의 실행만으로 좁힐 수 없습니다. 토큰을 가진 사람이 그 실행을 승인할 수 있습니다. 따라서 승인하는 주체가 아닌 역할에는 `states:SendTaskSuccess`, `states:SendTaskFailure`에 더해 `states:GetExecutionHistory`도 허용하지 마십시오.
 
 ### 승인자 역할과 시작하는 사람의 역할 예
+
+만드는 순서가 있습니다. 감사용 역할은 배포 전에 만듭니다. `AuditPrincipalArn`에 그 ARN을 전달하고, 키 정책이 그것을 지명하기 때문입니다. 승인자 역할의 `kms:Decrypt` 문은 배포 후에 만듭니다. `Resource`의 `ApprovalTokenKeyArn`이 배포 후 스택의 출력에 있기 때문입니다. 첫 판의 문은 `Resource`를 `key/*`(계정의 KMS 키 전체)로 하고, `kms:ViaService` 조건으로 좁힐 수 있습니다. 출력을 얻으면 `ApprovalTokenKeyArn`으로 바꿉니다. 2026-12-08의 확인에서는 승인자와 시작한 사람의 역할을 따로 만들어, 같은 계정의 다른 세션에서 맡아 통과시켰습니다.
 
 승인자 역할의 IAM 정책 예입니다. `StartExecution`은 이 역할에 붙이지 마십시오.
 
@@ -735,7 +749,7 @@ aws stepfunctions send-task-failure --task-token "$TOKEN" --error Rejected --cau
 
 `approval` 함수는 승인을 수리하면(승인자 확인 후, 어느 항목도 `APPROVED`로 하기 전에) 정규화한 JSON 페이로드(키를 오름차순, 공백 없음, UTF-8, 부동소수점 없음)를 만들고, 그 SHA-256을 스택의 키(`ECC_NIST_P256`, `ECDSA_SHA_256`)로 서명합니다. 페이로드는 `version`, `runId`, `executionArn`, `approver`, `requestedBy`, `approvedAt`(원장에 쓰는 값과 같은 것), `manifestKey`, `manifestSha256`(저장된 매니페스트의 바이트열의 SHA-256), `items`(키 순으로 늘어놓은, 원장에 있는 그대로의 key, size, ETag, sha256, crc64nvme), `prevSignature`입니다. 기록 `manifests/<runId>-approval-signed.json`에는 페이로드, `payloadSha256`, base64의 `signature`, `keyId`, `signingAlgorithm`이 들어갑니다. 승인한 원장의 각 항목에는 `approvalSigKey`와 `approvalPayloadSha256`이 붙습니다.
 
-`prevSignature`는 연쇄의 선두, 즉 원장의 항목 `#CHAIN`/`head`의 서명입니다. 선두는 직전 서명을 조건으로 한 조건부 갱신으로 움직이므로, 동시의 2개 승인이 같은 직전 서명을 가리키는 일은 일어나지 않습니다. 진 쪽은 새 선두를 읽고 다시 서명하며, 최대 10회이고, 소진되면 승인이 실패하여 아무것도 `APPROVED`가 되지 않습니다. 같은 승인의 재시도(Step Functions가 태스크를 재시도합니다)는 같은 실행과 같은 승인자의 기록만을, 첫 시도가 쓴 것으로 재사용합니다. 같은 `runId`를 `resume`한 실행의 승인은 이전 기록을 덮어쓰지 않고, 다음 회의 기록 `manifests/<runId>/resume-<n>-approval-signed.json`(`n`은 2부터. 상한은 "중단된 삭제의 복구")으로 같은 연쇄에 추가됩니다. `runId`에 `/`는 사용할 수 없으므로, 다른 실행이 이 키에 쓰는 일은 없습니다.
+`prevSignature`는 연쇄의 선두, 즉 원장의 항목 `#CHAIN`/`head`의 서명입니다. 선두는 직전 서명을 조건으로 한 조건부 갱신으로 움직이므로, 동시의 2개 승인이 같은 직전 서명을 가리키는 일은 일어나지 않습니다. 진 쪽은 새 선두를 읽고 다시 서명하며, 최대 10회이고, 소진되면 승인이 실패하여 아무것도 `APPROVED`가 되지 않습니다. 같은 승인의 재시도(Step Functions가 태스크를 재시도합니다)는 같은 실행과 같은 승인자의 기록만을, 첫 시도가 쓴 것으로 재사용합니다. 같은 `runId`를 `resume`한 실행의 승인은 이전 기록을 덮어쓰지 않고, 다음 회의 기록 `manifests/<runId>/resume-<n>-approval-signed.json`(`n`은 2부터. 상한은 "중단된 삭제의 복구")으로 같은 연쇄에 추가됩니다. 그 회의 매니페스트도 최초 회의 `manifests/<runId>.json`을 덮어쓰지 않고, `manifests/<runId>/resume-<n>.json`(항목 목록은 같은 곳의 `resume-<n>-items.json`)에 쓰이며, 기록의 `manifestKey`가 그것을 가리킵니다. `runId`에 `/`는 사용할 수 없으므로, 다른 실행이 이 키에 쓰는 일은 없습니다.
 
 | 조작 | 주체 | 강제하는 구조 |
 |---|---|---|
@@ -749,11 +763,12 @@ aws stepfunctions send-task-failure --task-token "$TOKEN" --error Rejected --cau
 
 ### 서명 키의 보존
 
-서명 키는 스택을 삭제해도 남습니다(`DeletionPolicy: Retain`, `UpdateReplacePolicy: Retain`). 키가 사라지면 남은 아카이브용 버킷의 서명 기록을 `kms:Verify`로 검증할 수 없게 되기 때문입니다. 다음 4가지를 알아 두십시오.
+서명 키는 스택을 삭제해도 남습니다(`DeletionPolicy: Retain`, `UpdateReplacePolicy: Retain`). 키가 사라지면 남은 아카이브용 버킷의 서명 기록을 `kms:Verify`로 검증할 수 없게 되기 때문입니다. 다음 5가지를 알아 두십시오.
 
 - 키의 월 요금이 남습니다. AWS KMS의 요금은 키 1개당 월 1 미국 달러(시간 비례. 비대칭 키도 같은 금액)입니다. 서명과 검증 요청은 별도로 과금됩니다([AWS KMS 요금](https://aws.amazon.com/kms/pricing/), 2026-12-08 확인. 단가는 바뀌므로 리전과 날짜를 확인하십시오). 삭제가 예약된 키는 과금되지 않습니다(같은 페이지)
 - 별칭(`alias/<stack>-approval-signing`)은 스택과 함께 사라집니다. 스택을 삭제하기 전에 출력 `ApprovalSigningKeyArn`의 키 ID를 적어 두십시오. 삭제한 후에는 `aws kms list-keys`의 목록에서 설명이 `Signs the <stack> approval records`인 키를 찾습니다
-- `ApprovalSigning`을 `false`로 하는 업데이트에서도 키는 남습니다. AWS의 기재에서는 `Retain`은 스택 업데이트로 리소스가 스택에서 빠지는 경우에도 적용됩니다([DeletionPolicy attribute](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-attribute-deletionpolicy.html), 2026-12-08 확인). 이 패턴에서는 실기에서 확인하지 않았습니다
+- `ApprovalSigning`을 `false`로 하는 업데이트에서도 키는 남습니다. AWS의 기재에서는 `Retain`은 스택 업데이트로 리소스가 스택에서 빠지는 경우에도 적용됩니다([DeletionPolicy attribute](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-attribute-deletionpolicy.html), 2026-12-08 확인). 실기에서는 `true` → `false` 업데이트로 별칭이 사라지고 키는 남았으며, `false` → `true` 업데이트로 새 키가 만들어졌습니다(2026-12-08, 1회. 스택의 이벤트로 확인)
+- `ApprovalSigning`을 `true` → `false` → `true`로 전환하면, 전환 전에 승인한 가져오기는 모두 거부됩니다. `delete` 함수와 `ingest` 함수는 서명 기록의 `keyId`가 아니라 함수의 환경 변수의 키(스택의 현재 키)로 `kms:Verify`를 호출하기 때문입니다(구현을 읽고 확인). 실기에서는 전환 전에 승인한 가져오기 2회의 전체 10개 파일이 `NOT_APPROVED`, 이유 `APPROVAL_SIGNATURE_INVALID`(`kms:Verify failed: KMSInvalidSignatureException`)로 거부되었습니다(2026-12-08). 아카이브의 `delete`의 거부는 같은 검증 코드를 읽고 도출한 것이며 실기에서는 관측하지 않았습니다. 전환은 승인 대기 중인 실행이 없는 상태에서 합니다. 전환한 후에는 승인했지만 아직 실행하지 않은 가져오기와 삭제를 승인부터 다시 합니다(아카이브는 `reconcile`과 `resume`, 가져오기는 새 `runId`). 전환 전의 기록을 이전 키로 검증할 수 있는지는 확인하지 않았습니다
 - 불필요해지면 승인 기록의 보존 기간이 끝난 뒤에 `aws kms schedule-key-deletion --key-id <키 ID>`로 삭제를 예약합니다
 
 배포 직후에 공개 키를 가져와서 아카이브용 버킷과는 별도의 보관 장소(감사용 계정 등)에 두십시오. 공개 키가 있으면 키가 사라진 뒤에도 `tools/verify_approval_chain.py --offline-public-key`로 검증할 수 있습니다.
@@ -764,7 +779,24 @@ aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey
 
 ### 감사 도구 실행
 
-`tools/verify_approval_chain.py`는 `*-approval-signed.json`과 `resume` 회차의 키(`<runId>/resume-<n>-approval-signed.json`)를 모두 열거해 `approvedAt` 순으로 늘어놓고, 각 서명을 검증하며, 각 `prevSignature`가 직전 기록의 서명과 같은지, 마지막 서명이 원장의 연쇄 선두와 같은지를 확인하고, 현재 저장되어 있는 매니페스트에서 `manifestSha256`을 다시 계산합니다. 기록마다 `OK` 또는 `BREAK` 1행을 출력하고, 하나라도 깨져 있으면 종료 코드 1로 끝납니다. 아카이브용 버킷의 `s3:GetObject`와 `s3:ListBucket`, 원장의 `dynamodb:GetItem`, `kms:Verify`(`--offline-public-key`를 붙이면 불필요)가 필요합니다.
+`tools/verify_approval_chain.py`는 `*-approval-signed.json`과 `resume` 회차의 키(`<runId>/resume-<n>-approval-signed.json`)를 모두 열거하고, 연쇄의 순서(각 기록이 직전의 서명을 `prevSignature`로 가지는 순서. 선두는 `prevSignature`가 빈 기록)로 따라갑니다. `approvedAt` 순으로는 늘어놓지 않습니다. 동시의 승인은 `approvedAt`을 먼저 구한 뒤에 연쇄의 선두를 조건부로 갱신하므로, 수 밀리초 차이의 2개 승인은 시각과 반대 순서로 이어질 수 있기 때문입니다. 따라가지 못한 기록(분기, 결손, 바꿔 쓴 `prevSignature`)은 시각순으로 마지막에 덧붙이고, `prevSignature`의 `BREAK`를 보고합니다. 기록마다 다음을 확인합니다.
+
+- 서명이 검증되는 것
+- `prevSignature`가 직전 기록의 서명과 같은 것
+- 마지막 서명이 원장의 연쇄 선두와 같은 것
+- 기록의 `manifestKey`가 가리키는 매니페스트에서 `manifestSha256`을 다시 계산한 값이 기록과 같은 것. 최초 회는 `manifests/<runId>.json`, `resume` 회는 `manifests/<runId>/resume-<n>.json`입니다. 회마다 자신의 매니페스트와 대조하므로 `resume`에서 이전 회의 `BREAK`는 나오지 않습니다
+- 기록이 열거하는 파일에 대해, 원장 항목의 크기, ETag, 체크섬이 서명했을 때의 값과 같은 것. 원장의 항목이 없다, 크기나 ETag가 없다, 값이 다르다, 어느 것이나 `BREAK`입니다. 나중 회에서 다시 승인한 항목은 나중 회의 기록과 비교합니다. 어느 기록에도 속하지 않는 항목도 `BREAK`입니다. `approvedBy`, `approvedAt`, 실행의 ARN, `requestedBy`, `reference`는 이 감사 도구는 비교하지 않습니다(`delete` 함수는 비교합니다)
+
+기록마다 `OK` 또는 `BREAK` 1행을 출력하고, 하나라도 깨져 있으면 종료 코드 1로 끝납니다. 아카이브용 버킷의 `s3:GetObject`와 `s3:ListBucket`, 원장의 `dynamodb:GetItem`(기록이 열거하는 파일 1개당 1회. 1,000개 파일이면 1,000회), `kms:Verify`(`--offline-public-key`를 붙이면 불필요)가 필요합니다.
+
+출력의 읽는 법입니다(출력의 문구는 `tools/verify_approval_chain.py`의 것입니다).
+
+| 출력 | 의미 | 볼 것 |
+|---|---|---|
+| `OK    <runId> <승인 시각> approver=... files=<건수>`(기록마다)와, 마지막의 `OK    chain head matches the last record (<N> records)` | 모든 기록의 서명, 연쇄, 매니페스트, 원장의 값이 일치하고, 마지막 서명이 연쇄의 선두와 같다 | 없음 |
+| `BREAK <runId> ...: manifest differs from manifestSha256` | 기록이 가리키는 매니페스트가 승인 때와 다르다 | 그 매니페스트의 바꿔 쓰기나 교체. 다만 매니페스트를 회마다 나누는 변경을 넣기 전에 `resume`한 실행에서는, 최초 회의 기록이 덮어쓴 뒤의 매니페스트를 가리켜 이 `BREAK`가 됩니다. 그 기록은 덮어쓰기 전의 최초 회의 매니페스트를 복원할 수 없으므로 고칠 수 없습니다 |
+| `BREAK <runId> ...: prevSignature is not the signature of the record before it` | 연쇄의 순서에서 직전 기록의 서명을 가리키지 않는다 | 기록의 결손, 교체, 분기. 연쇄의 순서로 따라가는 버전에서는 수 밀리초 차이의 병렬 승인만으로는 나오지 않습니다 |
+| 원장의 값의 `BREAK`(항목이 없다, 크기나 ETag가 없다, 값이 다르다, 어느 기록에도 속하지 않는 항목) | 승인 후에 원장의 항목이 바꿔 쓰였다 | 원장의 항목과 서명한 기록 |
 
 ```bash
 python3 tools/verify_approval_chain.py \
@@ -785,7 +817,7 @@ python3 tools/verify_approval_chain.py \
 
 ### 서명 확인이 실패했을 때
 
-`kms:Verify`, 서명 기록의 읽기, `states:DescribeExecution`이 일시적으로 실패했을 때(스로틀링, 5xx)는 삭제를 시도하지 않고 재시도합니다(10초부터 배로 늘려 최대 5회). 재시도가 소진된 파일은 `APPROVED`인 채로 남고 `FilesStuckDeletingAlarm`이 울립니다. 서명이 맞지 않을 때(기록이 없음, 바뀌었음)의 `NOT_APPROVED`(status는 `approval signature invalid`)와는 구별됩니다. 후자는 항목에 `approvalCheck=INVALID` 표시가 붙고, 결과 파일의 `approvalSignatureInvalid`와 메트릭 `ApprovalSignatureInvalid`로 집계되며, `ApprovalSignatureInvalidAlarm`이 울립니다. 이 경보가 울렸을 때는 `resume` 전에 `tools/verify_approval_chain.py`를 실행합니다.
+`kms:Verify`, 서명 기록의 읽기, `states:DescribeExecution`이 일시적으로 실패했을 때(스로틀링, 5xx)는 삭제를 시도하지 않고 재시도합니다(10초부터 배로 늘려 최대 5회). 재시도가 소진된 파일은 `APPROVED`인 채로 남고 `FilesStuckDeletingAlarm`이 울립니다. 서명이 맞지 않을 때(기록이 없음, 바뀌었음)의 `NOT_APPROVED`(status는 `approval signature invalid`)와는 구별됩니다. 후자는 항목에 `approvalCheck=INVALID` 표시가 붙고, 결과 파일의 `approvalSignatureInvalid`와 메트릭 `ApprovalSignatureInvalid`로 집계되며, `ApprovalSignatureInvalidAlarm`이 울립니다. 이 경보가 울렸을 때는 `resume` 전에 `tools/verify_approval_chain.py`를 실행합니다. 가져오기의 항목에는 `approvalCheck=INVALID` 표시가 붙지 않습니다(표시를 붙이는 것은 `delete`뿐입니다). 가져오기에서 서명이 맞지 않은 항목은 `ApprovalSignatureInvalidAlarm`을 울리지 않습니다(구현에서 도출한 기술이며, 경보가 울리지 않는 것은 실기에서 관측하지 않았습니다). 가져오기의 실패는 결과의 `notCopied`와 `IngestNotCopiedAlarm`으로 봅니다. `ApprovalSigning`을 전환한 뒤에는 전환 전에 승인한 항목이 모두 이 형태로 거부됩니다([서명 키의 보존](#서명-키의-보존)). 원장의 항목은 `INGEST_APPROVED`인 채로 이유는 붙지 않으므로, 원인은 실행의 출력과 `ingest` 함수의 로그(`kms:Verify failed`)에서 읽습니다.
 
 ### 검지할 수 없는 것
 
@@ -863,18 +895,20 @@ aws ecr describe-images --repository-name <리포지토리> --image-ids imageTag
 | ONTAP 관리 엔드포인트 인증서의 검증 | `OntapVerifySsl`의 값을 읽는다. `false`일 때 `OntapRestSecurityGroup`의 송신 대상을 확인한다 | `false`인 동안 송신은 ONTAP 관리 엔드포인트의 443과 AWS 서비스로의 경로뿐. 인증서를 검증하는 구성(`true`)은 현재 배포에서는 사용할 수 없다(함수는 환경 변수 `ONTAP_CA_CERT_PATH`의 인증서를 읽지만, 템플릿에는 인증서를 전달하는 설정이 없다. 미측정. 이유: 기술적으로 미착수) | 송신을 좁힌다. 검증이 필요할 때는 인증서를 함수로 전달하는 변경을 넣어, FSx for ONTAP의 인증서로 통과하는지를 먼저 확인한다 |
 | ONTAP 관리 엔드포인트로의 수신 허가 | `aws cloudformation describe-stack-resources --stack-name <stack> --logical-resource-id OntapRestSecurityGroup --query 'StackResources[0].PhysicalResourceId'`로 ID를 가져와, FSx for ONTAP의 네트워크 인터페이스의 보안 그룹의 인바운드 규칙에 이 ID로부터의 443이 있는지 확인한다 | 인바운드 규칙이 있다. `selection=ATIME`의 dry run(`maxFiles`를 1)이 통과한다 | 규칙을 추가한다. 타임아웃으로 실패하는 동안에는 재실행을 계속하지 않는다(ONTAP 쪽 인증 실패 횟수를 늘리지 않는다) |
 | 네트워크 경로 | [네트워크 전제](#네트워크-전제)대로 `ontap_rest`와 Fargate가 닿는 곳을 확인한다. 공개 서브넷에 `ontap_rest`를 두지 않았을 것 | `maxFiles`를 1로 한 `selection=ATIME`의 dry run과, 5 GiB를 넘는 파일을 1개 포함한 dry run이 통과한다 | 경로를 추가한다(NAT 또는 VPC 엔드포인트). 공개 서브넷의 Lambda는 밖으로 나갈 수 없다 |
+| 아카이브용 버킷의 버저닝 | `aws s3api get-bucket-versioning --bucket <ArchiveBucketName>` | `EnableArchiveVersioning=true`이면 `Enabled`, `false`(기본값)이면 `Suspended`(2026-12-08, `false`에서 1회). `Suspended`인 버킷에서는 `DeleteObject`가 이전 버전을 남기지 않는 `null` 삭제 마커를 붙인다 | 서명 기록이나 사본을 덮어쓰기와 삭제에서 되돌릴 수 있게 하고 싶을 때는 `EnableArchiveVersioning=true`로 하여 업데이트한다 |
 
 #### 승인, 삭제, 되돌리기
 
 | 항목 | 확인 방법 | 기대하는 결과 | 실패 시 대처 |
 |---|---|---|---|
 | 첫 실행의 입력 | 입력에 `storageClass`를 쓴다. `maxFiles`를 20으로 한다. `dryRun`은 쓰지 않는다 | 원장의 `archiveKey` 객체의 `aws s3api head-object --bucket <ArchiveBucketName> --key <archiveKey> --query StorageClass`가 선택한 클래스와 일치한다 | 다른 클래스로 복사된 경우, 그 사본은 최소 보관 기간분의 요금이 남는다. 지우고 새 `runId`로 다시 한다 |
-| 통지 메일의 구독 | `aws sns list-subscriptions-by-topic --topic-arn <NotificationTopicArn> --query 'Subscriptions[].SubscriptionArn'` | `PendingConfirmation`이 없다. dry run의 승인 요청 메일이 도착한다 | 구독 확인 링크를 누른다. 도착하지 않을 때는 스팸 분류와, 수신처가 공유 수신처인지를 확인한다 |
+| 통지 메일의 구독 | `aws sns list-subscriptions-by-topic --topic-arn <NotificationTopicArn> --query 'Subscriptions[].SubscriptionArn'` | `PendingConfirmation`이 없다. dry run의 승인 요청 메일이 도착한다. 메일을 수신할 수 없는 시험용 스택에서는 `PendingConfirmation`이 남고, 승인은 Parameter Store의 토큰으로 통과한다(2026-12-08, 1회) | 구독 확인 링크를 누른다. 도착하지 않을 때는 스팸 분류와, 수신처가 공유 수신처인지를 확인한다. 운영에서는 수신할 수 있는 공유 주소로 한다 |
 | 승인 대기 경보의 설정 | `aws cloudformation describe-stacks --stack-name <stack> --query "Stacks[0].Parameters[?starts_with(ParameterKey, 'Approval')].[ParameterKey,ParameterValue]"` | `ApprovalAlarmHours`가 `ApprovalTimeoutHours`보다 작다(기본은 24와 72) | `ApprovalAlarmHours`가 `ApprovalTimeoutHours` 이상이면 승인 대기가 시간 초과로 끝날 때까지 경보가 울리지 않습니다. `ApprovalAlarmHours`를 작게 하여 업데이트한다 |
 | 자기 승인의 거부 | 시작한 사람과 같은 주체로 승인한다(`send-task-success`) | `APPROVAL_REFUSED`이며, 아무것도 `DELETED`가 되지 않는다 | `RequireSeparateApprover`가 `true`인지 확인한다 |
 | 승인 대기 중의 변경 | dry run이 아니라 테스트용 볼륨에서, 승인 전에 NFS로 파일 1개를 고쳐 쓴다 | 승인 후 그 파일이 `CHANGED`로 남는다 | 원장의 `etag`와 `size`를 확인하고 `delete` 함수의 로그를 읽는다 |
-| 되돌리기 통합 실행 | 작은 파일을 지우고 `restore`를 실행한다 | `RESTORE_VERIFIED`, `reapply.sh`가 쓰인다. 소요 시간이 선택한 클래스와 `tier`의 실측(되돌리기 절)에 가깝다 | 되돌리기 대기의 설정을 [복원 대기 간격](#복원-대기-간격)에서 확인한다 |
-| 서명 검증과 공개 키의 보존 | `python3 tools/verify_approval_chain.py --bucket <ArchiveBucketName> --table <LedgerTableName> --key-id alias/<stack>-approval-signing`, `aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey --output text > approval-key.b64` | 모든 기록이 `OK`. 공개 키 파일을 스택 밖에 보존했다 | `BREAK`는 원장 또는 기록의 변경. [장애 시 대처](#장애-시-대처)의 "승인자 또는 시작하는 사람의 자격 증명 유출 의심"으로 |
+| dry run 후의 `selection=ATIME` | `selection=ATIME`의 dry run(`olderThanDays`를 1 이상) 후에, 같은 입력으로 한 번 더 `selection=ATIME`을 돌린다. 볼륨의 설정은 `GET /api/private/cli/volume?volume=<볼륨 이름>&fields=atime_update,atime_update_period`(ONTAP REST)로 읽는다 | 2회째는 0건이 된다(`atime_update=true`, `atime_update_period=0`인 볼륨에서 3회 중 3회. 읽은 파일의 atime이 현재 시각이 된다). 새 atime이 ONTAP의 파일 목록에 나타나기까지, 읽기 후 7초보다 뒤, 28초 이내의 지연이 있다 | 같은 후보를 운영에서 선택하고 싶을 때는 `selection=MTIME`으로 한다. dry run 후에 atime을 되돌린 직후의 선택이 0건이 되는 경우가 있으며, 2회의 관측은 설명하지 못했다(8초 후와 80초 후에는 선택되었다) |
+| 되돌리기 통합 실행 | 작은 파일을 지우고 `restore`를 실행한다. 이어서, 같은 키를 Access Point에 다른 내용으로 써 둔 뒤에 되돌리는 대조와, 아카이브용 버킷의 사본을 지운 뒤에 되돌리는 대조를, 테스트용 파일로 한다 | `RESTORE_VERIFIED`, `reapply.sh`와 `manifests/<runId>-restore-<restoreRunId>-result.json`이 쓰인다. 소요 시간이 선택한 클래스와 `tier`의 실측(되돌리기 절)에 가깝다. 같은 키가 있을 때는 항목이 `EXISTS`이며 볼륨의 파일은 써 둔 내용 그대로. 사본이 없을 때는 항목이 `FAILED`(`S3.NoSuchKeyException`)이고, `outcome`이 `COMPLETED_WITH_ERRORS`, 원장이 `DELETED`인 채로 `restoreOutcome=FAILED`와 `restoreError`를 가진다(2026-12-08, 각 1회. 이때의 `EXISTS`의 이유는 실행의 출력에만 있었다) | 되돌리기 대기의 설정을 [복원 대기 간격](#복원-대기-간격)에서 확인한다. 결과 파일이 없으면 스택이 결과 파일을 쓰는 버전인지 확인한다 |
+| 서명 검증과 공개 키의 보존 | `python3 tools/verify_approval_chain.py --bucket <ArchiveBucketName> --table <LedgerTableName> --key-id alias/<stack>-approval-signing`(`boto3`를 설치한 Python으로 실행한다), `aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey --output text > approval-key.b64` | 모든 기록이 `OK`이며 마지막 행이 `OK    chain head matches the last record (<N> records)`. `resume` 회도 그 회의 매니페스트와 대조되어 `OK`(2026-12-08의 실기에서는 `resume` 전의 버전에서 최초 회가 `BREAK`, 수 밀리초 차이의 병렬 승인에서 3건의 `BREAK`가 나왔고, 둘 다 고쳤다. 고친 버전은 단위 테스트만). 공개 키 파일을 스택 밖에 보존했다 | `BREAK`는 원장 또는 기록의 변경. [장애 시 대처](#장애-시-대처)의 "승인자 또는 시작하는 사람의 자격 증명 유출 의심"으로 |
 
 #### 모니터링과 정지
 
@@ -891,7 +925,8 @@ aws ecr describe-images --repository-name <리포지토리> --image-ids imageTag
 |---|---|---|---|
 | Lambda 동시 실행 수 | `aws lambda get-account-settings --query 'AccountLimit'` | `UnreservedConcurrentExecutions`가 `MapConcurrency`의 몇 배이다 | `Lambda.TooManyRequestsException`이 계속되면 항목은 `FAILED`가 된다. `MapConcurrency`를 낮추거나 Service Quotas에서 상향을 요청한다 |
 | `MapConcurrency` | [병렬도 결정 방법](#병렬도-결정-방법)으로 출발점을 정하고, 실행 중에 FSx for ONTAP의 `NetworkThroughputUtilization`과 업무 클라이언트의 지연 시간을 본다 | 사용률의 최댓값이 58 % 이하, 클라이언트의 p99가 실행 전의 2배 이내 | `MapConcurrency`를 1 낮춘다 |
-| 되돌리기의 폴링 간격 | `RestoreMaxWaitHours`에 대해 [복원 대기 간격](#복원-대기-간격)의 표의 값 이상의 `RestorePollMinutes` | 표의 값 이상. 폴링 1회의 실제 이벤트 수를 `aws stepfunctions get-execution-history --execution-arn <자식 실행의 ARN> --reverse-order --max-items 1 --query 'events[0].id'`로 1회째와 2회째 폴링 후에 읽고 차이를 구한다 | 14보다 크면 표의 최솟값을 다시 계산한다 |
+| 되돌리기의 폴링 간격 | `RestoreMaxWaitHours`에 대해 [복원 대기 간격](#복원-대기-간격)의 표의 값 이상의 `RestorePollMinutes` | 표의 값 이상. `Rules`가 있는 버전에서는 부족한 조합(1분과 24시간 이상 등)은 업데이트 시점에 거부된다(`Rules`의 평가는 CloudFormation 자체에서는 미확인. 먼저 거부되는 조합 `1`과 `72`, 받아들이는 조합 `4`와 `72`를 변경 세트로 1회씩 시험한다). `Rules`가 없는 버전에서는 업데이트가 통과하고 첫 되돌리기가 `InvalidConfiguration`으로 실패한다(2026-12-08, 1회). 1회 폴링의 실제 이벤트 수를 `aws stepfunctions get-execution-history --execution-arn <자식 실행의 ARN> --reverse-order --max-items 1 --query 'events[0].id'`로, 1회째와 2회째의 폴링 뒤에 읽어 차이를 구한다 | 14보다 크면 표의 최솟값을 다시 계산한다 |
+| 가져오기의 복원 대기와 승인 유효 기간 | 가져오기에서 S3 Glacier의 `Standard` 이하의 꺼내기를 사용할 때, (파일 수 ÷ `MapConcurrency`, 올림) × 복원 소요가 `ApprovalValidityHours` 미만인지 계산한다. `MapConcurrency=1`에서는 파일 수 × 복원 소요 | 계산 결과가 `ApprovalValidityHours`보다 짧다. 참고: S3 Glacier Flexible Retrieval의 `Standard`는 4개 파일을 동시에 요청하여 3시간 2분~3시간 13분(2026-12-08, 1회). 5개 파일을 `MapConcurrency=1`에서 가져오면 약 16~17.5시간으로 계산된다(계산이며 관측이 아니다). 이 값은 한 환경의 것이며 일반 법칙이 아니다. `Standard` 복원 후의 복사는 관측하지 않았다 | 계산이 `ApprovalValidityHours`를 넘을 때는 `MapConcurrency`를 올리거나 `ApprovalValidityHours`를 늘린다. 넘어서 거부된 항목은 `approvalExpired`에 나온다(복원 요금은 낸 뒤) |
 | 규모와 소요 시간 | [규모와 소요 시간](#규모와-소요-시간)에서 건수로 소요 시간과 상태 전이의 비용을 추정한다 | 1회 실행이 승인자가 목록을 확인할 수 있는 건수이며, 예정한 시간대에 들어간다 | `prefix`로 나누고 `maxFiles`를 정해 반복한다 |
 | 보존 기간의 결정 | 원장, `manifests/`, dry run의 사본, 로그의 보존 기간을 기록을 관리하는 사람과 정한다 | 정한 기간과 기한 후의 삭제 방법이 문서에 있다 | 정해질 때까지 원장과 `manifests/`는 지우지 않는다 |
 
@@ -901,6 +936,7 @@ aws ecr describe-images --repository-name <리포지토리> --image-ids imageTag
 |---|---|---|---|
 | 업데이트 전의 변경 세트 확인 | `sam deploy`의 변경 세트 확인(`confirm_changeset = true`)에서 `aws cloudformation describe-change-set --change-set-name <이름> --stack-name <stack> --query "Changes[?ResourceChange.Replacement=='True'].ResourceChange.[LogicalResourceId,ResourceType]"`를 읽는다 | 버킷, 원장 테이블, KMS 키의 교체가 없다 | 교체가 있을 때는 실행하지 않는다. [배포 후에 바꾸지 않는 파라미터](#배포-후에-바꾸지-않는-파라미터)를 확인한다 |
 | 배포 후에 바꾸지 않는 파라미터 | [배포 후에 바꾸지 않는 파라미터](#배포-후에-바꾸지-않는-파라미터)와, 승인 대기 중인 실행이 없을 것(`aws stepfunctions list-executions --state-machine-arn <ArchiveStateMachineArn> --status-filter RUNNING`) | 실행 중인 실행이 없다 | 실행이 끝날 때까지 기다린다. 멈추는 경우는 [장애 시 대처](#장애-시-대처)로 |
+| `ApprovalSigning`의 전환 | 전환 전에 `aws stepfunctions list-executions --state-machine-arn <ArchiveStateMachineArn> --status-filter RUNNING`과, 원장에서 `APPROVED`, `INGEST_APPROVED` 항목이 없는지 확인한다(가져오기는 `<IngestStateMachineArn>`도) | 승인 대기 중인 실행과, 승인했지만 아직 실행하지 않은 항목이 없다. 전환하면 서명 키가 새로 만들어지고, 전환 전에 승인한 가져오기는 모두 `APPROVAL_SIGNATURE_INVALID`로 거부된다(가져오기 2회의 전체 10개 파일, 2026-12-08). 아카이브의 삭제는 구현에서의 도출이며 실기에서는 관측하지 않았다 | 전환한 후에는 승인했지만 아직 실행하지 않은 가져오기와 삭제를 승인부터 다시 한다. 전환 전의 기록을 이전 키로 검증할 수 있는지는 확인하지 않았다 |
 | 철거 전의 보존 | 공개 키([서명 키의 보존](#서명-키의-보존)), 원장의 내보내기, `manifests/`의 사본, Step Functions 실행 이력의 내보내기(종료 후 90일이 지나면 가져올 수 없다) | 내보낸 파일이 스택 밖에 있다 | 보존한 뒤에 `aws cloudformation delete-stack`을 실행한다 |
 | Lambda 런타임의 기한 | `python3.13`의 폐지 예정일은 2029-06-30([AWS의 기재](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html), 2026-12-08 확인. 예정일이며 바뀔 수 있다) | 기한의 6개월 전에 갱신 계획이 있다 | `template.yaml`의 `Runtime`을 새로운 것으로 바꾸고, `tests/`와 dry run을 통과시킨다 |
 | 파일 시스템의 유지 보수 시간 | `aws fsx describe-file-systems --query 'FileSystems[].[FileSystemId,OntapConfiguration.WeeklyMaintenanceStartTime]'` | 실행의 시간대와 겹치지 않는다(겹쳤을 때의 동작은 미측정. 이유: 의도해서 일으킬 수 없음) | 시간대를 옮긴다 |
@@ -915,7 +951,7 @@ aws ecr describe-images --repository-name <리포지토리> --image-ids imageTag
 | 실행 실패의 통지(`ArchiveExecutionsFailedAlarm`, `RestoreExecutionsFailedAlarm`, 실패 EventBridge 규칙의 메일) | `aws stepfunctions list-executions --state-machine-arn <ArchiveStateMachineArn> --status-filter FAILED --max-items 5`, `aws stepfunctions get-execution-history --execution-arn <실행의 ARN> --reverse-order --max-items 20` | 끝의 `ExecutionFailed`의 `error`와 `cause`. 승인 전에 실패한 실행은 아무것도 삭제하지 않았다 | 입력의 오류(사용이 끝난 `runId`, `dryRun`의 문자열)는 고쳐서 새 `runId`로 실행한다. 권한의 오류는 `delete` 등의 함수의 로그 `/aws/lambda/<stack>-<함수 이름>`을 읽는다. 승인 후에 실패한 경우는 "삭제의 정체" 행으로 |
 | 승인 대기 경보(`ApprovalPendingAlarm`, `WatchdogHeartbeatAlarm`) | `aws ssm describe-parameters --parameter-filters Key=Path,Option=Recursive,Values=/<stack>/approvals --query 'Parameters[].[Name,LastModifiedDate]'`, `aws sns list-subscriptions-by-topic --topic-arn <NotificationTopicArn>` | 기다리고 있는 `runId`와 그 경과 시간. 구독이 `PendingConfirmation`이면 메일이 도착하지 않은 것 | 승인자에게 알린다. 승인하지 않을 경우는 거부(`aws stepfunctions send-task-failure`)하거나 `ApprovalTimeoutHours`로 끝나기를 기다린다. 어느 쪽이든 아무것도 삭제되지 않는다. `WatchdogHeartbeatAlarm`일 때는 `/aws/lambda/<stack>-watchdog`의 로그와 스케줄 규칙을 확인한다 |
 | 삭제의 정체(`FilesStuckDeletingAlarm`) | 원장의 쿼리("중단된 삭제의 복구"의 원장 쿼리)로 `DELETING`과 `APPROVED`가 남은 항목을 읽는다 | 남은 키, `status`. 결과 JSON의 `stuckDeleting`과 `notDeleted` | 같은 `runId`에 `"resume": true`를 붙여 아카이브 상태 머신을 시작한다("중단된 삭제의 복구"). `reconcile`이 정리하고, 남은 파일은 다시 승인을 요청한다 |
-| 가져오기에서 복사되지 않은 항목(`IngestFailedAlarm`, `IngestNotCopiedAlarm`) | 가져오기 결과 JSON(`manifests/<runId>-result.json`)의 `approvalExpired`와 `notCopied`, 원장에서 `FAILED`인 항목의 `reason` | 승인의 기한이 지난 항목은 `approvalExpired`에 나오고 원장의 `notCopiedReason`이 `APPROVAL_EXPIRED`. 서명이 맞지 않은 항목은 `NOT_APPROVED`(status는 `approval signature invalid`). 아무것도 삭제되지 않았다 | 승인 기한 초과는 `ApprovalValidityHours`를 올리거나 가져오기의 `tier`를 `Standard`로 하여 가져오기를 다시 실행한다(복원 요금은 이미 지불한 뒤). `FAILED`는 원장의 `reason`과 `ingest` 함수의 로그를 읽는다 |
+| 가져오기에서 복사되지 않은 항목(`IngestFailedAlarm`, `IngestNotCopiedAlarm`) | 가져오기 결과 JSON(`manifests/<runId>-result.json`)의 `approvalExpired`와 `notCopied`, 원장에서 `FAILED`인 항목의 `reason` | 승인의 기한이 지난 항목은 `approvalExpired`에 나오고, 원장의 `notCopiedReason`이 `APPROVAL_EXPIRED`. 서명이 맞지 않은 항목은 항목의 결과가 `NOT_APPROVED`(`reason`은 `APPROVAL_SIGNATURE_INVALID`)이며 결과의 `notCopied`에 실린다. 원장은 `INGEST_APPROVED`인 채로 이유는 붙지 않는다. 아무것도 지워지지 않았다 | 승인 기한 초과는 `ApprovalValidityHours`를 올리거나 가져오기의 `tier`를 `Standard`로 하여 가져오기를 다시 실행한다(복원 요금은 이미 지불한 뒤). `FAILED`는 원장의 `reason`과 `ingest` 함수의 로그를 읽는다 |
 | 사본의 불일치(`FilesMismatchAlarm`) | 원장에서 `MISMATCH`인 항목을 읽고, `aws s3api head-object --bucket <ArchiveBucketName> --key <archiveKey> --checksum-mode ENABLED`로 사본의 체크섬을 읽는다 | 원본 파일은 삭제되지 않았다(`MISMATCH`는 삭제 대상에서 제외된다). 원장의 값과 버킷의 값이 다르다 | 같은 `runId`는 사용할 수 없다. 원인(변경, 전송 실패)을 조사하여 새 `runId`로 다시 한다. 불일치 사본은 최소 보관 기간을 확인한 뒤에 지운다 |
 | 되돌리기의 불일치(`RestoreMismatchAlarm`) | 원장에서 `RESTORE_MISMATCH`인 항목을 읽는다 | Access Point에 있는 사본이 원장과 일치하지 않는다 | 아카이브용 버킷의 사본이 올바른지 확인하고 `"retryMismatched": true`를 붙여 되돌리기를 실행한다(Access Point의 불일치 사본이 덮어써진다) |
 | 실패한 항목(`FilesFailedAlarm`) | 원장에서 `FAILED`인 항목을 읽고, 원장의 `reason`과 해당 함수의 로그를 읽는다 | 실패한 단계(복사, 해시 계산, 삭제)와 이유. 스로틀이면 `Lambda.TooManyRequestsException` | 스로틀은 `MapConcurrency`를 낮춘다. 권한은 `AccessDenied`의 주체와 조작을 확인한다. 다시 하는 것은 새 `runId` |
@@ -956,7 +992,11 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
   --input '{"runId": "<runId>", "olderThanDays": 0, "resume": true, "dryRun": false, "requestedBy": "<your IAM principal ARN>"}'
 ```
 
-`ApprovalSigning=true`(기본값)일 때도 같은 `runId`로 `"resume": true`를 사용할 수 있습니다. `resume`의 승인은 최초의 서명 기록(`manifests/<runId>-approval-signed.json`)을 바꾸지 않고, 다음 회의 기록으로서 `manifests/<runId>/resume-<n>-approval-signed.json`(`n`은 2부터)에 추가됩니다. 이전 기록은 남고 같은 서명 연쇄에 이어집니다. 같은 `runId`의 승인은 50회까지입니다. 넘었을 때는 새 `runId`로 다시 선택합니다. 이 동작은 단위 테스트(moto)로만 확인했으며 실기에서는 확인하지 않았습니다.
+`ApprovalSigning=true`(기본값)일 때도 같은 `runId`로 `"resume": true`를 사용할 수 있습니다. `resume`의 승인은 최초의 서명 기록(`manifests/<runId>-approval-signed.json`)을 바꾸지 않고, 다음 회의 기록으로서 `manifests/<runId>/resume-<n>-approval-signed.json`(`n`은 2부터)에 추가됩니다. 이전 기록은 남고 같은 서명 연쇄에 이어집니다. 같은 `runId`의 승인은 50회까지입니다. 넘었을 때는 새 `runId`로 다시 선택합니다.
+
+재개한 회는 새로운 승인의 대상입니다. 그 회의 매니페스트는 최초 회의 `manifests/<runId>.json`을 덮어쓰지 않고, `manifests/<runId>/resume-<n>.json`(항목 목록은 `resume-<n>-items.json`)에 쓰입니다. 최초의 승인이 서명한 매니페스트는 바뀌지 않습니다. 새로운 승인이 무엇을 대상으로 하는지는 `manifests/<runId>/resume-<n>.json`을 열어 확인합니다. 승인 요청의 통지는 `Manifest: s3://.../<manifestKey>`로 이 회의 키를 나타냅니다. `tools/verify_approval_chain.py`는 각 기록을, 그 기록의 `manifestKey`가 가리키는 매니페스트와 대조합니다. 승인의 서명을 사용하지 않을 때(`ApprovalSigning=false`)는 지킬 기록이 없으므로 회는 1인 채로, 매니페스트는 종래대로 덮어쓰입니다.
+
+확인한 범위입니다. 서명이 있는 `resume`(2026-12-08, 15개 파일, `MapConcurrency=1`)은 실기에서 통과했습니다. 2개를 삭제한 뒤 실행을 멈추고, 같은 `runId`로 `"resume": true`를 붙여 시작하자, `reconcile`이 남은 13개를 `VERIFIED`로 되돌리고, 새로운 승인 기록 `manifests/a4/resume-2-approval-signed.json`(13건)이 쓰였으며, 15개 모두 `DELETED`가 되었습니다(1회). 그 버전은 `resume`이 `manifests/<runId>.json`을 13건의 매니페스트로 덮어썼으므로, 감사 도구가 최초 회의 기록에 `manifest differs from manifestSha256`의 `BREAK`를 냈고(종료 코드 1. 연쇄의 이어짐과 선두는 일치), 이를 고치기 위해 회마다의 매니페스트로 나눴습니다. 회마다의 매니페스트로의 변경은 단위 테스트(moto)로만 확인했으며 실기에서는 확인하지 않았습니다.
 
 `DELETING`인 채로 되돌려야 할 때는 되돌리기 상태 머신이 아카이브용 버킷의 사본에서 되돌립니다.
 
@@ -996,7 +1036,7 @@ aws stepfunctions list-executions --state-machine-arn <ArchiveStateMachineArn> -
 |---|---|---|
 | `ArchiveBucketName`, `ArchivePrefix` | 새 값의 버킷 또는 접두사만 되돌리기의 IAM에 허용되고, 이전 값으로 복사한 항목은 되돌릴 수 없게 된다. 승인 후에 바꾸면 아직 삭제하지 않은 항목의 삭제도 `NOT_VERIFIED`로 거부된다(삭제 직전의 확인이 버킷과 키를 현재 설정에서 조립하기 때문). 버킷 이름을 바꾸면 새 버킷이 만들어지고 원래 버킷은 남는다(`UpdateReplacePolicy: Retain`) | 바꾸지 않는다. 다른 위치가 필요할 때는 다른 스택 이름으로 스택을 만들고, 원래 스택은 되돌리기를 위해 남긴다 |
 | `AccessPointAlias`, `AccessPointArn` | 함수의 환경 변수와 IAM이 교체된다. 승인 대기 중인 실행은 새 Access Point에 대해 삭제를 시도한다 | 실행 중인 실행과 승인 대기가 없을 때 |
-| `ApprovalSigning` | `true` → `false`: 삭제 전의 서명 검증이 없어진다. `false` → `true`: 서명 기록이 없는 `APPROVED` 항목은 삭제되지 않는다(`NOT_APPROVED`). 서명 키는 어느 경우에도 남는다 | 실행 중인 실행과 `APPROVED` 항목이 없을 때 |
+| `ApprovalSigning` | `true` → `false`: 삭제 전의 서명 검증이 없어진다. `false` → `true`: 서명 기록이 없는 `APPROVED` 항목은 삭제되지 않는다(`NOT_APPROVED`). 서명 키는 어느 경우에도 남는다. `false` → `true`에서 새 키가 만들어지고, `true` → `false` → `true`로 전환하면 전환 전에 승인한 항목은 모두 `APPROVAL_SIGNATURE_INVALID`로 거부된다(가져오기 2회의 전체 10개 파일에서 관측. 2026-12-08. 아카이브의 삭제는 구현에서의 도출) | 실행 중인 실행과, `APPROVED`와 `INGEST_APPROVED` 항목이 없을 때. 전환한 후에는 승인했지만 아직 실행하지 않은 가져오기와 삭제를 승인부터 다시 한다 |
 | `RequireSeparateApprover` | `false`에서 시작한 사람과 승인한 사람의 비교가 없어진다 | 변경을 다른 사람이 승인했을 때 |
 | `ApprovalTimeoutHours` | `watchdog`은 새 값에 1시간을 더한 시간보다 오래된 토큰을 삭제한다. 값을 낮추면 승인 대기 중인 실행의 토큰이 먼저 사라진다 | 승인 대기 중인 실행이 없을 때 |
 | `ApprovalValidityHours` | 다음 `delete` 호출부터 새 유효 기간으로 판정한다 | `APPROVED` 항목이 남아 있지 않을 때 |
@@ -1167,7 +1207,7 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 - 50 GiB를 넘는 파일은 기본으로 선택하지 않습니다. `allowOversize: true`로 포함한 경우, 되돌리기에서는 S3 Glacier의 복원을 요청하지만 Access Point로는 복사하지 않고, 원장은 `RESTORED_IN_BUCKET`이 됩니다. 버킷의 키에서 직접 다운로드합니다
 - `requestedBy`와 `approver`는 신고입니다. 주체 단위의 분리는 IAM과 CloudTrail로 확인하십시오
 - 가져오기는 스택 1개에서 원본 버킷 1개만을 대상으로 합니다(`IngestSourceBucketName`). 1회 실행은 1,000건까지이며, 목록의 `HeadObject`는 1개의 Lambda가 합니다. 중단된 실행을 이어가는 구조는 없으며, 같은 내용을 다시 가져올 때는 새 `runId`를 사용합니다. 복사가 끝난 키는 `EXISTS`가 됩니다
-- 가져오기에서 측정하지 않은 것. 이유의 구분: 기술적으로 어렵다, 또는 이 확인의 범위 밖. 복사한 내용이 원본과 다를 때의 `INGEST_MISMATCH`(단위 테스트만. 의도해서 깨뜨릴 수단이 없다), SSE-KMS의 원본 버킷, S3 Glacier Deep Archive와 `Standard`, `Bulk`에서의 가져오기, 1,000건의 실행과 `MapConcurrency`의 변경, 가져오기의 승인 기록에 대한 `tools/verify_approval_chain.py`의 서명 검증(확인에 사용한 주체가 `AuditPrincipalArn`이 아니었다. 연쇄 선두의 일치는 확인했다), `ApprovalSigning=false`에서의 가져오기
+- 가져오기에서 측정하지 않은 것. 이유의 구분: 기술적으로 어렵다, 또는 이 확인의 범위 밖. SSE-KMS의 원본 버킷, S3 Glacier Deep Archive와 `Standard`, `Bulk`에서의 가져오기. S3 Glacier Flexible Retrieval의 `Standard`로 복원이 끝난 뒤의 복사(복원이 끝날 때까지의 시간은 측정했고, 복사는 서명 확인에서 거부되었다)와, 승인의 유효 기간을 넘는 자연스러운 대기에서의 `APPROVAL_EXPIRED`. 2026-12-07의 확인에서는 측정하지 않았던 다음 4개 항목은 2026-12-08에 측정했습니다("변경 후 버전의 실기 확인"). 복사한 내용이 원본과 다를 때의 `INGEST_MISMATCH`(복사 대상인 Access Point의 키를 바꿔 쓰는 처리를 병행시켜 재현), 1,000건의 실행과 `MapConcurrency`의 변경, 가져오기의 승인 기록에 대한 `tools/verify_approval_chain.py`의 검증, `ApprovalSigning=false`에서의 가져오기
 - 덮어쓰지 않는 확인과 쓰기 사이에는 틈이 남습니다. FSx for ONTAP의 S3 Access Points는 조건부 쓰기를 지원하지 않으므로(FSx for ONTAP User Guide의 "Access point compatibility"의 Limitations, 2026-12-08 확인), 확인 후 쓰기가 완료되기까지 같은 이름의 파일이 만들어지면 덮어씁니다. 틈은 임계값(기본 5 GiB) 이하의 파일에서는 확인부터 `CopyObject`의 완료까지입니다. 그것을 넘는 파일에서는 Fargate 태스크의 확인부터 멀티파트 복사가 완료될 때까지입니다. 틈의 길이는 측정하지 않았습니다. 되돌리기 전에 볼륨의 스냅샷을 만들어 두면, 덮어써진 이전 내용을 스냅샷에서 되돌릴 수 있습니다
 - 삭제 전 확인의 틈: Access Point의 `DeleteObject`는 조건부 삭제를 지원하지 않으므로, `HeadObject`로 확인하고 나서 삭제하기까지 사이에 바뀌어도 검출할 수 없습니다. 이 틈은 API 호출 1왕복분입니다
 - 되돌리기와 가져오기에서는 NTFS의 ACL과 소유자를 되돌리지 않습니다("속성 재적용")
@@ -1175,10 +1215,10 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 
 ## 측정 기록
 
-이 패턴의 동작은 단위 테스트와 AWS에서의 실기 확인으로 확인했습니다. 실기 확인은 2026-11-24부터 2026-12-07까지 ap-northeast-1의 FSx for ONTAP(ONTAP 9.19.1P4D1)에서 했으며, 각 항목은 1회씩입니다. 특별히 쓰지 않는 한 파일 시스템은 1세대 `SINGLE_AZ_1`(128 MBps)입니다. 2세대의 `MULTI_AZ_2`(384 MBps)는 1회만 사용했습니다. AD에 가입한 SVM도 1회뿐입니다. 대조로 삼은, AD에 가입하지 않은 SVM과 같은 파일 시스템(1세대)에 만들었습니다("실기 통합 실행으로 확인한 동작"의 Active Directory 항목). 결론은 (1) 복사, 대조, 승인, 삭제, 되돌리기, 가져오기의 흐름이 통과했다는 것, (2) 승인 없는 삭제, 사본 대조의 불일치, 승인 대기 중의 변경은 파일을 삭제하지 않았다는 것, (3) 측정하지 않은 범위는 "확인하지 않은 것"과 "제약과 미확인 사항"에 썼다는 것입니다. 수치의 근거가 필요할 때는 다음 접힌 부분을 엽니다.
+이 패턴의 동작은 단위 테스트와 AWS에서의 실기 확인으로 확인했습니다. 실기 확인은 2026-11-24부터 2026-12-08(UTC. 일본 시간으로는 12-09 새벽까지)까지 ap-northeast-1의 FSx for ONTAP(ONTAP 9.19.1P4D1. 2026-12-08의 확인만 버전을 기록하지 않았습니다)에서 했으며, 각 항목은 1회씩입니다. 특별히 쓰지 않는 한 파일 시스템은 1세대 `SINGLE_AZ_1`(128 MBps)입니다. 2세대의 `MULTI_AZ_2`(384 MBps)는 1회만 사용했습니다. AD에 가입한 SVM도 1회뿐입니다. 대조로 삼은, AD에 가입하지 않은 SVM과 같은 파일 시스템(1세대)에 만들었습니다("실기 통합 실행으로 확인한 동작"의 Active Directory 항목). 결론은 (1) 복사, 대조, 승인, 삭제, 되돌리기, 가져오기의 흐름이 통과했다는 것, (2) 승인 없는 삭제, 사본 대조의 불일치, 승인 대기 중의 변경은 파일을 삭제하지 않았다는 것, (3) 측정하지 않은 범위는 "확인하지 않은 것"과 "제약과 미확인 사항"에 썼다는 것입니다. 수치의 근거가 필요할 때는 다음 접힌 부분을 엽니다.
 
 <details>
-<summary>확인 목록, 단계별 결과, 사용량, 실기에서 확인한 동작, 서명과 가져오기의 확인 결과(약 200행)</summary>
+<summary>확인 목록, 단계별 결과, 사용량, 실기에서 확인한 동작, 서명과 가져오기의 확인 결과(약 290행)</summary>
 
 ### 확인 목록
 
@@ -1308,6 +1348,18 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 - 50 GiB 초과(약 50.8 GiB)와, Fargate를 사용하는 5 GiB 초과(약 5.08 GiB)의 객체를 가져왔다
 - 결과는 "[가져오기의 확인 결과](#가져오기의-확인-결과)"에 있다
 
+#### 변경 후 버전의 실기 확인(2026-12-08 UTC)
+
+조건: 1회씩 확인했다(2026-12-08 UTC, ap-northeast-1, 1세대 `SINGLE_AZ_1`(128 MBps), UNIX 스타일 볼륨, Access Point의 사용자는 UNIX root. ONTAP의 버전은 이 확인에서는 기록하지 않았습니다. 시작한 사람의 역할과 승인자의 역할을 나누고, 다른 세션에서 맡아 사용했으며, `RequireSeparateApprover=true`, `ApprovalSigning=true`, `ApprovalValidityHours=24`. 배포한 버전은 뒤에서 설명하는 결함을 고치기 전의 코드입니다)
+
+- 승인에서 삭제까지의 통과, `NOT_VERIFIED`, `MANIFEST_CHANGED`, 서명이 있는 `resume`을 아카이브 방향에서 확인했다
+- 되돌리기의 `EXISTS`와 `FAILED`, `RestorePollMinutes=1`의 거부를 되돌리기 방향에서 확인했다
+- 가져오기의 서명 실패, 서명 없음, 승인의 기한 만료(승인 시각의 바꿔 쓰기로 재현), 1,000건, `INGEST_MISMATCH`를 가져오기 방향에서 확인했다
+- 감사 도구를 연쇄 전체와 병렬 승인에 대해 실행했다
+- atime의 갱신과 ONTAP의 파일 목록에 나타나기까지의 지연, `chown`과 `chmod` 뒤의 ETag, 버저닝을 켠 버킷에서의 이전 버전의 클래스를 확인했다
+- 가져오기에서 S3 Glacier Flexible Retrieval의 `Standard` 복원이 끝날 때까지의 시간을 `MapConcurrency` 1과 4에서 쟀다. 5개 파일씩, `ApprovalValidityHours=24`. 두 실행 모두 검증 도중에 `ApprovalSigning`을 전환했으므로, 복원 후의 복사는 모든 파일이 서명 확인에서 거부되었다
+- 결과는 "[변경 후 버전의 확인 결과](#변경-후-버전의-확인-결과)"에 있다
+
 ### 통합 실행의 환경과 단계별 결과
 
 환경은 ap-northeast-1, FSx for ONTAP의 1세대 `SINGLE_AZ_1`, ONTAP 9.19.1P4D1, UNIX 보안 스타일 볼륨이며, Access Point의 파일 시스템 사용자는 UNIX root입니다. 실행일은 2026-11-26(시각은 일본 시간)이며, 각 단계는 1회만 실행했습니다. 구성은 `selection=ATIME`, `GLACIER`, 두 번째 사본 있음, Fargate는 arm64의 2 vCPU와 8 GiB입니다. 데이터는 작은 6개 파일(64 B가 3개, 8 MiB가 3개. 소유자 1234:5678, 모드 640, mtime과 atime은 2020-01-02)과 5,905,580,032 B의 파일 1개입니다.
@@ -1357,7 +1409,7 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 ### 실기 통합 실행으로 확인한 동작
 
 패턴의 설계에서 전제로 하고 있는 동작입니다.
-- `selection=ATIME`에서는 이 패턴 자신의 읽기가 `accessed_time`을 갱신합니다(dry run 후에 NFS로 읽은 atime이 실행 시각이 되어 있었습니다. 2026-11-26, 1회). `dryRun=true`로 한 번 돌리면 해시 계산의 읽기로 파일의 atime이 실행 시각이 되어, 같은 입력으로 `dryRun=false`를 돌려도 선택되지 않을 수 있습니다. 0건으로 끝난 것은 2026-11-26의 2회입니다(dry run 직후에 같은 입력으로 돌린 운영과, `touch -d`로 atime을 되돌린 약 10초 후의 실행). 다른 7개 파일의 통합 실행에서는 dry run 후에 atime을 되돌린 기록이 없는 채로, 직후의 운영이 7개 파일을 선택했습니다. 원인은 특정하지 않았습니다. dry run 직후에 같은 후보로 운영을 돌린다면 `selection=MTIME`을 사용하십시오(`LastModified`는 읽기로 바뀌지 않습니다). `touch -a`의 약 10초 후에 `selection=ATIME`의 dry run을 돌리는 확인은 10회 중 10회 모두 2개 파일을 선택했습니다(0건이었던 2회는 둘 다 재현되지 않았습니다). dry run의 복사도 파일을 읽으므로 atime은 복사 시각이 됩니다
+- `selection=ATIME`에서는 이 패턴 자신의 읽기가 `accessed_time`을 갱신합니다(dry run 후에 NFS로 읽은 atime이 실행 시각이 되어 있었습니다. 2026-11-26, 1회). `dryRun=true`로 한 번 돌리면 해시 계산의 읽기로 파일의 atime이 실행 시각이 되어, 같은 입력으로 `dryRun=false`를 돌려도 선택되지 않을 수 있습니다. 0건으로 끝난 것은 2026-11-26의 2회입니다(dry run 직후에 같은 입력으로 돌린 운영과, `touch -d`로 atime을 되돌린 약 10초 후의 실행). 다른 7개 파일의 통합 실행에서는 dry run 후에 atime을 되돌린 기록이 없는 채로, 직후의 운영이 7개 파일을 선택했습니다. 원인은 특정하지 않았습니다. dry run 직후에 같은 후보로 운영을 돌린다면 `selection=MTIME`을 사용하십시오(`LastModified`는 읽기로 바뀌지 않습니다). `touch -a`의 약 10초 후에 `selection=ATIME`의 dry run을 돌리는 확인은 10회 중 10회 모두 2개 파일을 선택했습니다(0건이었던 2회는 둘 다 재현되지 않았습니다). dry run의 복사도 파일을 읽으므로 atime은 읽은 시각이 됩니다. 2026-12-08의 측정에서는 dry run 후의 재선택이 0건이 되는 조건을 3회 중 3회 재현했습니다("처리 흐름"의 `selection=ATIME` 설명). 위의 2026-11-26의 0건 중 dry run 직후의 운영은 같은 조건이지만, 7개 파일의 통합 실행에서 같은 조건의 운영이 7건을 선택한 차이는 설명하지 못했습니다
 - ETag에 대해 공식 기술과 이 환경의 측정은 다음과 같습니다. 공식 페이지([Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html), 2026-11-26 열람)는 "The ETag reflects changes only to the contents of an object, not its metadata"라고 쓰고 있습니다. 이 환경의 1회 측정에서 같은 크기와 같은 mtime을 가진 내용이 다른 파일 3개가 같은 ETag를 반환했습니다. 따라서 이 패턴은 크기와 mtime이 바뀌지 않는 내용의 변경은 삭제 전 ETag와 크기의 확인으로 발견되지 않는 것으로 취급합니다. 승인 대기 중에 크기가 같은 채로 mtime이 갱신된 변경은 검출되었습니다(5.5 GiB를 포함한 7개 파일의 통합 실행의 단계 3, 제외와 승인을 확인하는 통합 실행의 운영)
 - Access Point를 통해 마지막 파일을 지우면 비게 된 상위 디렉터리도 사라집니다(제외와 승인을 확인하는 통합 실행에서 확인). 되돌리기의 `CopyObject`가 상위 디렉터리를 다시 만듭니다
 - 되돌린 파일의 소유자는 0:1, 모드는 644, 수정 시각은 되돌린 시각이었습니다. NFS로 볼륨을 마운트한 호스트에서 생성된 `reapply.sh`를 root로 실행하자 원래의 uid, gid, mode, mtime(1234:5678, 640, 2020-01-02 03:04:05)으로 돌아왔고, 내용의 SHA-256은 바뀌지 않았습니다
@@ -1421,6 +1473,46 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 `kms:Sign`과 `SendTaskSuccess`의 이벤트는 CloudTrail의 이벤트 이력에서 읽었습니다. 그 계정에서 관리 이벤트를 기록하는 트레일은 로그 파일 무결성 검증이 비활성화되어 있었기 때문입니다. 대조 절차 1에는 이 검증의 활성화가 필요합니다.
 
 단위 테스트(moto)만으로 확인한 내용: 원장의 `approvedAt`, size, ETag, 체크섬의 변경, 다른 키로 만든 서명, `kms:Verify`의 실패와 도달 불능, `ApprovalSigning=false`, 동시의 승인, 중앙 또는 마지막 기록의 삭제. 확인하지 않은 내용: `kms:Verify`의 스로틀링, 4개 파일 이상의 실행. "서명한 기록을 다른 실행의 복제로 교체한 경우", "원장의 연쇄 선두 항목을 삭제한 경우", "그 삭제 뒤의 다음 승인"의 3개 행은 2026-11-29~2026-11-30(UTC)에 같은 환경에서 확인했습니다.
+
+### 변경 후 버전의 확인 결과
+
+환경은 "변경 후 버전의 실기 확인(2026-12-08 UTC)"과 같습니다. 각 케이스는 1회입니다(횟수나 건수를 쓴 것은 그대로입니다). 1,000건의 가져오기만 `MapConcurrency`를 1과 4로 하여 1회씩 쟀습니다.
+
+| 확인한 내용 | 결과 |
+|---|---|
+| 승인에서 삭제까지의 통과(3개 파일, `dryRun=false`, 시작한 사람과 승인자는 다른 역할의 세션) | `COMPLETED`. 원장은 3건 모두 `DELETED`이며 `deletedBy`는 승인자의 세션. 볼륨의 파일은 사라졌다. `tools/verify_approval_chain.py`는 `OK`(기록 1건)이며 연쇄의 선두와 일치 |
+| 승인 후, 삭제 전에 아카이브용 버킷의 사본을 다른 내용으로 덮어쓰기 | `NOT_VERIFIED`. 체크섬이 없는 `put-object`에서는 `ChecksumSHA256 absent on the archived object`, 다른 내용의 SHA-256을 붙인 `put-object`에서는 `ChecksumSHA256 differs`. 파일은 볼륨에 남고, `outcome`은 `COMPLETED_WITH_ERRORS`, `notDeleted`에 실렸다. 원장의 `status`는 `APPROVED`인 채 |
+| 승인 전에 매니페스트의 `selectionRule.olderThanDays`를 바꿔 쓰기 | 승인이 `{approved: false, reason: MANIFEST_CHANGED}`를 기록하고, `outcome`은 `APPROVAL_REFUSED`. 원장은 `VERIFIED`, 서명 기록은 쓰이지 않았고, 파일은 남았다 |
+| 서명이 있는 `resume`(15개 파일, 2건 삭제 후에 정지) | 새 승인 기록이 쓰이고 15건 모두 `DELETED`. 최초 회의 기록에 `BREAK`(매니페스트의 덮어쓰기). 처리의 흐름은 "중단된 삭제의 복구" |
+| 되돌리기에서 Access Point에 같은 키가 있을 때(`Expedited`, 복원 대기 간격 60초, S3 Glacier의 복원이 끝나기 전에 Access Point에 다른 내용을 썼다) | 항목은 `EXISTS`, 볼륨의 파일은 쓴 내용 그대로, 원장은 `DELETED`, `outcome`은 `COMPLETED`. 이유는 원장에 없고 실행의 출력에만 있었다 |
+| 되돌리기에서 아카이브용 버킷의 사본을 지워 두었을 때 | 항목은 `FAILED`(`S3.NoSuchKeyException`), `outcome`은 `COMPLETED_WITH_ERRORS`, 원장은 `DELETED`인 채로 `restoreOutcome=FAILED`와 `restoreError`(AWS SDK의 오류의 JSON 문자열)를 가진다. 볼륨에는 아무것도 쓰이지 않는다 |
+| `RestorePollMinutes=1`, `RestoreMaxWaitHours=72`로 되돌리기를 시작 | 업데이트는 CloudFormation이 받아들였고, 되돌리기가 1초 만에 `InvalidConfiguration`(60480 이벤트)으로 실패 |
+| 가져오기에서, 승인 후에 원장의 `size`를 바꿔 쓰기(서명 있음, S3 Glacier Flexible Retrieval의 `Expedited` 복원 대기 중) | 항목은 `NOT_APPROVED`이며 복사되지 않는다. `outcome`은 `COMPLETED_WITH_ERRORS`, 결과의 `notCopied`에 실린다. 원장은 `INGEST_APPROVED`인 채로 이유 없음. 감사 도구는 이 바꿔 쓰기를 보고하지 않았다(이 버전의 감사 도구는 원장의 값을 비교하지 않았다) |
+| 가져오기에서 `ApprovalSigning=false`(3개 파일) | 3건 모두 `INGEST_VERIFIED`. 서명 기록은 없고, 원장에 `approvalSigKey`와 `approvalPayloadSha256`이 없다 |
+| 가져오기에서, 승인 시각을 원장에서 2026-12-07T10:00Z로 바꿔 쓰기(`ApprovalValidityHours=24`. 실제 대기가 아니라 바꿔 쓰기에 의한 재현) | 원장에 `notCopiedReason=APPROVAL_EXPIRED`(`status`는 `INGEST_APPROVED`). 결과의 `approvalExpired`와 `notCopied`에 키, `outcome`은 `COMPLETED_WITH_ERRORS`. 실제로 승인의 유효 기간을 넘는 대기에서는 확인하지 않았습니다 |
+| 가져오기의 1,000건(1 KiB 객체, S3 Standard, `maxFiles` 1,000) | `MapConcurrency=1`은 37분 46초, 4는 10분 7초(3.7배). 둘 다 1,000건이 `INGEST_VERIFIED`. 승인 대기 13초를 포함. 파일 1개의 자식 실행은 상태 11회의 전이, Lambda 3회의 호출. 금액은 추정하지 않았습니다(단가를 얻지 못했다) |
+| 가져오기의 `INGEST_MISMATCH`(128 MiB 객체 3개. 키가 Access Point에 나타난 직후에 21바이트로 덮어쓰는 처리를 병행) | 3건 모두 `INGEST_MISMATCH`, `outcome`은 `COMPLETED_WITH_ERRORS`, `mismatches`에 3건. 덮어쓴 21바이트의 파일은 Access Point에 남는다. 덮어쓰기는 키가 보이고 나서 58~169 ms 뒤. 작은 객체에서는 시험하지 않았습니다 |
+| 가져오기에서, S3 Glacier Flexible Retrieval(`GLACIER`)의 `Standard` 복원(256 KiB 객체 4개를 `MapConcurrency=4`로 동시에 요청. 5번째는 빈 슬롯을 기다렸다) | 요청에서 복원 완료까지 3시간 2분 23초, 3시간 4분 23초, 3시간 12분 26초, 3시간 13분 27초(60초마다 확인, 2026-12-08, 1회). AWS의 기재는 3~5시간. 4개 요청은 0.2초 사이에 나갔지만 동시에는 끝나지 않았다. 객체 1개를 `MapConcurrency=1`로 30분마다 확인한 다른 실행에서는 3시간 0분~3시간 30분에 끝났다. 5번째 파일은 첫 번째가 끝난 뒤(3시간 2분 뒤)에 시작했다. 측정하지 않은 것은 객체 크기에 따른 차이(모두 256 KiB), 시간대에 따른 차이, 2회째의 실행 |
+| 가져오기에서, `Standard` 복원이 끝난 후의 복사, `MapConcurrency=1`의 5개 파일의 대기 | 관측하지 않았다. 2회의 실행(합계 10개 파일)은 `ApprovalSigning`을 전환한 뒤였으므로, 모든 파일이 `NOT_APPROVED`, 이유 `APPROVAL_SIGNATURE_INVALID`로 서명 확인에서 거부되었다(승인에서 마지막 거부까지 3시간 14분과 3시간 30분. 유효 기간 24시간의 안쪽이며 기한 만료가 아니다). `MapConcurrency=1`의 실행에서는 2~5번째 파일은 복원을 요청하기 전에, 승인의 3시간 30분 뒤에 거부되었다. 5개 파일의 대기 16~17.5시간은 관측이 아니라 계산 |
+| `ApprovalSigning`을 `true` → `false` → `true`로 전환(2분간, 2026-12-08) | `false` 업데이트에서 별칭이 사라지고 키는 남았으며, `true` 업데이트에서 새 키가 만들어졌다. 전환 전에 승인한 가져오기 2회의 전체 10개 파일이 `kms:Verify failed: KMSInvalidSignatureException`으로 `APPROVAL_SIGNATURE_INVALID`. 원장은 `INGEST_APPROVED`인 채로 이유 없음 |
+| 감사 도구의 전체(기록 15건) | 병렬 승인에서 수 밀리초(9 ms) 차이의 2개 승인을 시각순으로 늘어놓아, 연쇄가 올바른데도 3건이 `BREAK`(`prevSignature is not the signature of the record before it`). 연쇄의 선두는 마지막 기록과 일치. 최초 회의 `BREAK`(`resume`의 매니페스트 덮어쓰기)가 별도로 1건. 1,000개 파일의 기록을 포함한 나머지는 `OK` |
+| atime의 갱신(각 3개 파일, atime을 10일 전으로 한 뒤 `olderThanDays=5`) | "처리 흐름"의 `selection=ATIME` 설명에 있다. dry run의 읽기로 3회 중 3회, NFS의 읽기와 `touch -a`로 3회 중 3회, 현재 시각이 되었다. 지연은 7초보다 뒤, 28초 이내(3회). atime을 되돌린 직후의 선택이 0건이 된 2회는 설명하지 못했다 |
+| `chown`과 `chmod` 뒤의 ETag와 갱신 시각(100,000바이트 파일 3개) | 3개 모두 ETag와 `LastModified`는 바뀌지 않았다. 같은 내용의 3개 파일은 3개의 서로 다른 ETag |
+| 버저닝을 켠 버킷에서 같은 키를 `GLACIER`로 `CopyObject`하여 교체 | 이전 버전의 스토리지 클래스는 `STANDARD`인 채로, 새 버전이 `GLACIER` |
+| `EnableArchiveVersioning=false`인 스택의 아카이브용 버킷 | `get-bucket-versioning`은 `Suspended`. `DeleteObject`가 `null` 삭제 마커를 붙였다 |
+
+이 확인에서 발견한 결함과 고친 상태는 다음과 같습니다. 고친 버전의 코드는 단위 테스트(moto)로만 확인했으며 실기에는 배포하지 않았습니다.
+
+| 발견한 결함 | 고친 상태 |
+|---|---|
+| `resume`이 `manifests/<runId>.json`을 덮어쓰고, 감사 도구가 최초 회에 `BREAK`를 냈다 | 회마다의 매니페스트(`manifests/<runId>/resume-<n>.json`)로 나눴다. 단위 테스트만 |
+| 병렬 승인(수 밀리초 차이)에서 감사 도구가 연쇄의 올바른 기록에 `BREAK`를 냈다 | 연쇄의 순서로 따라가는 버전으로 했다. 단위 테스트만 |
+| 감사 도구가 승인 후의 원장의 `size` 바꿔 쓰기를 보고하지 않았다 | 원장의 값을 비교하는 버전으로 했다. 단위 테스트만 |
+| 되돌리기가 결과 파일을 쓰지 않았다 | 쓰는 버전으로 했다. 단위 테스트만 |
+| 되돌리기의 `EXISTS`의 이유가 원장에 없었다 | 원장에 쓰는 버전으로 했다. 단위 테스트만 |
+| `RestorePollMinutes`와 `RestoreMaxWaitHours`의 조합을 CloudFormation이 받아들였다 | 템플릿에 `Rules`를 더했다. `cfn-lint`와 SAM의 변환으로 확인했으며, CloudFormation에서의 평가는 미확인 |
+| `ApprovalSigning`의 전환으로 서명 키가 새로 만들어지고, 전환 전의 승인이 모두 거부되었다. `MapConcurrency=1`에서는 거부가 각 파일의 차례가 될 때까지 발견되지 않았다 | 고치지 않았다. 전환의 조건을 이 README의 `ApprovalSigning`의 행, 서명 키의 보존, 배포 후에 바꾸지 않는 파라미터에 썼다 |
+| 가져오기의 서명 실패, `EnableArchiveVersioning=false`의 `Suspended`, dry run의 atime 갱신 | 코드는 바꾸지 않았다. 이 README에 실제의 동작을 썼다 |
 
 </details>
 

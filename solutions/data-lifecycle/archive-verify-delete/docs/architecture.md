@@ -18,10 +18,10 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）の S3 Access Points と S3
 | `ontap_rest` | `accessed_time` による候補の列挙と、属性の取得 | Lambda（VPC 内。任意） |
 | `record` | Access Point から読んでハッシュを計算し、台帳に書く | Lambda（VPC 外） |
 | `ledger`（関数） | バケットの `HeadObject` を台帳と比べ、`VERIFIED` か `MISMATCH` にする。失敗を記録する | Lambda |
-| `approval` | 承認用のマニフェストを書き、タスクトークンを保管し、通知する。承認の後に承認者と起動者の分離を確かめ、台帳を `APPROVED` にする | Lambda |
+| `approval` | 承認用のマニフェスト（最初の回は `manifests/<runId>.json`、`resume` の回は `manifests/<runId>/resume-<n>.json`）を書き、タスクトークンを保管し、通知する。承認の後に承認者と起動者の分離を確かめ、台帳を `APPROVED` にする | Lambda |
 | `delete` | `APPROVED` の項目だけ、ETag と大きさを確かめ、同じなら Access Point のファイルを消す。`reconcile` で中断した項目を整理する | Lambda |
 | `summarize` | 結果の JSON、EMF のメトリクス、通知、トークンの削除 | Lambda |
-| `restore`（関数） | 戻しの補助（選ぶ、存在確認、復元状態の判定、確定、戻した後の照合、再付与スクリプト） | Lambda |
+| `restore`（関数） | 戻しの補助（選ぶ、存在確認、復元状態の判定、確定、戻した後の照合、再付与スクリプトと結果ファイル） | Lambda |
 | `watchdog` | 承認の依頼が答えを待っている時間（`ApprovalPendingHours`）を 15 分ごとに出す | Lambda（EventBridge のスケジュール） |
 | Fargate のタスク（アーカイブ用と戻し用） | 5 GiB を超えるファイルのハッシュとマルチパートコピー。戻しと戻した後の照合 | ECS Fargate（ARM64。任意。タスクロールは 2 つ） |
 | 台帳 | `(runId, key)` ごとの状態、チェックサム、属性 | DynamoDB（PAY_PER_REQUEST、PITR、削除保護。削除保護は UpdateTable で外せる） |
@@ -73,7 +73,7 @@ ingest: Select (元のバケットを一覧、台帳 INGEST_LISTED) → [require
 | `secondCopyRequired`、`secondCopy` | 2 つ目の写しの要否と照合結果 |
 | `approvedBy`、`approvedAt`、`approvalExecutionArn`、`requestedBy` | 承認の記録。承認の後の `approval` 関数だけが書く |
 | `claimedBy` | 削除を保持している実行の ARN。削除の再試行が「自分の続き」かを判定する |
-| `deletedBy`、`deletedAt`、`restoredAt`、`restoreRunId` | 削除と戻しの記録。`deletedBy` は台帳の `approvedBy` から取る |
+| `deletedBy`、`deletedAt`、`restoredAt`、`restoreRunId`、`restoreOutcome`、`restoreError`、`restoreNote` | 削除と戻しの記録。`deletedBy` は台帳の `approvedBy` から取る。`restoreOutcome` は `FAILED`、`RESTORE_TIMEOUT`、`EXISTS`（`restoreError` は AWS SDK のエラーの JSON の文字列、`restoreNote` は `EXISTS` と `RESTORED_IN_BUCKET` の理由）。これらを書いても `status` は変えない |
 
 `APPROVED` への遷移は、承認の後の `approval` 関数が `VERIFIED` の項目にだけ行う条件付きの書き込みです。`DELETING` へは、`APPROVED` から、または自分の `claimedBy` が付いた `DELETING` からだけ移れます。このため、同じファイルを 2 つの実行が同時に消すことはなく、承認の記録のない項目は消えません。削除の呼び出しが例外で終わったときは、ファイルが消えたかどうかが分からないので、`DELETING` と `claimedBy` を残します。Step Functions の再試行は、Access Point の状態から決めます。ファイルが無ければ `DELETED` にし（`already gone on retry`）、あれば消します。
 
@@ -110,7 +110,7 @@ Access Point への権限は、IAM のロール側と Access Point のポリシ�
 | 承認者が応答しない | `ApprovalTimeoutHours` で打ち切り、`REJECTED_OR_TIMED_OUT`。消さない。`ApprovalPendingAlarm` が先に知らせる | 実行 |
 | 起動者が自分で承認した（`RequireSeparateApprover=true`） | `RecordApproval` が拒否し、`APPROVAL_REFUSED`。何も `APPROVED` にならず、消さない | 実行 |
 | 承認の署名または連鎖の先頭の更新に失敗した（`ApprovalSigning=true`） | `RecordApproval` が失敗して `SummarizeFailed`。何も `APPROVED` にならず、消さない | 実行 |
-| 台帳または署名済みの記録が書き換えられた、記録が無い、`kms:Verify` が失敗した（`ApprovalSigning=true`） | `delete` が `NOT_APPROVED`（status は `approval signature invalid`）。消さない。全体の突き合わせは `tools/verify_approval_chain.py`（README の「承認の記録の改ざん検知」） | そのファイル |
+| 台帳または署名済みの記録が書き換えられた、記録が無い、`kms:Verify` が失敗した（`ApprovalSigning=true`） | `delete` が `NOT_APPROVED`（status は `approval signature invalid`）。消さない。全体の突き合わせは `tools/verify_approval_chain.py`。連鎖の順に、署名、`prevSignature`、記録が指すマニフェスト、台帳の大きさ・ETag・チェックサムを確かめる（README の「承認の記録の改ざん検知」）。`ApprovalSigning` を `true` → `false` → `true` と切り替えると署名キーが新しくなり、切り替え前の承認はすべてこの行で拒否される（取り込みで観測。`delete` は同じ検証のコードからの導出） | そのファイル |
 | `dryRun` を文字列で渡した | 入力エラー。何も起きない | 実行 |
 | 使用済みの `runId` で開始した | 入力エラー（`resume` を付けた場合だけ続行） | 実行 |
 | Lambda や Fargate が失敗した | Retry の後に `FAILED`。台帳に理由が残る。消さない | そのファイル |
@@ -119,8 +119,8 @@ Access Point への権限は、IAM のロール側と Access Point のポリシ�
 | 再試行が尽きた、または実行が止まって `DELETING`、`APPROVED` が残った | 結果は `COMPLETED_WITH_ERRORS`。`FilesStuckDeletingAlarm` が知らせる。`resume` で整理する（README の「中断した削除の回復」） | そのファイル |
 | 戻したファイルが台帳と違う | `RESTORE_MISMATCH`。`RestoreMismatchAlarm` が知らせる。属性の付け直しの対象から外れる | そのファイル |
 | 戻したファイルが Access Point のアップロード上限（50 GiB）を超える | S3 Glacier の復元は要求し、コピーはせず `RESTORED_IN_BUCKET`。結果の `restoredInBucketOnly` に載り、`outcome` は `COMPLETED_WITH_ERRORS` | そのファイル |
-| 戻しの項目が失敗する、または待ちの上限を超える | 台帳の項目に理由を記録する（`restoreOutcome`、`restoreError`。ステータスは変えない）。結果の `failed` に載り、`outcome` は `COMPLETED_WITH_ERRORS` | そのファイル |
-| 戻し先に同名のファイルがある | `EXISTS` で上書きしない | そのファイル |
+| 戻しの項目が失敗する、または待ちの上限を超える | 台帳の項目に理由を記録する（`restoreOutcome`、`restoreError`。ステータスは変えない）。結果の `failed` に載り、`outcome` は `COMPLETED_WITH_ERRORS`。結果は `manifests/<runId>-restore-<restoreRunId>-result.json` にも書く（書く変更は単体テストのみ。2026-12-08 の実機の戻しでは、実行の出力にだけあった） | そのファイル |
+| 戻し先に同名のファイルがある | `EXISTS` で上書きしない。台帳に `restoreOutcome=EXISTS` と `restoreNote` を書き、`status` は変えない（書く変更は単体テストのみ。2026-12-08 の実機の確認では、実行の出力にだけ残った） | そのファイル |
 
 ## ロールバック
 
