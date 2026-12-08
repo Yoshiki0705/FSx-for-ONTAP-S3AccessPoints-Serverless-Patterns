@@ -448,6 +448,112 @@ Rules:
     Assertions:
       - Assert: !Not [!Equals [!Ref ArchivePrefix, "manifests/"]]
         AssertDescription: ArchivePrefix must not be manifests/, which holds the run manifests.
+  # A short RestorePollMinutes with a long RestoreMaxWaitHours would add more events than one execution history
+  # holds (25,000), and the restore refuses it at its first run. Rule functions cannot compare numbers, so each
+  # interval below 8 minutes lists the waits it refuses. From 8 minutes up, every wait up to 168 hours fits.
+  # The lists are the same refusal as check_restore_poll_budget in shared/archive_verify/plan.py;
+  # tests/test_limits_and_wiring.py compares them for every pair.
+  RestorePollMinutes1FitsRestoreMaxWaitHours:
+    RuleCondition: !Equals [!Ref RestorePollMinutes, "1"]
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+            - ["24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37",
+              "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51",
+              "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65",
+              "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79",
+              "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93",
+              "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106",
+              "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118",
+              "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130",
+              "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142",
+              "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "154",
+              "155", "156", "157", "158", "159", "160", "161", "162", "163", "164", "165", "166",
+              "167", "168"]
+            - !Ref RestoreMaxWaitHours
+        AssertDescription: "RestorePollMinutes=1 is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to 23 or less, or raise RestorePollMinutes."
+
+  RestorePollMinutes2FitsRestoreMaxWaitHours:
+    RuleCondition: !Equals [!Ref RestorePollMinutes, "2"]
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+            - ["48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61",
+              "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75",
+              "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89",
+              "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102",
+              "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114",
+              "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126",
+              "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138",
+              "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150",
+              "151", "152", "153", "154", "155", "156", "157", "158", "159", "160", "161", "162",
+              "163", "164", "165", "166", "167", "168"]
+            - !Ref RestoreMaxWaitHours
+        AssertDescription: "RestorePollMinutes=2 is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to 47 or less, or raise RestorePollMinutes."
+
+  RestorePollMinutes3FitsRestoreMaxWaitHours:
+    RuleCondition: !Equals [!Ref RestorePollMinutes, "3"]
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+            - ["72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85",
+              "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99",
+              "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111",
+              "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123",
+              "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135",
+              "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147",
+              "148", "149", "150", "151", "152", "153", "154", "155", "156", "157", "158", "159",
+              "160", "161", "162", "163", "164", "165", "166", "167", "168"]
+            - !Ref RestoreMaxWaitHours
+        AssertDescription: "RestorePollMinutes=3 is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to 71 or less, or raise RestorePollMinutes."
+
+  RestorePollMinutes4FitsRestoreMaxWaitHours:
+    RuleCondition: !Equals [!Ref RestorePollMinutes, "4"]
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+            - ["96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107",
+              "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119",
+              "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131",
+              "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143",
+              "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "154", "155",
+              "156", "157", "158", "159", "160", "161", "162", "163", "164", "165", "166", "167",
+              "168"]
+            - !Ref RestoreMaxWaitHours
+        AssertDescription: "RestorePollMinutes=4 is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to 95 or less, or raise RestorePollMinutes."
+
+  RestorePollMinutes5FitsRestoreMaxWaitHours:
+    RuleCondition: !Equals [!Ref RestorePollMinutes, "5"]
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+            - ["120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131",
+              "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143",
+              "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "154", "155",
+              "156", "157", "158", "159", "160", "161", "162", "163", "164", "165", "166", "167",
+              "168"]
+            - !Ref RestoreMaxWaitHours
+        AssertDescription: "RestorePollMinutes=5 is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to 119 or less, or raise RestorePollMinutes."
+
+  RestorePollMinutes6FitsRestoreMaxWaitHours:
+    RuleCondition: !Equals [!Ref RestorePollMinutes, "6"]
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+            - ["143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "154",
+              "155", "156", "157", "158", "159", "160", "161", "162", "163", "164", "165", "166",
+              "167", "168"]
+            - !Ref RestoreMaxWaitHours
+        AssertDescription: "RestorePollMinutes=6 is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to 142 or less, or raise RestorePollMinutes."
+
+  RestorePollMinutes7FitsRestoreMaxWaitHours:
+    RuleCondition: !Equals [!Ref RestorePollMinutes, "7"]
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+            - ["167", "168"]
+            - !Ref RestoreMaxWaitHours
+        AssertDescription: "RestorePollMinutes=7 is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to 166 or less, or raise RestorePollMinutes."
   FargateMemoryFitsCpu1024:
     RuleCondition: !Equals [!Ref FargateCpu, "1024"]
     Assertions:

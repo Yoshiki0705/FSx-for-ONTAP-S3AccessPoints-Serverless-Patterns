@@ -12,7 +12,8 @@ digest's signature, so a missing or edited file breaks the chain:
   function's role can call ``kms:Sign``
 * the signed record is ``manifests/<runId>-approval-signed.json``. A run that is resumed is approved again
   by a new execution; that approval is a new record at ``manifests/<runId>/resume-<n>-approval-signed.json``
-  (``n`` from 2), chained to the head like any other. A run id cannot contain ``/``, so no other run can
+  (``n`` from 2), chained to the head like any other, and it names its own manifest,
+  ``manifests/<runId>/resume-<n>.json``, so the manifest of an earlier round is not rewritten. A run id cannot contain ``/``, so no other run can
   write to those keys. A ledger item ``#CHAIN``/``head`` holds
   the latest signature and is advanced with a conditional write, so two approvals cannot both extend the
   same predecessor
@@ -104,6 +105,21 @@ def signed_key(run_id: str, round_no: int = 1) -> str:
     if round_no == 1:
         return f"{MANIFEST_PREFIX}{run_id}{SIGNED_SUFFIX}"
     return f"{MANIFEST_PREFIX}{run_id}/resume-{round_no}{SIGNED_SUFFIX}"
+
+
+def manifest_keys(run_id: str, round_no: int = 1) -> tuple[str, str]:
+    """``(manifest key, item list key)`` of one round of a run.
+
+    Round 1 keeps the keys every run had. A resumed run is approved again, and the manifest that approval
+    covers is written to its own keys below ``<runId>/``, so the manifest an earlier signed record names is
+    never rewritten. The keys of a round are the same on a retry of ``prepare``.
+    """
+    if round_no == 1:
+        return f"{MANIFEST_PREFIX}{run_id}.json", f"{MANIFEST_PREFIX}{run_id}-items.json"
+    return (
+        f"{MANIFEST_PREFIX}{run_id}/resume-{round_no}.json",
+        f"{MANIFEST_PREFIX}{run_id}/resume-{round_no}-items.json",
+    )
 
 
 def is_signed_key_of(run_id: str, sig_key: str) -> bool:

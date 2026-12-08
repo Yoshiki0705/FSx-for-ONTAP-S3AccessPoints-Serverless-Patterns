@@ -426,6 +426,51 @@ def test_the_audit_tool_accepts_an_intact_chain(aws, ledger, signing):
     assert len(lines) == 4 and all(line.startswith("OK") for line in lines)  # 3 records + the chain head
 
 
+def test_the_audit_tool_follows_the_chain_when_two_approvals_are_milliseconds_apart(aws, ledger, signing, monkeypatch):
+    """Parallel approvals: the chain serialized run1 first, but run2 took its approvedAt earlier (a few ms)."""
+    stamps = iter(["2026-01-01T00:00:00.057+00:00", "2026-01-01T00:00:00.048+00:00", "2026-01-01T00:00:01+00:00"])
+
+    class _Clock:  # only the approval step's own timestamp is replaced; the ledger keeps its real clock
+        now_iso = staticmethod(lambda: next(stamps))
+
+        def __getattr__(self, name):
+            return getattr(L, name)
+
+    monkeypatch.setattr(approval, "L", _Clock())
+    _three(aws, ledger)
+    first, second = _signed(aws, "run1"), _signed(aws, "run2")
+    assert second["payload"]["prevSignature"] == first["signature"]
+    assert second["payload"]["approvedAt"] < first["payload"]["approvedAt"]
+    ok, lines = _audit(signing[1])
+    assert ok, lines
+    assert len(lines) == 4 and all(line.startswith("OK") for line in lines)
+
+
+def test_the_audit_tool_reports_a_record_that_forks_the_chain(aws, ledger, signing):
+    _three(aws, ledger)
+    record = _signed(aws, "run3")
+    # a second record that names the same predecessor as run2 does
+    aws.put_object(Bucket=ARCHIVE, Key="manifests/zzfork-approval-signed.json", Body=json.dumps(record).encode())
+    ok, lines = _audit(signing[1])
+    assert not ok and any(line.startswith("BREAK") for line in lines)
+
+
+def test_the_audit_tool_reports_a_ledger_size_rewritten_after_the_approval(aws, ledger, signing):
+    _three(aws, ledger)
+    ledger.update("run2", "docs/2.txt", L.APPROVED, size=999)
+    ok, lines = _audit(signing[1])
+    assert not ok and any(line.startswith("BREAK") and "docs/2.txt" in line and "differs" in line for line in lines)
+
+
+def test_the_audit_tool_reports_a_ledger_item_that_is_gone(aws, ledger, signing):
+    _three(aws, ledger)
+    boto3.client("dynamodb").delete_item(
+        TableName="avd-ledger", Key={"runId": {"S": "run1"}, "key": {"S": "docs/1.txt"}}
+    )
+    ok, lines = _audit(signing[1])
+    assert not ok and any(line.startswith("BREAK") and "no item" in line for line in lines)
+
+
 class _LocalKms:
     """Signs a SHA-256 digest the way KMS does for MessageType=DIGEST (moto hashes the digest again)."""
 
@@ -653,6 +698,84 @@ def test_the_audit_tool_accepts_a_chain_with_a_resume_round(aws, ledger, signing
     ok, lines = _audit(signing[1])
     assert ok, lines
     assert len(lines) == 4  # 3 records + the chain head
+
+
+def _prepare_and_approve(ledger, execution, run="run1"):
+    """The two steps a run goes through, with the keys ``prepare`` chose handed to ``approve`` as the state machine does."""
+    prepared = approval.prepare(RuntimeConfig.from_env(), {"runId": run, "dryRun": False}, ledger)
+    out = approval.approve(
+        RuntimeConfig.from_env(),
+        {
+            "runId": run,
+            "approval": {"approved": True, "approver": APPROVER},
+            "requestedBy": STARTER,
+            "bucket": prepared["bucket"],
+            "itemsKey": prepared["itemsKey"],
+            "manifestKey": prepared["manifestKey"],
+            "manifestSha256": prepared["manifestSha256"],
+            "executionArn": execution,
+        },
+        ledger=ledger,
+    )
+    return prepared, out
+
+
+def _interrupted_run(aws, ledger):
+    """Approve two files, delete one, stop; the other goes back to VERIFIED as ``reconcile`` does on resume."""
+    for k in ("docs/a.txt", "docs/b.txt"):
+        _put_verified(aws, ledger, key=k, body=k.encode())
+    first, out = _prepare_and_approve(ledger, CLAIM)
+    assert out["approved"] is True
+    ledger.update("run1", "docs/a.txt", L.DELETED)
+    ledger.update("run1", "docs/b.txt", L.VERIFIED)
+    return first
+
+
+def test_the_audit_tool_accepts_a_run_that_was_stopped_and_resumed(aws, ledger, signing):
+    """The measured case: approve 2 files, delete 1, resume, approve again. Round 1 was found BROKEN
+    because the resume's prepare rewrote the manifest round 1 had signed."""
+    first = _interrupted_run(aws, ledger)
+    second, out = _prepare_and_approve(ledger, CLAIM2)
+    assert out["approved"] is True and out["marked"] == 1
+    assert second["count"] == 1
+    ok, lines = _audit(signing[1])
+    assert ok, lines
+    assert len(lines) == 3  # 2 records + the chain head
+    # each record names the manifest of its own round; the first round's manifest is still the 2-file one
+    assert (
+        second["manifestKey"] == "manifests/run1/resume-2.json"
+        and second["itemsKey"] == "manifests/run1/resume-2-items.json"
+    )
+    assert second["manifestKey"] != first["manifestKey"]
+    assert json.loads(aws.get_object(Bucket=ARCHIVE, Key=first["manifestKey"])["Body"].read())["totalBytes"] == 2 * len(
+        "docs/a.txt"
+    )
+    assert _signed(aws)["payload"]["manifestKey"] == first["manifestKey"]
+    assert (
+        json.loads(aws.get_object(Bucket=ARCHIVE, Key=ROUND2)["Body"].read())["payload"]["manifestKey"]
+        == second["manifestKey"]
+    )
+
+
+def test_the_audit_tool_still_finds_a_changed_manifest_of_a_resume_round(aws, ledger, signing):
+    _interrupted_run(aws, ledger)
+    second, _ = _prepare_and_approve(ledger, CLAIM2)
+    aws.put_object(Bucket=ARCHIVE, Key=second["manifestKey"], Body=b'{"runId": "run1", "files": []}')
+    ok, lines = _audit(signing[1])
+    assert not ok and any(line.startswith("BREAK") and "manifest differs" in line for line in lines)
+
+
+def test_a_retried_prepare_of_the_same_round_writes_the_same_keys(aws, ledger, signing):
+    _interrupted_run(aws, ledger)
+    a = approval.prepare(RuntimeConfig.from_env(), {"runId": "run1", "dryRun": False}, ledger)
+    b = approval.prepare(RuntimeConfig.from_env(), {"runId": "run1", "dryRun": False}, ledger)
+    assert a["manifestKey"] == b["manifestKey"] == "manifests/run1/resume-2.json"
+
+
+def test_prepare_without_a_signed_record_keeps_the_first_round_keys(aws, ledger, signing):
+    _put_verified(aws, ledger)
+    prepared = approval.prepare(RuntimeConfig.from_env(), {"runId": "run1", "dryRun": False}, ledger)
+    assert prepared["manifestKey"] == "manifests/run1.json" and prepared["itemsKey"] == "manifests/run1-items.json"
 
 
 # ---- transient errors on the signing side, and one read of the manifest --------------------------

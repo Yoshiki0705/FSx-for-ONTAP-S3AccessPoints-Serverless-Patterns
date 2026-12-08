@@ -249,3 +249,30 @@ def test_the_crc_backend_is_logged_once(caplog, monkeypatch):
     assert len(lines) == 1
     assert lines[0].startswith("crc64nvme backend: awscrt") == checksums.using_awscrt()
     assert checksums.using_awscrt() or "slow" in lines[0]
+
+
+def _template_refuses(hours: int, minutes: int) -> bool:
+    """Evaluate the RestorePollMinutes Rules of template.yaml for one pair, the way CloudFormation does."""
+    params = {"RestorePollMinutes": str(minutes), "RestoreMaxWaitHours": str(hours)}
+    refused = False
+    for name, rule in TEMPLATE["Rules"].items():
+        if not name.startswith("RestorePollMinutes"):
+            continue
+        applies = rule["RuleCondition"]["Equals"]
+        if params[applies[0]["Ref"]] != applies[1]:
+            continue
+        (assertion,) = rule["Assertions"]
+        contains = assertion["Assert"]["Not"][0]["Fn::Contains"]
+        refused = refused or params[contains[1]["Ref"]] in contains[0]
+    return refused
+
+
+def test_the_template_refuses_the_same_pairs_as_the_restore_selection():
+    for minutes in range(1, 721):
+        for hours in range(1, 169):
+            try:
+                check_restore_poll_budget(hours, minutes)
+                expected = False
+            except InvalidConfiguration:
+                expected = True
+            assert _template_refuses(hours, minutes) is expected, (hours, minutes)

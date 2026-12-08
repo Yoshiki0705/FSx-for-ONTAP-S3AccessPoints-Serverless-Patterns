@@ -142,6 +142,44 @@
             "Default": "NeedsRestoreChoice"
           },
           "ItemExists": {
+            "Type": "Task",
+            "Resource": "${RestoreFunctionArn}",
+            "Parameters": {
+              "action": "item_exists",
+              "runId.$": "$.req.runId",
+              "key.$": "$.item.key",
+              "restoreRunId.$": "$.req.restoreRunId"
+            },
+            "ResultPath": "$.recorded",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.recordError",
+                "Next": "ItemExistsResult"
+              }
+            ],
+            "Next": "ItemExistsResult",
+            "TimeoutSeconds": 330
+          },
+          "ItemExistsResult": {
             "Type": "Pass",
             "Parameters": {
               "key.$": "$.item.key",

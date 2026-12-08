@@ -151,3 +151,33 @@ def test_a_file_left_in_the_bucket_is_listed_and_not_counted_as_restored(aws, le
     ]
     script = aws.get_object(Bucket=ARCHIVE, Key="manifests/r1-reapply.sh")["Body"].read().decode()
     assert "big" not in script
+
+
+def test_a_file_that_already_exists_is_recorded_in_the_ledger_with_the_reason(aws, ledger, lambda_context):
+    _put(ledger, "a")
+    out = _call(lambda_context, "item_exists", key="a")
+    assert out == {"key": "a", "outcome": "EXISTS"}
+    item = ledger.get("r1", "a")
+    assert item["status"] == L.DELETED  # not changed
+    assert item["restoreOutcome"] == "EXISTS" and item["restoreRunId"] == "rr1"
+    assert "already had a file" in item["restoreNote"]
+    # An existing file is not a failure of the run.
+    assert _reapply(lambda_context)["outcome"] == "COMPLETED"
+
+
+def test_the_state_machine_records_an_existing_file_before_it_ends_the_item():
+    for name in ("ItemExists",):
+        state = STATES[name]
+        assert state["Type"] == "Task" and state["Parameters"]["action"] == "item_exists"
+        assert state["Catch"] and state["Next"] == "ItemExistsResult"
+    assert STATES["ItemExistsResult"]["Parameters"]["outcome"] == "EXISTS"
+
+
+def test_a_restore_run_writes_its_result_file_with_the_execution_output(aws, ledger, lambda_context):
+    _put(ledger, "a", status=L.RESTORE_VERIFIED, restoreRunId="rr1")
+    _put(ledger, "big", size=BIG)
+    _call(lambda_context, "item_failed", key="big", outcome="FAILED", error='{"Error":"EntityTooLarge"}')
+    out = _reapply(lambda_context)
+    assert out["resultKey"] == "manifests/r1-restore-rr1-result.json"
+    body = aws.get_object(Bucket=ARCHIVE, Key=out["resultKey"])["Body"].read()
+    assert json.loads(body) == out

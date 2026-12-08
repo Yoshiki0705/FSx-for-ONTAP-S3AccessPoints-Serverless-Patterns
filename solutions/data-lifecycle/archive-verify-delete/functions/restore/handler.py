@@ -16,10 +16,13 @@ Actions:
                from the archive bucket
 * ``item_failed`` record in the ledger that the Map item failed or timed out (the status is not changed),
                so that ``reapply`` can report it
+* ``item_exists`` record in the ledger that the restore wrote nothing because the Access Point already had
+               the key (``restoreOutcome=EXISTS`` and ``restoreNote``; the status is not changed)
 * ``finalize``  set the ledger to ``RESTORED`` (the copy call succeeded; nothing is verified yet)
 * ``verify``    read the restored file back, hash it, compare with the ledger digest, set
                ``RESTORE_VERIFIED`` or ``RESTORE_MISMATCH`` (large files: the Fargate ``verify_restore`` mode)
-* ``reapply``   write ``manifests/<runId>-reapply.sh`` that puts owner, group, mode and mtime back
+* ``reapply``   write ``manifests/<runId>-reapply.sh`` that puts owner, group, mode and mtime back, and the
+               result of the restore run, ``manifests/<runId>-restore-<restoreRunId>-result.json``
 
 The Access Point creates restored files as the file system user of the Access Point
 (owner 0:1, mode 644, mtime = time of the restore in the one environment measured), so
@@ -64,6 +67,10 @@ _FINALIZABLE = _RESTORABLE + (L.RESTORE_MISMATCH,)
 _OVERSIZE_NOTE = (
     "Above the 50 GiB Access Point upload limit: restored from S3 Glacier into the archive bucket only. "
     "Download it from the archive bucket (aws s3 cp) before the temporary copy expires."
+)
+_EXISTS_NOTE = (
+    "The Access Point already had a file at this key, so the restore wrote nothing. "
+    "Compare it with the archive copy before you rely on it."
 )
 _ITEM_FAILURES = ("FAILED", "RESTORE_TIMEOUT")
 _NOT_FOUND = ("404", "NoSuchKey", "NotFound")
@@ -262,6 +269,21 @@ def handler(event, context):
                 restoreError=str(event.get("error") or "")[:1000] or None,
             )
         return {"key": event["key"], "outcome": event["outcome"]}
+    if action == "item_exists":
+        # The Access Point already had the key (at the start, or after the wait), so nothing was written.
+        # The status is not changed: the file on the volume is not the one this ledger item describes.
+        item = ledger.get(event["runId"], event["key"])
+        if item:
+            ledger.update(
+                event["runId"],
+                event["key"],
+                item["status"],
+                only_if_status=item["status"],
+                restoreRunId=event["restoreRunId"],
+                restoreOutcome="EXISTS",
+                restoreNote=_EXISTS_NOTE,
+            )
+        return {"key": event["key"], "outcome": "EXISTS"}
     if action == "finalize":
         ledger.update(
             event["runId"],
@@ -309,8 +331,12 @@ def handler(event, context):
             Body=reapply_script(event["runId"], items).encode("utf-8"),
             ContentType="text/x-shellscript",
         )
-        return {
+        result_key = f"{MANIFEST_PREFIX}{event['runId']}-restore-{event['restoreRunId']}-result.json"
+        result = {
+            "runId": event["runId"],
+            "restoreRunId": event["restoreRunId"],
             "scriptKey": key,
+            "resultKey": result_key,
             "bucket": cfg.archive_bucket,
             "files": len(items),
             "restoreMismatch": mismatches,
@@ -319,5 +345,8 @@ def handler(event, context):
             "failed": failed,
             "outcome": "COMPLETED_WITH_ERRORS" if mismatches or unverified or in_bucket or failed else "COMPLETED",
         }
+        # The same result as the execution output, kept next to the item list and the script, as an archive run does.
+        put_json(cfg.archive_bucket, result_key, result)
+        return result
 
     raise InvalidInput(f"unknown action {action!r}")

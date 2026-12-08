@@ -7,11 +7,17 @@ the fact, so a record that was edited or removed since is found even when nothin
     python3 tools/verify_approval_chain.py --bucket <archive-bucket> --table <ledger-table> \\
         --key-id <ApprovalSigningKeyId or alias>
 
-For every ``manifests/*-approval-signed.json`` it checks, in the order of ``approvedAt``:
+For every ``manifests/*-approval-signed.json`` it checks, in chain order (each record names the signature of
+the one before it; ``approvedAt`` is not used, because two approvals a few milliseconds apart can be chained
+in the opposite order):
 
 * the signature verifies (``kms:Verify``, or locally with ``--offline-public-key``)
 * ``prevSignature`` equals the signature of the record before it ("" for the first)
-* ``manifestSha256`` equals the SHA-256 of the manifest object as stored now
+* ``manifestSha256`` equals the SHA-256 of the manifest object as stored now. The manifest is the one
+  the record names in ``manifestKey``: ``manifests/<runId>.json`` for the first round, and
+  ``manifests/<runId>/resume-<n>.json`` for a resume round, so each round is checked against its own manifest
+* for each file the record lists, the ledger item still has the size, ETag and checksums that were signed
+  (an item approved again in a later round is compared with the later record)
 and at the end that the last signature equals the chain head in the ledger.
 
 It prints one line per record (``OK`` or ``BREAK``) and exits 1 when any check fails. A record that was
@@ -34,6 +40,7 @@ import sys
 from pathlib import Path
 
 import boto3
+from boto3.dynamodb.types import TypeDeserializer
 from botocore.exceptions import ClientError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
@@ -42,6 +49,7 @@ from shared.archive_verify import approval_sign as S  # noqa: E402
 from shared.archive_verify.ledger import CHAIN_KEY, CHAIN_RUN_ID  # noqa: E402
 from shared.archive_verify.runtime import MANIFEST_PREFIX  # noqa: E402
 
+_DESERIALIZER = TypeDeserializer()
 # NIST P-256 (secp256r1)
 _P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
 _N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
@@ -155,6 +163,72 @@ def _chain_head(ddb, table: str) -> str | None:
     return item["signature"]["S"] if item else None
 
 
+def _in_chain_order(records: list[tuple[str, str, dict]]) -> list[tuple[str, str, dict]]:
+    """Order the records by following the chain, not the clock.
+
+    Two approvals made at nearly the same moment can be chained in the opposite order to their
+    ``approvedAt`` (the approval takes its time stamp before it wins the conditional write on the chain
+    head), so sorting by time reports a break in an intact chain. The walk starts at the record whose
+    ``prevSignature`` is "" and takes, each time, the record that names the signature just reached. A record
+    the walk does not reach (a fork, a gap, an edited ``prevSignature``) is appended in time order, where
+    the ``prevSignature`` check reports it.
+    """
+    by_time = sorted(records, key=lambda r: (r[0], r[1]))
+    successors: dict[str, list[tuple[str, str, dict]]] = {}
+    for r in by_time:
+        successors.setdefault(str(r[2]["payload"].get("prevSignature")), []).append(r)
+    ordered: list[tuple[str, str, dict]] = []
+    seen: set[str] = set()
+    tip = ""
+    while True:
+        nxt = next((r for r in successors.get(tip, []) if r[1] not in seen), None)
+        if nxt is None:
+            break
+        ordered.append(nxt)
+        seen.add(nxt[1])
+        tip = str(nxt[2].get("signature", ""))
+        if not tip:
+            break
+    return ordered + [r for r in by_time if r[1] not in seen]
+
+
+def _ledger_differences(ddb, table: str, record_key: str, payload: dict) -> list[str]:
+    """Compare each file the record lists with its ledger item, as the delete and ingest steps do.
+
+    Only the fields the signature covers are compared (size, ETag and the checksums). An item that names
+    another signed record of the same run was approved again in a later round and is compared with that
+    record instead. One consistent ``GetItem`` per file, so the audit role needs nothing beyond what it
+    already reads.
+    """
+    run_id = payload.get("runId")
+    differing: list[str] = []
+    for entry in payload.get("items", []):
+        try:
+            got = ddb.get_item(
+                TableName=table, Key={"runId": {"S": str(run_id)}, "key": {"S": entry["key"]}}, ConsistentRead=True
+            ).get("Item")
+        except (ClientError, KeyError) as e:
+            differing.append(f"ledger unreadable for an item ({type(e).__name__})")
+            break
+        if got is None:
+            differing.append(f"ledger has no item for {entry.get('key')}")
+            continue
+        row = {k: _DESERIALIZER.deserialize(v) for k, v in got.items()}
+        named = row.get("approvalSigKey")
+        if named != record_key:
+            if not (isinstance(named, str) and S.is_signed_key_of(str(run_id), named)):
+                differing.append(f"ledger item {entry['key']} names no signed record of its run")
+            continue
+        try:
+            current = S.item_entry(row)
+        except (KeyError, TypeError, ValueError):
+            differing.append(f"ledger item {entry['key']} lacks size or ETag")
+            continue
+        if current != entry:
+            differing.append(f"ledger item {entry['key']} differs from the record (size, ETag or checksum)")
+    return differing
+
+
 def audit(
     *,
     bucket: str,
@@ -182,7 +256,7 @@ def audit(
         except (ClientError, ValueError, KeyError, TypeError) as e:
             lines.append(f"BREAK {key}: unreadable ({type(e).__name__})")
             ok = False
-    records.sort(key=lambda r: (r[0], r[1]))
+    records = _in_chain_order(records)
     previous = ""
     for approved_at, key, record in records:
         payload = record["payload"]
@@ -201,6 +275,7 @@ def audit(
                 problems.append("manifest differs from manifestSha256")
         except (ClientError, KeyError) as e:
             problems.append(f"manifest unreadable ({type(e).__name__})")
+        problems += _ledger_differences(ddb, table, key, payload)
         if problems:
             ok = False
             lines.append(f"BREAK {label}: " + "; ".join(problems))

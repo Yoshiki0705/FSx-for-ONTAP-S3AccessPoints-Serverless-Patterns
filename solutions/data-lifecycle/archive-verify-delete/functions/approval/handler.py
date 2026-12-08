@@ -3,7 +3,9 @@
 Actions:
 
 * ``prepare``  list the VERIFIED files, write ``manifests/<runId>.json`` (for the person) and
-               ``manifests/<runId>-items.json`` (for the delete Map state). Returns the SHA-256 of the
+               ``manifests/<runId>-items.json`` (for the delete Map state). A run that was approved before
+               (``resume``) writes ``manifests/<runId>/resume-<n>.json`` and ``-items.json`` instead, so the
+               manifest an earlier signed record covers stays as it was. Returns the SHA-256 of the
                manifest it wrote; the state machine keeps it and hands it to ``approve``
 * ``request``  store the task token in SSM Parameter Store (SecureString) and publish an SNS
                message that says how to approve or reject. The token is never in the message.
@@ -81,7 +83,26 @@ def eligible(item: dict) -> bool:
     return not item.get("secondCopyRequired") or item.get("secondCopy") == L.VERIFIED
 
 
-def prepare(cfg: RuntimeConfig, event: dict, ledger: Ledger | None = None) -> dict:
+def _next_round(cfg: RuntimeConfig, run_id: str, session: boto3.Session | None) -> int:
+    """The round the next approval of this run will take: one more than the signed records it already has.
+
+    A resumed run is prepared again. Round 1 writes ``manifests/<runId>.json``; a later round writes its own
+    manifest, because the signed record of an earlier round holds the SHA-256 of the manifest it covered and
+    the audit tool compares the two. Without signing there is no record to protect, so the round stays 1.
+    """
+    if not cfg.approval_signing:
+        return 1
+    round_no = 1
+    while S.existing_record(cfg.archive_bucket, run_id, session, round_no) is not None:
+        round_no += 1
+        if round_no > S.MAX_APPROVAL_ROUNDS:
+            raise S.ChainConflictError(f"{run_id} has been approved {S.MAX_APPROVAL_ROUNDS} times; use a new runId")
+    return round_no
+
+
+def prepare(
+    cfg: RuntimeConfig, event: dict, ledger: Ledger | None = None, session: boto3.Session | None = None
+) -> dict:
     run_id = event["runId"]
     ledger = ledger or Ledger(cfg.ledger_table)
     items = ledger.query_run(run_id)
@@ -122,9 +143,8 @@ def prepare(cfg: RuntimeConfig, event: dict, ledger: Ledger | None = None) -> di
         ],
         "notDeletable": [{"key": i["key"], "status": i.get("status")} for i in excluded],
     }
-    items_key = f"{MANIFEST_PREFIX}{run_id}-items.json"
-    manifest_key = f"{MANIFEST_PREFIX}{run_id}.json"
-    manifest_sha256 = put_json(cfg.archive_bucket, manifest_key, manifest)
+    manifest_key, items_key = S.manifest_keys(run_id, _next_round(cfg, run_id, session))
+    manifest_sha256 = put_json(cfg.archive_bucket, manifest_key, manifest, session)
     put_json(cfg.archive_bucket, items_key, [{"key": f["key"]} for f in manifest["files"]])
     return {
         "count": len(verified),
