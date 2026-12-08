@@ -31,7 +31,36 @@ DEFAULT_MIN_FILE_BYTES = 128 * 1024
 
 MAX_FILTER_ITEMS = 50
 
+# One execution of a Standard state machine fails when its history reaches 25,000 events (AWS Step Functions
+# Developer Guide, "Quotas", checked 2026-12-08). A restore waits by looping WaitRestore, HeadRestore,
+# CheckRestore and a Choice once per ``RestorePollMinutes``: 2 + 5 + 5 + 2 events per pass, counted from the
+# event types in the API reference (not read from a real history). The loop has to fit with room to spare,
+# because a retry adds events. ``tests/test_limits_and_wiring.py`` recounts the loop from the state machines.
+EXECUTION_HISTORY_LIMIT = 25_000
+EVENTS_PER_RESTORE_POLL = 14
+HISTORY_BUDGET_FRACTION = 0.8
+
 _RUN_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+# The run id is part of S3 keys: ``manifests/<runId>-items.json``, ``manifests/<runId>-approval-signed.json``,
+# ``manifests/<runId>-restore-<restoreRunId>-items.json`` and the like. ``-`` and ``.`` are allowed in a run
+# id, so ``r1-approval-signed`` as a run id would write its own manifest to the key where run ``r1`` keeps its
+# signed approval record. An id that ends like one of these names, or contains the ``-restore-`` fragment
+# that joins a restore run to its archive run, is refused. ``tests/test_run_identity.py`` reads the source
+# for every suffix it appends and fails when one is missing from this list.
+RESERVED_RUN_ID_SUFFIXES = (
+    "-items",
+    "-selection",
+    "-candidates",
+    "-approval",
+    "-approval-signed",
+    "-result",
+    "-reapply",
+    "-map-results",
+    "-delete-results",
+    "-ingest-results",
+)
+RESERVED_RUN_ID_FRAGMENT = "-restore-"
 
 
 @dataclass(frozen=True)
@@ -142,10 +171,27 @@ def same_principal(a: str, b: str) -> bool:
 
 
 def valid_run_id(run_id: str) -> str:
-    """Return ``run_id`` if it is safe in a key, a log line and a shell command."""
+    """Return ``run_id`` if it is safe in a key, a log line and a shell command, and cannot collide with
+    the key of another run's file (see ``RESERVED_RUN_ID_SUFFIXES``)."""
     if not isinstance(run_id, str) or not _RUN_ID.match(run_id):
         raise InvalidInput("runId must match [A-Za-z0-9._-]{1,64}")
+    if run_id.endswith(RESERVED_RUN_ID_SUFFIXES) or RESERVED_RUN_ID_FRAGMENT in run_id:
+        raise InvalidInput(
+            "runId must not end with a name this pattern gives its own files "
+            f"({', '.join(RESERVED_RUN_ID_SUFFIXES)}) or contain '{RESERVED_RUN_ID_FRAGMENT}'"
+        )
     return run_id
+
+
+def check_restore_poll_budget(max_wait_hours: int, poll_minutes: int) -> None:
+    """Raise ``InvalidConfiguration`` when the longest restore wait would overrun the execution history."""
+    attempts = max(1, max_wait_hours * 60 // poll_minutes)
+    if attempts * EVENTS_PER_RESTORE_POLL > HISTORY_BUDGET_FRACTION * EXECUTION_HISTORY_LIMIT:
+        raise InvalidConfiguration(
+            f"RestorePollMinutes={poll_minutes} is too short for RestoreMaxWaitHours={max_wait_hours}: the wait "
+            f"would add up to {attempts * EVENTS_PER_RESTORE_POLL} events to one execution history, which stops "
+            f"at {EXECUTION_HISTORY_LIMIT}. Raise RestorePollMinutes or lower RestoreMaxWaitHours"
+        )
 
 
 def parse_dry_run(value) -> bool:

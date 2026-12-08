@@ -68,6 +68,21 @@ def using_awscrt() -> bool:
     return _crt_checksums is not None
 
 
+_BACKEND_LOGGED = False
+
+
+def _log_backend_once() -> None:
+    """Say once per process which CRC64NVME implementation runs. Without awscrt (a wheel built for another
+    architecture, for example) the pure Python table is used; it works, and it is slow, so a large file that
+    takes long should be traceable to this."""
+    global _BACKEND_LOGGED
+    if not _BACKEND_LOGGED:
+        _BACKEND_LOGGED = True
+        logger.info(
+            "crc64nvme backend: %s", "awscrt" if using_awscrt() else "pure Python (slow: awscrt not importable)"
+        )
+
+
 def crc64_to_b64(value: int) -> str:
     """Base64 of the big-endian 8-byte digest, the form S3 returns."""
     return base64.b64encode(value.to_bytes(8, "big")).decode("ascii")
@@ -97,6 +112,7 @@ class FileDigest:
 
 def hash_stream(chunks: Iterable[bytes]) -> FileDigest:
     """Read a chunk iterator once and return both digests plus the byte count."""
+    _log_backend_once()
     sha = hashlib.sha256()
     crc = 0
     size = 0

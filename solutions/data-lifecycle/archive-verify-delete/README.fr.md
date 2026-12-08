@@ -1,252 +1,675 @@
 # archive-verify-delete : archivage avec les seuls appels d'API S3, copie, vérification, puis suppression après approbation
+
 🌐 **Language / 言語**: [日本語](README.md) | [English](README.en.md) | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | Français | [Deutsch](README.de.md) | [Español](README.es.md)
-📚 **Documentation** : [Architecture (EN)](docs/architecture.en.md) | [アーキテクチャ (JA)](docs/architecture.md)
+
+📚 **Documentation** : [Architecture (JA)](docs/architecture.md) | [Architecture (EN)](docs/architecture.en.md)
+
 ## Vue d'ensemble
 
 ![Schéma en deux rangées. Archivage : les fichiers du volume Amazon FSx for NetApp ONTAP sont copiés via S3 Access Points vers un compartiment S3, vérifiés et approuvés, puis les originaux sont supprimés. Ingestion : les objets d'un compartiment S3 sont copiés via S3 Access Points vers le volume, sans suppression.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
 
 [Version sombre](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
 
-Ce modèle déplace vers des classes de stockage S3 Glacier les fichiers rarement lus d'un volume Amazon FSx for NetApp ONTAP (FSx for ONTAP). La lecture, l'écriture et la suppression des fichiers passent par l'API S3 de S3 Access Points ; aucun montage NFS n'est utilisé pour cela. Deux opérations demandent davantage : la sélection par date de dernier accès (`selection=ATIME`) et la capture des attributs utilisent l'API REST d'ONTAP (une fonction Lambda dans le VPC, des identifiants ONTAP, le point de terminaison de gestion), et rétablir le propriétaire, le mode et la date de modification après une restauration demande un hôte qui monte le volume en NFS.
-Un fichier suit les étapes ci-dessous, et un fichier dont les conditions cessent d'être remplies à l'une des étapes est exclu de la suppression.
-1. Enregistrer sa taille, son ETag, son SHA-256 et son CRC64NVME dans le registre (une table DynamoDB)
-2. Le copier dans le compartiment d'archive avec `CopyObject`, en indiquant la classe de stockage (clé `<prefix><runId>/<original key>`)
-3. Comparer la somme de contrôle renvoyée par le compartiment avec la valeur du registre
-4. Une personne approuve la liste des fichiers concordants. L'approbation est consignée dans le registre comme `APPROVED`, et elle est refusée lorsque la personne qui approuve est le principal qui a lancé l'exécution (par défaut ; la comparaison porte sur des valeurs déclarées et ne prouve pas l'identité)
-5. Seuls les fichiers que le registre indique comme `APPROVED` sont supprimés, après vérification que l'ETag et la taille côté Access Point sont toujours identiques à ceux du registre
+Ce pattern déplace les fichiers rarement lus d'un volume Amazon FSx for NetApp ONTAP (FSx for ONTAP) vers un compartiment S3 d'une classe de stockage S3 Glacier, puis supprime les fichiers d'origine après approbation par une personne. Un modèle AWS SAM et le code des fonctions créent 3 machines d'état AWS Step Functions (`archive`, `restore` et `ingest`) et 10 fonctions AWS Lambda. Dans la suite, cette solution est appelée « ce pattern ». Il couvre aussi le sens inverse, l'« ingestion » (copie des objets d'un compartiment S3 vers le volume).
 
-Pour restaurer, le modèle retrouve les fichiers dans le registre, demande la restauration dans le compartiment, attend qu'elle se termine, recopie les fichiers vers l'Access Point avec `CopyObject`, puis relit chaque fichier restauré et le compare avec le SHA-256 et le CRC64NVME du registre.
-Ce modèle n'utilise ni S3 Object Lock, ni S3 Glacier Vault Lock, ni AWS Backup Vault Lock, ni SnapLock, ni le verrouillage de snapshots, et le modèle de déploiement n'en contient aucun. Aucune durée de conservation n'est définie : les objets du compartiment d'archive peuvent être supprimés par toute personne qui en a l'autorisation.
-Les hypothèses de ce modèle et sa comparaison avec d'autres approches se trouvent dans [Comparaison de 9 mécanismes de déplacement de fichiers vers des classes d'archive](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/reference/comparison/archive-tiering-library-options.md).
-## Ce qui a été mesuré et ce qui ne l'a pas été
-| Catégorie | Contenu |
+**Ce qui change.** Les machines d'état exécutent les opérations de copie, de vérification, de suppression et de restauration. Les personnes ne font que deux choses : lancer l'exécution et décider de l'approbation. La lecture, l'écriture et la suppression des fichiers passent par l'API S3 de S3 Access Points. Ces opérations n'exigent ni montage NFS ni partage SMB. Il y a deux exceptions. La sélection par date de dernier accès (`selection=ATIME`) et la lecture des attributs utilisent l'API REST d'ONTAP (une fonction Lambda dans le VPC, les identifiants ONTAP et le point de terminaison de gestion). La réapplication du propriétaire, du mode et de la date de modification après une restauration se fait depuis un hôte qui monte le volume en NFS.
+
+**À qui s'adresse ce pattern.** Il s'adresse aux responsables d'infrastructure ou de stockage qui veulent déplacer les fichiers rarement lus vers du stockage d'objets pour réduire l'utilisation du volume. Il suppose que vous pouvez utiliser l'AWS CLI et l'AWS SAM CLI, et attacher S3 Access Points à un volume FSx for ONTAP.
+
+**Étape suivante.** Lors du [premier dry run](#premier-dry-run), vous copiez 5 fichiers au plus vers le compartiment d'archivage et vous les vérifiez (rien n'est supprimé). Vous déterminez les valeurs de votre environnement dans [Choix des paramètres](#choix-des-paramètres). Avant d'autoriser la suppression sur un volume de production, parcourez les [points à vérifier avant la mise en production](#points-à-vérifier-avant-la-mise-en-production).
+
+Un fichier suit les étapes ci-dessous. Un fichier dont une condition cesse d'être remplie en cours de route est retiré de l'ensemble à supprimer. Les conditions sont les suivantes : après la copie, l'ETag, la taille et les sommes de contrôle de la copie correspondent aux valeurs du registre ; après l'approbation, l'ETag et la taille du fichier d'origine sont toujours identiques aux valeurs du registre.
+
+1. Enregistrer dans le registre (une table DynamoDB) la taille, l'ETag, le SHA-256 et le CRC64NVME du fichier d'origine
+2. Le copier avec `CopyObject` vers le compartiment d'archivage en précisant la classe de stockage (la clé est `<ArchivePrefix><runId>/<clé d'origine>`)
+3. Comparer les sommes de contrôle renvoyées par le compartiment aux valeurs du registre
+4. Une personne approuve la liste des fichiers concordants. L'approbation est enregistrée dans le registre sous la forme `APPROVED`. Si la personne qui a lancé l'exécution et celle qui approuve sont les mêmes, l'approbation est refusée (par défaut ; il s'agit d'une comparaison de valeurs déclarées, pas d'une preuve d'identité du principal)
+5. Pour les seuls fichiers `APPROVED` dans le registre, vérifier que l'ETag et la taille du fichier d'origine sur l'Access Point sont identiques à ceux du registre, puis supprimer le fichier d'origine
+
+Pour restaurer, le pattern retrouve les fichiers concernés dans le registre, demande la récupération des objets du compartiment, attend la fin de cette récupération, puis remet les fichiers sur l'Access Point avec `CopyObject`. Les fichiers restaurés sont relus et comparés au SHA-256 et au CRC64NVME du registre.
+
+Ce pattern n'utilise pas S3 Object Lock, S3 Glacier Vault Lock, AWS Backup Vault Lock, SnapLock ni le verrouillage de snapshot. Le modèle ne les mentionne pas non plus. Comme aucune période de conservation n'est définie, les objets du compartiment d'archivage peuvent être supprimés par toute personne qui en a l'autorisation. Les hypothèses de ce pattern et sa comparaison avec d'autres approches figurent dans [Comparaison de 9 mécanismes de déplacement vers une classe d'archivage](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/reference/comparison/archive-tiering-library-options.md) (JA).
+
+### Conditions favorables et défavorables
+
+| Conditions favorables | Conditions défavorables (choisir un autre moyen) |
 |---|---|
-| Composants vérifiés une fois chacun sur un environnement réel (consignés dans la comparaison ci-dessus ; 2026-11-24 et 2026-11-26, ap-northeast-1, première génération `SINGLE_AZ_1`, ONTAP 9.19.1P4D1, volume de style UNIX, l'utilisateur de l'Access Point est UNIX root) | Avec `ChecksumAlgorithm=SHA256` sur `CopyObject`, le `ChecksumSHA256` du compartiment était `FULL_OBJECT` et égal au SHA-256 du fichier (jusqu'à 8 MiB). Pour une copie multipart de 5,5 GiB, le SHA-256 est devenu `COMPOSITE` et le CRC64NVME était `FULL_OBJECT` et égal. `--copy-source-if-match` avec un ancien ETag a renvoyé `PreconditionFailed`. Le `DeleteObject` de l'Access Point ne prend pas en charge `If-Match`. Une intégration SDK de Step Functions a accepté l'alias de l'Access Point comme `Bucket` |
-| Vérifié dans ce dépôt | Tests unitaires avec moto, et tests de la structure de la machine d'états et d'IAM. Aucune connexion à AWS. Les autorisations et les réglages de la section « Prérequis de déploiement et d'exploitation » ci-dessous sont vérifiés par des tests |
-| Vérifié une fois chacun lors de l'exécution de sept fichiers incluant 5,5 GiB (2026-11-26, même environnement que ci-dessus, `selection=ATIME`, `GLACIER`, 7 fichiers) | Sélection par `accessed_time` et lecture de uid, gid, mode, mtime et atime par l'API REST d'ONTAP (la racine est la racine du volume et le chemin n'a pas de barre oblique initiale ; `unix_permissions` revient sous la forme de l'entier `640`). Le `ItemReader` et le `ResultWriter` de Distributed Map. Une copie multipart de 5,5 GiB par Fargate (avec `CopySourceIfMatch` ; CRC64NVME égal à celui du registre). Le calcul du hachage d'un fichier de 5,3 Go (environ 4,94 GiB) dans Lambda (69,8 s, 2048 Mo configurés, 152 Mo utilisés). La deuxième copie. La suppression après approbation. Un fichier réécrit par NFS pendant l'attente de l'approbation est passé à `CHANGED` et n'a pas été supprimé. Une approbation refusée n'a rien supprimé. Une restauration en `Expedited` (y compris le fichier de 5,5 GiB) et un SHA-256 identique pour les 6 fichiers restaurés (le septième des 7 fichiers avait été réécrit, il n'a donc été ni supprimé ni restauré). Le rétablissement de uid, gid, mode et mtime par `reapply.sh` |
-| Vérifié une fois chacun lors de l'exécution sur les exclusions et l'approbation (2026-11-26, même environnement, `GLACIER`, deuxième copie activée. Exécution à blanc avec `selection=ATIME`, exécution réelle avec `selection=MTIME` et attributs issus de l'API REST d'ONTAP. Fichiers de 64 o à 1 MiB et un fichier creux de 51 GiB) | Éléments absents de l'exécution de sept fichiers incluant 5,5 GiB. Avec `maxFiles=50`, trois fichiers de 64 o et un fichier de 131 071 o sont passés sous la taille minimale et un fichier de 131 073 o est resté. `*.vmdk` et un préfixe de conservation légale ont été exclus. Le fichier creux de 51 GiB a été consigné comme `SKIPPED_TOO_LARGE` et n'a pas été copié. Un `runId` réutilisé et une entrée d'exécution réelle sans `requestedBy` se sont arrêtés comme erreurs d'entrée. Une approbation avec le même ARN que celui qui a lancé l'exécution s'est terminée en `APPROVAL_REFUSED` et rien n'a été supprimé. L'appel direct de la fonction `delete` sans approbation a renvoyé `NOT_APPROVED` et n'a rien supprimé. Avec un autre approbateur, 3 fichiers ont été supprimés et le fichier réécrit pendant l'attente est resté `CHANGED`. Après la restauration, 3 fichiers étaient `RESTORE_VERIFIED`. Les alarmes ont été publiées sur la rubrique chiffrée par KMS |
-| Vérifié une fois chacun lors de la vérification de l'appel direct (2026-11-26, même compte et même Access Point, `selection=MTIME`, `GLACIER`, sans Fargate, huit fichiers de 256 KiB, `MapConcurrency=1`) | Arrêter l'exécution juste après l'approbation a laissé des éléments `APPROVED`. Appeler directement la fonction `delete` sur ces éléments a renvoyé `NOT_APPROVED`, aussi bien avec le `claim` d'une autre exécution (`approval not current`) qu'avec l'ARN de l'exécution arrêtée elle-même comme `claim` (`claiming execution is not running`), et rien n'a été supprimé. `reconcile` a remis les éléments restants à `VERIFIED`. Une suppression normale dans une exécution en cours a mis en `DELETED` tous les éléments approuvés. Le paramètre du jeton de tâche avait disparu après une approbation et après un rejet. Le jeton était chiffré avec la clé KMS de la pile |
-| Vérifié une fois chacun lors de la vérification du chemin d'approbation et de restauration (2026-11-28, même environnement, `GLACIER`, deuxième copie activée, Fargate activé, `ApprovalTimeoutHours=1`, `ApprovalValidityHours=1`, `ApprovalAlarmHours=1`) | Approuver avec un rôle IAM temporaire créé uniquement pour l'approbation a mis 3 fichiers (dont celui de 5,5 GiB) en `DELETED`. Une approbation par le même principal que celui qui a lancé l'exécution a donné `APPROVAL_REFUSED`. Dans CloudTrail, le `userIdentity` de `SendTaskSuccess` (un événement de gestion) était le rôle d'approbateur pour l'approbation acceptée et le principal de lancement pour l'approbation refusée. Les 11 événements `DeleteObject` (un journal de suivi d'événements de données avec `resources.type` égal à `AWS::S3::AccessPoint`) provenaient tous du rôle de la fonction `delete`, avec `AWS::FSx::Volume`, `AWS::S3::AccessPoint` et `AWS::S3::Object` dans `resources`. La restauration du fichier de 5,5 GiB a exécuté la copie et la vérification après restauration dans des tâches Fargate et s'est terminée en `RESTORE_VERIFIED` (SHA-256 identique à la valeur enregistrée au préalable sur NFS). Une nouvelle tentative de suppression avec le `claim` d'une exécution en cours a mis en `DELETED` un fichier déjà absent (`already gone on retry`). Lancer avec `"resume": true` une exécution terminée en `COMPLETED_WITH_ERRORS` a conduit `reconcile` à mettre en `DELETED` l'élément déjà absent et en `VERIFIED` l'élément encore présent, et cet élément a été supprimé après l'approbation. Un élément `APPROVED` plus d'une heure après son approbation est resté `NOT_APPROVED` (`approval not current`) même avec le `claim` d'une exécution en cours ; le témoin, avec l'heure d'approbation fixée juste avant, a été mis en `DELETED`. Après environ 69 minutes d'approbation en attente, `ApprovalPendingAlarm` est passé à `ALARM` et la notification est arrivée. Restaurer après avoir placé un autre fichier au chemin supprimé via NFS a donné `EXISTS`, et le SHA-256 du fichier NFS n'a pas changé. Restaurer après avoir remplacé la copie du compartiment d'archive par une version de contenu différent a donné `RESTORE_MISMATCH`, et `RestoreMismatchAlarm` est passé à `ALARM`. Après avoir rétabli la version d'origine comme version courante, une restauration avec `"retryMismatched": true` s'est terminée en `RESTORE_VERIFIED`. Des exécutions à blanc avec `selection=ATIME`, 12 secondes et environ 5 minutes après avoir fixé l'atime à 2020 avec `touch -d`, ont toutes deux sélectionné les 2 fichiers |
-| Vérifié une fois chacun lors de la vérification de la signature d'approbation (2026-11-29, même environnement, `selection=MTIME`, `GLACIER`, sans deuxième copie, sans Fargate, fichiers de 256 KiB, `ApprovalSigning=true`) | Enregistrements d'approbation signés, vérification avant suppression, l'outil d'audit et le rapprochement avec CloudTrail. Détails dans [Résultats sur AWS](#résultats-sur-aws) |
-| Vérifié une fois chacun lors des vérifications complémentaires (2026-11-29 au 2026-11-30 UTC, même environnement sauf mention contraire, `GLACIER`, `ApprovalSigning=true`, `ApprovalTimeoutHours=1`, `MapConcurrency=1` sauf mention contraire) | La fin de l'attente d'approbation par `States.Timeout` et le watchdog qui supprime un jeton de tâche restant. Restaurations `Standard` et `Bulk`. 1 000 fichiers de 256 KiB avec `MapConcurrency` 1 et 10. Lecture de fichiers supprimés depuis un instantané du volume et espace rendu après une suppression. 10 exécutions de `selection=ATIME` environ 10 secondes après `touch -a`. Remplacement, restauration et suppression d'enregistrements signés et de l'élément de tête de la chaîne du registre. Un système de fichiers Multi-AZ de deuxième génération, un utilisateur UNIX autre que root et un volume de style NTFS avec un utilisateur Windows local. Une copie de 51 GiB depuis l'Access Point vers un compartiment. Détails dans les sections suivantes et dans [Résultats sur AWS](#résultats-sur-aws) |
-| Vérifié une fois chacun lors des vérifications de configuration (2026-12-06 UTC, ap-northeast-1, le même système de fichiers `SINGLE_AZ_1` de première génération, 128 MBps, ONTAP 9.19.1P4D1, volume de style UNIX, utilisateur de l'Access Point UNIX root sauf indication contraire, `ApprovalSigning=true`) | Une exécution sans politique d'Access Point (même compte, 2 fichiers de 256 KiB, `DEEP_ARCHIVE`). Restauration de 2 fichiers de 256 KiB dans S3 Glacier Deep Archive par le modèle avec `Standard` et `MapConcurrency` 4 (une fois) : les deux en `RESTORE_VERIFIED` (SHA-256 lu via NFS égal à celui du registre), propriétaire 0:1, mode 644, résultat `COMPLETED`. Un essai à blanc (dry run) de 4 fichiers de 2 GiB (`GLACIER`) avec `MapConcurrency` 4 et 1, avec une sonde NFSv3 sur le même volume qui mesure la latence. Restauration depuis une destination SnapMirror (au sein d'une SVM, `MirrorAllSnapshots`) et durée pendant laquelle les fichiers supprimés restent sur la destination. Une exécution sur une SVM jointe à Active Directory (AWS Managed Microsoft AD, volume de style NTFS) et l'erreur quand les contrôleurs de domaine sont injoignables. Un fichier de 51 GiB sélectionné, haché, copié et supprimé après approbation avec `allowOversize: true`. La facture des deux exécutions de 1 000 fichiers du 2026-11-30 UTC (Cost Explorer). Détails dans les sections suivantes |
-| Vérifié une fois chacun lors du contrôle du sens ingestion (2026-12-07 UTC, ap-northeast-1, même système de fichiers `SINGLE_AZ_1` de première génération, 128 MBps, ONTAP 9.19.1P4D1, nouveau volume de style UNIX, utilisateur de l'Access Point UNIX root, `ApprovalSigning` à `true`, `RestorePollMinutes=1`) | Ingestion d'objets S3 Standard de 64 B et 1 MiB sans approbation puis avec approbation. Rien n'est copié après un refus, après une approbation par le principal qui a lancé l'exécution, ni après l'expiration de l'approbation. Un objet S3 Glacier Flexible Retrieval de 256 KiB avec `Expedited`. `EXISTS` lorsque l'Access Point a déjà la clé. Un objet avec métadonnées POSIX et `reapply.sh` exécuté sur NFS. Un objet de 10 MiB avec un SHA-256 multipart (inutilisable comme valeur de l'objet entier). Un objet de plus de 50 GiB (environ 50,8 GiB) et un objet de plus de 5 GiB traité par Fargate (environ 5,08 GiB). Détails dans « [Mesures de l'ingestion](#mesures-de-lingestion) » |
-### Environnement et résultat de chaque étape
-L'environnement est ap-northeast-1, FSx for ONTAP de première génération `SINGLE_AZ_1`, ONTAP 9.19.1P4D1, un volume de style de sécurité UNIX, et un Access Point dont l'utilisateur du système de fichiers est UNIX root. La date est le 2026-11-26 (heures en heure normale du Japon) et chaque étape a été exécutée une seule fois. La configuration était `selection=ATIME`, `GLACIER`, une deuxième copie, et Fargate en arm64 avec 2 vCPU et 8 GiB. Les données étaient 6 petits fichiers (trois de 64 o et trois de 8 MiB, propriétaire 1234:5678, mode 640, mtime et atime au 2020-01-02) et un fichier de 5 905 580 032 o.
-| Étape | Résultat | Durée |
+| Les fichiers rarement lus occupent de la capacité SSD, et la configuration permet de réduire la capacité SSD du système de fichiers | Sur un système de fichiers de 1re génération, la capacité SSD allouée ne peut qu'augmenter, jamais diminuer. Déplacer les fichiers ne réduit donc pas la facturation du SSD. Sur les 2e et 3e générations, la réduction est possible, mais elle prend de quelques heures à quelques semaines et se met en pause quand l'utilisation du SSD dépasse 80 % ([File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html), vérifié le 2026-12-08). Vérifiez d'abord si le hiérarchisage vers le pool de capacité suffit |
+| Des fichiers d'au moins 128 KiB (seuil inférieur par défaut), lisibles indépendamment les uns des autres | Les volumes composés surtout de petits fichiers. S3 Glacier Flexible Retrieval et S3 Glacier Deep Archive ajoutent 40 Ko de métadonnées par objet, et S3 Glacier Instant Retrieval facture au minimum 128 Ko par objet ([Comparaison des classes de stockage Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare), vérifié le 2026-11-26). Pour de petits fichiers, la part ajoutée dépasse la taille réelle des données |
+| Une personne peut examiner la liste avant le déplacement et le délai d'attente de l'approbation est acceptable | Une exploitation qui veut supprimer automatiquement sans approbation. Dans ce pattern, la suppression n'a jamais lieu sans approbation |
+| Une restauration de quelques minutes à plusieurs dizaines d'heures (selon la classe et le `tier`) est acceptable | Les fichiers qui restent ouverts en écriture (bases de données, images disque de VM) et l'usage qui ne déplace qu'une partie de données tabulaires |
+| Aucune exigence de conservation ni d'immuabilité, ou une autre solution la satisfait | Un usage où ce pattern seul doit satisfaire la conservation et l'immuabilité (WORM). Ce pattern n'utilise pas Object Lock ni les mécanismes équivalents |
+| Aucun service d'analyse n'a besoin de lire directement les objets du compartiment de destination | Un usage où vous voulez interroger directement les fichiers archivés avec Amazon Athena. Athena ignore les objets S3 Glacier Flexible Retrieval et S3 Glacier Deep Archive, sauf si `read_restored_glacier_objects` vaut `true` pour la table. Même avec `true`, Athena ne lit que les objets déjà restaurés et ne lance pas la restauration. Ce paramètre ne concerne que les tables Apache Hive ([Query restored Amazon Glacier objects](https://docs.aws.amazon.com/athena/latest/ug/querying-glacier.html), vérifié le 2026-12-08). Cette ligne traite uniquement d'Athena et n'aborde pas les autres services d'analyse |
+
+### Répartition des rôles avec la sauvegarde
+
+L'archivage de ce pattern n'est pas une sauvegarde. La copie n'existe qu'en un seul exemplaire dans le compartiment d'archivage (deux si vous configurez un second compartiment), n'a pas de point de restauration à un instant donné et ne permet pas de restaurer un volume entier. Choisissez le moyen selon ce que vous voulez protéger.
+
+| Ce que vous voulez protéger | Moyen adapté | Conditions propres à ce moyen (d'après la documentation, vérifié le 2026-12-08) |
 |---|---|---|
-| 1. Déploiement | Réussi | |
-| 2. Exécution à blanc (`dryRun=true`) | Réussie. Les 7 fichiers en `VERIFIED` (SHA-256 identique pour 6, CRC64NVME identique pour 1), la deuxième copie aussi en `VERIFIED`. 0 octet supprimé, et les 7 fichiers sont restés visibles par NFS | 244 s (dont environ 70 s d'attente de l'approbation) |
-| 3. Réécriture pendant l'attente de l'approbation | Un fichier a été écrasé par NFS avec 4 KiB de même taille (mtime mis à jour). Après l'approbation il est passé à `CHANGED` (ETag ou taille différents) et n'a pas été supprimé | |
-| 4. Exécution réelle (`dryRun=false`) et approbation | 6 fichiers en `DELETED`, 1 en `CHANGED`. `bytesDeleted` valait 5 922 357 440. Par NFS, les 6 fichiers avaient disparu et seul le fichier réécrit restait | 310 s (172 s jusqu'à la demande d'approbation, environ 6 s de l'approbation à la fin) |
-| 5. Restauration (`tier=Expedited`, `days=1`) | 6 fichiers en `RESTORED` (y compris celui de 5,5 GiB). SHA-256 identique pour les 6 à la valeur relevée par NFS avant l'étape 1. Le fichier `CHANGED` n'était pas visé | 287 s (les 5 petits fichiers en environ 2,5 minutes ; la copie Fargate de 5,5 GiB a pris 2 min 38 s) |
-| 6. Approbation refusée (`send-task-failure`) | L'exécution s'est terminée en `REJECTED_OR_TIMED_OUT`, 3 fichiers sont restés `VERIFIED`, `deletedBy` était vide et les 3 fichiers sont restés visibles par NFS | 16 s |
-| En plus : hachage de 5,3 Go (environ 4,94 GiB) dans Lambda | `VERIFIED` (SHA-256 identique à la valeur NFS), la deuxième copie aussi `VERIFIED` | Fonction `record` : 69,8 s (2048 Mo configurés, 152 Mo utilisés) |
-| En plus : demande de restauration en double | La deuxième demande a renvoyé HTTP 409 `RestoreAlreadyInProgress`. L'intégration SDK de Step Functions la renvoie sous la forme `S3.S3Exception` | |
-Toutes les ressources ont ensuite été supprimées, et la suppression a été confirmée par relecture.
-### Consommation (une exécution chacune, pas une facture)
-| Exécution | Fichiers | Durée | Transitions d'état (parent + exécutions enfants du Map) | Tâches Fargate |
-|---|---|---|---|---|
-| À blanc | 7 | 244 s | 12 + 107 = 119 | 2 (hachage et copie 96 s, deuxième copie 35 s) |
-| Réelle | 7 | 310 s | 13 + 114 = 127 | 2 (94 s, 35 s) |
-| Restauration | 6 | 287 s | 4 + 103 = 107 | 1 (156 s) |
-| Refus | 3 | 16 s | 10 + 45 = 55 | 0 |
-- Durée totale des fonctions Lambda (CloudWatch ; inclut les invocations en échec, exclut l'exécution de 4,94 GiB) : `select` 13 invocations 5,9 s, `ontap_rest` 11 invocations 13,4 s (2 échecs), `record` 17 invocations 11,7 s, `ledger` 34 invocations 9,1 s, `approval` 6 invocations 4,3 s, `delete` 7 invocations 5,6 s, `summarize` 5 invocations 5,1 s, `restore` 26 invocations 9,2 s
-- Fargate : 5 tâches, environ 416 s au total (2 vCPU, 8 GiB, arm64). DynamoDB (à la demande) : 68,5 RCU en lecture et 74 WCU en écriture, cumulés sur toutes les exécutions; les secondes Fargate de la restauration dans ce tableau (156 s) et la durée de copie des 5,5 GiB dans le tableau des étapes (2 min 38 s) diffèrent de 2 s ; la façon dont chaque valeur a été obtenue n'a pas été notée, on ne peut donc pas dire laquelle est juste
-- Le nombre de requêtes S3 n'a été mesuré que dans les deux exécutions de 1 000 fichiers décrites ci-dessous. Les autres exécutions n'ont pas été mesurées (les métriques de requêtes n'étaient pas activées)
-Transitions d'état de l'exécution sur les exclusions et l'approbation (2026-11-26, petits fichiers, deuxième copie activée, `MapConcurrency=2`), une exécution chacune ; elles varient selon la taille des fichiers et le chemin.
+| Revenir à un volume à un instant donné après une suppression accidentelle ou une corruption | Sauvegarde du volume FSx for ONTAP (sauvegarde quotidienne automatique, AWS Backup) | La restauration crée un nouveau volume sur un système de fichiers FSx for ONTAP de la même Région. Lors de la prise du snapshot de sauvegarde, la sauvegarde échoue si l'utilisation du SSD du volume dépasse 98 % ([Protecting your data with volume backups](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/using-backups.html)) |
+| Restaurer fichier par fichier une suppression accidentelle récente | Snapshot du volume | Il consomme la capacité du même volume. Tant que le snapshot est conservé, supprimer un fichier ne libère pas sa capacité. Cela n'est pas compatible, pendant la conservation, avec l'objectif de ce pattern, qui est de libérer de la capacité |
+| Réplication vers un autre système de fichiers | SnapMirror | La destination exige aussi de la capacité |
+| Conservation à long terme des fichiers rarement lus et récupération fichier par fichier | Ce pattern | Il ne satisfait ni la conservation ni l'immuabilité. L'attente de restauration va de quelques minutes à plusieurs dizaines d'heures |
 
-| Exécution | Fichiers | Durée | Transitions d'état (parent + exécutions enfants du Map) | Par fichier |
-|---|---|---|---|---|
-| À blanc | 4 | 66 s (dont environ 20 s d'attente de l'approbation) | 12 + 60 = 72 | 18 |
-| Réelle (3 supprimés, 1 `CHANGED`) | 4 | 45 s (dont l'attente de l'approbation) | 14 + 64 = 78 | 19,5 |
-| Restauration (Expedited, avec vérification, 1 `EXISTS`) | 4 | 192 s | 4 + 52 = 56 | 14 |
+La sauvegarde quotidienne automatique d'un volume FSx for ONTAP est activée par défaut à la création du système de fichiers, avec une conservation par défaut de 30 jours (90 jours au maximum) (même page). Les fichiers archivés puis supprimés restent donc dans la sauvegarde pendant cette période. Vous pouvez lire la durée de conservation avec `aws fsx describe-file-systems --query "FileSystems[].[FileSystemId,OntapConfiguration.AutomaticBackupRetentionDays]"`. Avant d'approuver une suppression, vérifiez que l'existence de la sauvegarde et sa durée de conservation sont conformes à la politique de votre organisation.
 
-1 000 fichiers de 256 KiB, exécution réelle avec approbation (2026-11-29 au 2026-11-30 UTC, `selection=MTIME`, `GLACIER`), une exécution par réglage.
+### Termes utilisés dans ce document
 
-| `MapConcurrency` | Du début à la demande d'approbation | Total |
+| Terme | Signification |
+|---|---|
+| Access Point | L'une des entrées de S3 Access Points attachées à un volume. Comme un compartiment S3, il s'appelle par son alias (un nom utilisé à la place du nom de compartiment). Le nom de la fonctionnalité est « S3 Access Points ». |
+| Registre | Table DynamoDB qui conserve l'état de chaque fichier (`SELECTED`, `VERIFIED`, `APPROVED`, `DELETED`, etc.), ses sommes de contrôle, ses attributs et les enregistrements d'approbation. La clé est `(runId, key)`. |
+| `runId` | Identifiant d'une exécution. Il fait partie de la clé dans le compartiment d'archivage et de la clé dans le registre. Si vous ne le précisez pas en entrée, le nom de l'exécution Step Functions est utilisé. |
+| Copie | Objet créé dans le compartiment d'archivage. La seconde copie est un autre objet, créé dans un autre compartiment de la même Région. |
+| dry run | Exécution avec `dryRun=true`. Elle crée et vérifie les copies mais ne supprime pas les fichiers d'origine. Elle attend aussi une approbation. |
+| Restauration (machine d'état `restore`) | Traitement qui remet les fichiers des copies sur l'Access Point du volume. L'opération qui rend un objet S3 Glacier lisible est appelée « récupération » dans ce document et fait partie de la restauration. |
+| ETag, SHA-256, CRC64NVME | L'ETag est une valeur qui indique si le contenu de l'objet a changé (ce pattern ne détecte pas les changements autres que le contenu ; voir « Comportements confirmés par les exécutions de bout en bout »). SHA-256 et CRC64NVME sont des sommes de contrôle du contenu entier du fichier. |
+| Jeton de tâche | Chaîne émise par `waitForTaskToken` de Step Functions pour recevoir la réponse d'approbation. La personne qui approuve l'utilise pour renvoyer une approbation ou un refus. |
+| `claim` | ARN de l'exécution appelante, transmis lors de l'appel de la fonction `delete`. La fonction ne supprime que les éléments dont `approvalExecutionArn` dans le registre lui correspond. |
+| `reconcile` | Action de la fonction `delete` qui remet en ordre, selon l'état de l'Access Point, les éléments `DELETING` et `APPROVED` laissés par une suppression interrompue. Ce n'est pas une fonction Lambda distincte. Elle s'exécute quand vous relancez le même `runId` avec `"resume": true`. |
+| EMF | Embedded Metric Format de CloudWatch. Format qui crée des métriques à partir des journaux d'une fonction. |
+
+## Premier dry run
+
+Un dry run (`dryRun=true`) copie les fichiers sélectionnés vers le compartiment d'archivage, vérifie les copies et attend l'approbation. Il ne supprime pas les fichiers d'origine. Cependant, les copies sont placées dans une classe d'archivage : la facturation du stockage de cette classe et sa durée de stockage minimale s'appliquent (90 jours pour `GLACIER`, 180 jours pour `DEEP_ARCHIVE`). Pour un essai, limitez-vous à 5 fichiers au plus. Un dry run de 7 fichiers, dont un de 5,5 GiB, a pris 244 secondes (dont environ 70 secondes d'attente de l'approbation ; 2026-11-26, une seule exécution).
+
+### Prérequis
+
+- Outils : AWS CLI, AWS SAM CLI et Python 3 (utilisé par `tools/render_access_point_policy.py` et `tools/verify_approval_chain.py`). Le runtime des fonctions Lambda est `python3.13` (`Globals` de `template.yaml`). Je n'ai pas vérifié si la version de Python de votre poste convient à `sam build`. Sans Python 3.13 en local, `sam build --use-container` compile dans un conteneur (Docker est nécessaire ; [Building applications with sam build](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/using-sam-cli-build.html), vérifié le 2026-12-08). Docker est aussi nécessaire pour traiter avec Fargate des fichiers de plus de 5 GiB
+- Autorisations du compte de déploiement : pouvoir créer la pile CloudFormation et les rôles IAM, clés KMS, fonctions Lambda, machines d'état Step Functions, tables DynamoDB, rubriques SNS, compartiments S3, alarmes CloudWatch et règles EventBridge que la pile crée. Le premier déploiement SAM crée aussi le compartiment S3 qui reçoit les artefacts (`resolve_s3 = true` dans `samconfig.toml`). `capabilities = "CAPABILITY_IAM"` est nécessaire parce que la pile crée des rôles IAM
+- Un Access Point attaché à un volume FSx for ONTAP. Il doit satisfaire les trois conditions suivantes
+  - Son état est `AVAILABLE`
+  - Son origine réseau est `Internet`. La plupart des fonctions Lambda et Step Functions appellent l'Access Point depuis l'extérieur du VPC. Un Access Point d'origine VPC ne fonctionne donc pas en l'état. L'origine réseau ne peut pas être modifiée après la création : si elle ne convient pas, recréez un Access Point d'origine Internet (la vérification et la forme de l'échec avec une origine VPC figurent dans les points à vérifier avant la mise en production. L'exécution de ce pattern avec une origine VPC n'a pas été mesurée)
+  - L'utilisateur du système de fichiers de l'Access Point peut lire les fichiers concernés. Pour une exécution qui supprime, il doit aussi pouvoir écrire dans le répertoire parent
+- Si vous n'avez pas encore d'Access Point : pour un volume existant, attachez-en un avec `aws fsx create-and-attach-s3-access-point` ou la console FSx. Le volume doit être monté (avoir un chemin de jonction) ([Creating access points](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/create-access-points.html), vérifié le 2026-12-08). Si vous voulez aussi préparer un système de fichiers d'essai, l'[environnement de test de copie S3 Access Points](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/tree/main/examples/s3-access-points-copy) (en anglais) du dépôt FSx for ONTAP Adoption Playbook (ci-après Playbook), qui contient l'environnement de vérification de ce pattern, crée puis supprime un environnement jetable avec un seul modèle et des scripts. La procédure en japonais figure dans la [note de reconstruction de l'environnement](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3ap-copy-test-environment.md). Dans le tableau « Using this environment with archive-verify-delete » de son README, vous trouvez de quelle valeur de cet environnement tirer `AccessPointAlias`, `AccessPointArn`, `VolumeUuid`, `OntapManagementIp`, `OntapSecretArn`, `VpcId` et `SubnetIds` de ce pattern. Lisez d'abord « Cost » et « Teardown » du même README pour les coûts et le nettoyage. Ce n'est pas une conception de production
+- Fichiers d'essai : 5 fichiers d'au moins 128 KiB au plus. Les fichiers plus petits ne sont pas sélectionnés par défaut (`MinFileSizeBytes`)
+- Le nom du compartiment d'archivage (que la pile crée) et l'adresse e-mail qui recevra les demandes d'approbation
+
+Les commandes suivantes récupèrent l'alias, l'ARN, l'état, le volume associé, l'utilisateur du système de fichiers et l'origine réseau de l'Access Point. `Type` de `Identity` vaut `UNIX` ou `WINDOWS`, et le nom d'utilisateur se trouve dans `Name` de `UnixUser` ou `WindowsUser` (d'après `FileSystemIdentity` du modèle de l'AWS CLI. Ce README n'a pas vérifié la sortie sur un environnement réel).
+
+```bash
+aws fsx describe-s3-access-point-attachments \
+  --query "S3AccessPointAttachments[].{Name:Name,State:Lifecycle,Alias:S3AccessPoint.Alias,Arn:S3AccessPoint.ResourceARN,Volume:OntapConfiguration.VolumeId,Identity:OntapConfiguration.FileSystemIdentity}"
+aws s3control get-access-point --account-id <ID de compte à 12 chiffres> --name <nom de l'Access Point> --query NetworkOrigin
+```
+
+### Procédure
+
+1. À la racine du dépôt, placez-vous dans le répertoire du pattern et créez `samconfig.toml`.
+
+   ```bash
+   cd solutions/data-lifecycle/archive-verify-delete
+   cp samconfig.toml.example samconfig.toml
+   ```
+
+2. Remplacez uniquement les 4 valeurs suivantes de `samconfig.toml` par les vôtres. Le reste fonctionne avec les valeurs par défaut. Pour `AccessPointArn`, remplacez aussi l'ID de compte et la Région de l'exemple.
+
+   | Paramètre | Valeur |
+   |---|---|
+   | `AccessPointAlias` | `Alias` de la commande qui affiche l'Access Point, en entier jusqu'à `-ext-s3alias` |
+   | `AccessPointArn` | `Arn` de la commande qui affiche l'Access Point |
+   | `ArchiveBucketName` | Nom du nouveau compartiment que la pile crée. Il doit être unique parmi tous les comptes S3 |
+   | `NotificationEmail` | Adresse qui recevra les demandes d'approbation |
+
+   `<stack>` est le `stack_name` de `samconfig.toml` (la valeur de l'exemple est `fsxn-s3ap-archive-verify-delete`). Dans les commandes suivantes, remplacez `<stack>` par cette valeur. Si vous essayez dans une Région autre que Tokyo (`ap-northeast-1`), donnez la même valeur à `region` dans `samconfig.toml` et à la Région de `AccessPointArn`.
+
+3. Compilez et déployez. Répondez `y` à la confirmation du jeu de modifications (`confirm_changeset = true`).
+
+   ```bash
+   sam build && sam deploy
+   ```
+
+   Le déploiement réussit quand l'état de la pile devient `CREATE_COMPLETE`. S'il se termine en `ROLLBACK_COMPLETE`, lisez la cause de l'échec avec `aws cloudformation describe-stack-events --stack-name <stack>`, supprimez la pile, corrigez, puis relancez. La stratégie de l'Access Point n'est pas nécessaire pour un dry run (dans le même compte, l'exécution a réussi sans stratégie ; voir « Comportements confirmés par les exécutions de bout en bout »). Vous l'attachez avant la production ([Stratégie d'Access Point à attacher après le déploiement](#stratégie-daccess-point-à-attacher-après-le-déploiement)).
+
+4. Confirmez l'abonnement SNS. Cliquez sur le lien de confirmation de l'e-mail reçu à l'adresse `NotificationEmail`. Sans cela, les e-mails de demande d'approbation n'arrivent pas et l'exécution reste bloquée en attente d'approbation.
+
+   ```bash
+   aws cloudformation describe-stacks --stack-name <stack> --query 'Stacks[0].Outputs' > outputs.json
+   aws sns list-subscriptions-by-topic --topic-arn <NotificationTopicArn> \
+     --query 'Subscriptions[].SubscriptionArn'   # aucune entrée PendingConfirmation ne doit rester
+   ```
+
+5. Lancez le dry run. `<ArchiveStateMachineArn>` se trouve dans `outputs.json`. Vous choisissez `runId` vous-même (si vous l'omettez, le nom de l'exécution Step Functions est utilisé). Notez-le, car la restauration et le nettoyage d'une exécution interrompue réutilisent le même `runId`.
+
+   `prefix` est le préfixe de clé vu depuis l'Access Point. C'est un chemin relatif à la racine du volume, qui se termine par `/`. Les commandes suivantes listent les dossiers de premier niveau et les fichiers de 128 KiB ou plus qu'ils contiennent ; choisissez un dossier qui en contient 5 ou moins (ces deux commandes n'ont pas été exécutées pour ce README).
+
+   ```bash
+   aws s3api list-objects-v2 --bucket <AccessPointAlias> --delimiter / --max-items 20 \
+     --query 'CommonPrefixes[].Prefix'
+   aws s3api list-objects-v2 --bucket <AccessPointAlias> --prefix <dossier>/ --max-items 50 \
+     --query 'Contents[?Size>=`131072`].[Key,Size]'
+   ```
+
+   ```bash
+   aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
+     --input '{"runId": "trial-001", "olderThanDays": 0, "prefix": "<dossier contenant les fichiers d'essai>/", "maxFiles": 5, "storageClass": "GLACIER"}'
+   ```
+
+   Si vous omettez `storageClass`, les copies vont en `DEEP_ARCHIVE` (durée de stockage minimale de 180 jours). L'exemple précise `GLACIER` (90 jours) pour limiter le coût de l'essai. Comme `olderThanDays` vaut 0, tous les fichiers de 128 KiB ou plus sous `prefix` sont concernés. En production, indiquez le nombre de jours voulu.
+
+6. Attendez l'e-mail de demande d'approbation (objet `Approval needed: archive run trial-001`), puis approuvez. Le dry run attend lui aussi l'approbation. Sans approbation, l'exécution se termine après `ApprovalTimeoutHours` (72 heures par défaut) avec le résultat `REJECTED_OR_TIMED_OUT`. Dans un dry run, le contrôle qui sépare la personne qui lance de celle qui approuve ne s'exécute pas (l'étape 7 n'a lieu que si `dryRun=false`) ; pour un essai, vous pouvez donc approuver avec votre propre principal. Les autorisations nécessaires sont `ssm:GetParameter` pour lire le jeton, le déchiffrement KMS et `states:SendTaskSuccess`.
+
+   ```bash
+   TOKEN=$(aws ssm get-parameter --name /<stack>/approvals/trial-001 --with-decryption --query Parameter.Value --output text)
+   aws stepfunctions send-task-success --task-token "$TOKEN" \
+     --task-output "{\"approved\": true, \"approver\": \"$(aws sts get-caller-identity --query Arn --output text)\"}"
+   ```
+
+   Les règles d'approbation en production, les rôles des approbateurs et l'opération de refus figurent dans [Opérations d'approbation](#opérations-dapprobation).
+
+7. Vérifiez le résultat. C'est réussi si l'exécution est `SUCCEEDED` et si `outcome` dans le fichier de résultat vaut `DRY_RUN_COMPLETED`. Les fichiers d'origine restent sur le volume.
+
+   ```bash
+   aws s3 cp s3://<ArchiveBucketName>/manifests/trial-001-result.json -
+   ```
+
+   | `outcome` | Signification |
+   |---|---|
+   | `DRY_RUN_COMPLETED` | Copie, vérification et approbation terminées. Rien n'a été supprimé |
+   | `NO_FILES` | Aucun fichier ne correspond aux conditions. Revoyez `prefix`, `olderThanDays`, `MinFileSizeBytes` et les exclusions |
+   | `NO_VERIFIED_FILES` | Des fichiers ont été sélectionnés, mais aucune copie n'a réussi la vérification. Consultez les éléments `MISMATCH` et `FAILED` du registre |
+   | `REJECTED_OR_TIMED_OUT` | L'approbation a été refusée ou `ApprovalTimeoutHours` est dépassé. Rien n'a été supprimé |
+   | `COMPLETED_WITH_ERRORS` | Des suppressions en attente, des échecs ou des discordances subsistent (`FAILED` et `MISMATCH` dans un dry run). Voir [Traitement des incidents](#traitement-des-incidents) |
+
+   En cas d'échec de l'exécution, ouvrez l'historique de l'exécution dans la console Step Functions et lisez `error` et `cause` de l'état en échec. Les journaux se trouvent dans `/aws/vendedlogs/states/<stack>-archive`. Les clés des fichiers n'apparaissent pas dans les journaux.
+
+### Nettoyage après un dry run
+
+Les copies d'un dry run restent dans le compartiment d'archivage sous `<ArchivePrefix>trial-001/`. À chaque dry run avec un `runId` différent, les copies s'accumulent, et chaque copie entraîne la facturation de la durée de stockage minimale. Les fonctions de cette pile n'ont pas l'autorisation de supprimer les copies inutiles : un principal autorisé doit les supprimer. Une suppression avant la durée de stockage minimale est facturée pour le nombre de jours restants.
+
+```bash
+aws s3 rm s3://<ArchiveBucketName>/<ArchivePrefix>trial-001/ --recursive
+```
+
+Si `EnableArchiveVersioning=true`, les marqueurs de suppression et les anciennes versions restent. La procédure pour retirer la pile d'essai figure dans [Mise à jour, retrait et recréation](#mise-à-jour-retrait-et-recréation).
+
+### Exécution en production
+
+Si le dry run réussit, parcourez les [points à vérifier avant la mise en production](#points-à-vérifier-avant-la-mise-en-production) avant d'autoriser la suppression sur un volume de production. Pour une exécution qui supprime, passez `"dryRun": false` comme booléen JSON et indiquez l'ARN du principal qui lance l'exécution dans `requestedBy`. La chaîne `"false"` provoque une erreur d'entrée et rien n'est supprimé.
+
+```bash
+aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
+  --input "{\"runId\": \"prod-001\", \"olderThanDays\": 365, \"prefix\": \"projects/\", \"maxFiles\": 20, \"storageClass\": \"GLACIER\", \"dryRun\": false, \"requestedBy\": \"$(aws sts get-caller-identity --query Arn --output text)\"}"
+```
+
+## Choix des paramètres
+
+`template.yaml` compte 37 paramètres. Décidez-les dans l'ordre suivant.
+
+1. Les 4 paramètres à toujours décider (catégorie « Obligatoire », groupe 1). Le modèle n'a pas de valeur par défaut pour eux
+2. Choisir les fonctionnalités à utiliser (« Paramètres à décider par fonctionnalité » ci-dessous). Pour une fonctionnalité inutilisée, laissez ses paramètres à leur valeur par défaut (vide)
+3. Vérifier si les valeurs par défaut conviennent (les 17 de la catégorie « Défaut possible » ; « Conditions pour ne pas garder la valeur par défaut »)
+
+| Catégorie | Nombre | Signification |
 |---|---|---|
-| 1 | 36 min | 69 min 10 s |
-| 10 | 3 min 37 s | 7 min 7 s |
+| Obligatoire | 4 | Pas de valeur par défaut. Vous devez saisir la valeur de votre environnement |
+| Défaut possible | 17 | Le déploiement fonctionne avec la valeur par défaut. Les conditions de révision figurent dans la colonne « Comment choisir » |
+| Conditionnel | 16 | À décider seulement si vous utilisez la fonctionnalité. Sinon, laissez vide (ou la valeur par défaut) |
 
-Par exécution, les invocations Lambda ont été de 1 000 pour chacune des fonctions `record`, `ledger` et `delete`. Les événements de données CloudTrail de l'Access Point montrent `GetObject` 2 000, `HeadObject` 3 000 (2 997 dans l'exécution avec `MapConcurrency` 10, car certains fichiers journaux n'étaient pas encore livrés au moment du comptage), `DeleteObject` 1 000, `CopyObject` 1 000 (comme source de copie) et `ListObjects` 2. Les métriques de requêtes du compartiment d'archive montrent environ 1 012 PUT, de 1 010 à 1 142 HEAD et 1 007 GET. La facture figure dans « Estimation des coûts ». `MapConcurrency` 10 a été mesuré avec des fichiers de 256 KiB. Les résultats avec de gros fichiers et un parallélisme plus élevé figurent dans « Performance Considerations ».
-### Prérequis de déploiement et d'exploitation
-Le modèle et le script qui construit les politiques sont écrits pour satisfaire ces conditions. Vérifiez-les lorsque vous modifiez le modèle ou que vous reportez la conception sur un autre mécanisme.
-| # | Condition | Symptôme si elle n'est pas remplie | Traitement dans le modèle |
+Vous écrivez les valeurs dans `parameter_overrides` de `samconfig.toml` ([Écrire `samconfig.toml`](#écrire-samconfigtoml)). La référence pour le type, la valeur par défaut et les contraintes d'un paramètre est `Parameters` dans `template.yaml`. Les tableaux de ce README présentent ce contenu dans l'ordre où vous le décidez.
+
+Pour savoir comment consulter et choisir chaque paramètre, voir les tableaux des groupes 1 à 10 de « Tableaux par groupe ». Quand vous déployez avec la console CloudFormation, les paramètres s'affichent dans les groupes de même numéro et de même ordre (les noms de groupes sont en anglais). L'AWS CLI et `sam deploy` n'affichent pas les groupes : les tableaux par groupe de ce README en tiennent lieu (`AWS::CloudFormation::Interface` est une clé que seule la console utilise ; [documentation AWS](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-cloudformation-interface.html), vérifié le 2026-12-08).
+
+### Paramètres à décider par fonctionnalité
+
+| Ce que vous voulez faire | Paramètres à décider | Si vous ne l'utilisez pas |
+|---|---|---|
+| Sélectionner par date de dernier accès (`selection=ATIME`). Enregistrer dans le registre le propriétaire, le groupe, le mode et la date de modification | `VpcId` et `SubnetIds` du groupe 8, et `OntapSecretArn`, `OntapManagementIp` et `VolumeUuid` du groupe 9 (ces 3 ensemble). Si nécessaire, `OntapVerifySsl` et `OntapPathPrefix` | Laissez-les tous vides. La sélection se fait sur la date de modification (`MTIME`) et les attributs ne sont pas enregistrés |
+| Traiter les fichiers au-delà de `LargeFileThresholdBytes` (5 GiB par défaut) | `FargateImageUri` du groupe 10, et `VpcId` et `SubnetIds` du groupe 8. Si nécessaire, `FargateAssignPublicIp`, `FargateCpu`, `FargateMemory` et `FargateTimeoutSeconds` | Laissez `FargateImageUri` vide. Les fichiers au-dessus du seuil sont exclus et comptés dans `skipped` du résultat |
+| Ingérer d'un compartiment S3 vers le volume | `IngestSourceBucketName` du groupe 7 | Laissez vide. La machine d'état d'ingestion n'est pas créée |
+| Avoir deux copies | `SecondCopyBucketName` du groupe 2 | Laissez vide. Après la suppression, l'objet du compartiment d'archivage est l'unique copie |
+| Chiffrer le compartiment d'archivage avec KMS | `ArchiveBucketKmsKeyArn` du groupe 2 | Laissez vide. Le chiffrement est SSE-S3 |
+| Faire vérifier les enregistrements d'approbation signés par un principal autre que la fonction `delete` | `AuditPrincipalArn` du groupe 4 (quand `ApprovalSigning=true`) | Laissez vide |
+
+### Tableaux par groupe
+
+La colonne « Comment consulter » indique le chemin dans la console, ou les commandes `aws` et ONTAP. « Qui décide » désigne un rôle ; selon l'organisation, une même personne peut en cumuler plusieurs.
+
+#### Groupe 1 : les 4 paramètres à toujours décider (Access Point et destinataire des notifications)
+
+| Nom | Catégorie | Type et valeur par défaut | Contrainte | Comment consulter | Comment choisir | Qui décide, et avec quoi décider |
+|---|---|---|---|---|---|---|
+| `AccessPointAlias` | Obligatoire | String, aucune | AllowedPattern : `^[a-z0-9-]+-ext-s3alias$` | Console : dans l'écran FSx for ONTAP, ouvrez le volume concerné depuis « Volumes », choisissez « S3 » et ouvrez l'Access Point ([Viewing access point details](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-details.html), consulté le 2026-12-08). CLI : `aws fsx describe-s3-access-point-attachments --query "S3AccessPointAttachments[].{Name:Name,State:Lifecycle,Alias:S3AccessPoint.Alias,Arn:S3AccessPoint.ResourceARN,Volume:OntapConfiguration.VolumeId}"` | Ce n'est pas une valeur à choisir : collez en entier, jusqu'à la fin, l'alias (`<nom>-<aléatoire>-ext-s3alias`) de l'Access Point attaché au volume source de l'archivage. Il y a trois conditions. `State` est `AVAILABLE`. L'origine réseau est `Internet`. L'utilisateur du système de fichiers peut lire et supprimer les fichiers concernés (non modifiable après la création). La commande de vérification et ses justifications figurent sous `AccessPointAlias` dans « Justifications des choix et avertissements » | Administrateur du stockage. `AccessPointArn` (une autre écriture du même Access Point), `ArchiveBucketName` (même Région) |
+| `AccessPointArn` | Obligatoire | String, aucune | AllowedPattern : `^arn:aws[a-z-]*:s3:[a-z0-9-]+:[0-9]{12}:accesspoint/[a-z0-9-]+$` | `Arn` (`S3AccessPoint.ResourceARN`) de la commande de la ligne `AccessPointAlias` | L'ARN du même Access Point (`arn:aws:s3:<Région>:<12 chiffres>:accesspoint/<nom>`). IAM a besoin des deux formes ; si vous ne passez que l'alias, le déploiement réussit mais l'exécution est refusée | Administrateur du stockage. `AccessPointAlias` |
+| `ArchiveBucketName` | Obligatoire | String, aucune | AllowedPattern : `^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$` | Ce n'est pas une valeur à consulter, mais un nouveau nom à attribuer. Vérifiez qu'il n'est pas utilisé avec `aws s3api head-bucket --bucket <nom>` (404 : le nom n'est pas utilisé. 403 : un compartiment de ce nom existe et vous n'y avez pas accès). Règles de nommage : [General purpose bucket naming rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html) (consulté le 2026-12-08) | Nom du nouveau compartiment que la pile crée (avec un nom existant, le déploiement échoue). Le nom est unique dans tous les comptes et toutes les Régions de la même partition. Il comporte 3 à 63 caractères (minuscules, chiffres, points, traits d'union) ; un nom se terminant par `-s3alias` est réservé aux alias d'Access Point et ne peut pas être utilisé. Il est créé dans la même Région que l'Access Point. Le compartiment subsiste après la suppression de la pile (`DeletionPolicy: Retain`) ; choisissez le nom après avoir fixé la convention de nommage de votre organisation et la durée de conservation | Administrateur d'infrastructure. `AccessPointArn`, `ArchivePrefix`, `SecondCopyBucketName`, `IngestSourceBucketName` |
+| `NotificationEmail` | Obligatoire | String, aucune | AllowedPattern : `^[^@\s]+@[^@\s]+\.[^@\s]+$` ; MaxLength 254 | Ce n'est pas une valeur à consulter. Utilisez une adresse que toutes les personnes qui approuvent peuvent recevoir (une liste de diffusion) | Destinataire des demandes d'approbation et des résultats d'exécution. L'abonnement e-mail SNS n'est actif qu'une fois que le destinataire a cliqué sur le lien de confirmation, et un abonnement non confirmé est supprimé au bout de 48 heures ([Amazon SNS email subscription setup](https://docs.aws.amazon.com/sns/latest/dg/sns-email-notifications.html), consulté le 2026-12-08). La pile crée un seul abonnement. Pour notifier plusieurs personnes, ajoutez des abonnements après le déploiement. Avec une adresse personnelle, personne ne remarque les demandes d'approbation quand cette personne est absente | Organisation des approbateurs. `ApprovalTimeoutHours`, `ApprovalAlarmHours` |
+
+#### Groupe 2 : compartiment d'archivage et seconde copie
+
+| Nom | Catégorie | Type et valeur par défaut | Contrainte | Comment consulter | Comment choisir | Qui décide, et avec quoi décider |
+|---|---|---|---|---|---|---|
+| `ArchivePrefix` | Défaut possible | String, `data/` | AllowedPattern : `^([A-Za-z0-9_-][A-Za-z0-9._-]*/)+$` | Ce n'est pas une valeur à consulter | Emplacement dans le compartiment. Utilisez un ou plusieurs segments de chemin se terminant par `/` (par exemple `data/`, `archive/2026/`). Ne le laissez pas vide. IAM autorise la lecture de `<ArchivePrefix>*` : s'il est vide, l'autorisation s'étend à tout le compartiment, manifestes compris, et sans `/`, `data` correspond aussi à `database/`. La clé enregistrée est `<ArchivePrefix><runId>/<clé d'origine>` | Administrateur d'infrastructure. `ArchiveBucketName` |
+| `EnableArchiveVersioning` | Défaut possible | String, `false` | AllowedValues : true, false | Ce n'est pas une valeur à consulter | Avec `false`, écraser une même clé revient à supprimer l'objet précédent, et dans une classe qui a une durée de stockage minimale, des frais de suppression anticipée peuvent s'appliquer. Comme la clé contient `runId`, une exécution normale n'écrase pas la même clé. Choisissez `true` si vous voulez conserver les versions pour pouvoir revenir après un écrasement par erreur. Le volume stocké augmente, et les versions peuvent aussi être supprimées par qui en a l'autorisation : ce n'est pas un substitut à Object Lock | Responsable de la sécurité et administrateur d'infrastructure. `ArchiveBucketKmsKeyArn` |
+| `ArchiveBucketKmsKeyArn` | Conditionnel | String, vide (SSE-S3) | AllowedPattern : `^$\|^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/(mrk-[0-9a-f]{32}\|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$` | `aws kms describe-key --key-id alias/<alias> --query KeyMetadata.Arn --output text` ([KeyMetadata](https://docs.aws.amazon.com/kms/latest/APIReference/API_KeyMetadata.html), consulté le 2026-12-08). Une clé de la même Région que le compartiment | Vide : SSE-S3 ; renseigné : SSE-KMS. Indiquez-le si vous voulez auditer l'usage de la clé, rendre les données illisibles en désactivant la clé, ou si la politique de l'organisation exige KMS. Passez l'ARN de la clé (`key/<ID>`), pas un alias (la déclaration IAM désigne la clé par son ARN). Le coût mensuel de la clé et les requêtes KMS sont facturés. Vérifiez le tarif par Région et par date sur [Tarification d'AWS KMS](https://aws.amazon.com/kms/pricing/) | Responsable de la sécurité. `EnableArchiveVersioning`, `IngestSourceBucketName` (distinct du KMS du compartiment source de l'ingestion) |
+| `SecondCopyBucketName` | Conditionnel | String, vide (non créé) | AllowedPattern : `^$\|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$` | `aws s3api list-buckets --query "Buckets[].Name"` ; pour la Région, `aws s3api get-bucket-location --bucket <nom>` | Vide : après la suppression, la copie unique est celle du compartiment d'archivage (la notification d'approbation l'indique). Renseigné : le pattern copie aussi vers un autre compartiment existant de la même Région et applique la même vérification. Une autre Région n'est pas possible (la copie directe d'un Access Point vers un compartiment d'une autre Région a donné `AccessDenied` ; voir « Contraintes et points non vérifiés »). Ne l'indiquez que si vous devez avoir deux copies contre une panne ou une suppression accidentelle. Créez le compartiment à l'avance (la pile ne le crée pas) | Propriétaire des données et responsable de la sécurité. `ArchiveBucketName` (en faire un compartiment distinct) |
+
+#### Groupe 3 : conditions de sélection des fichiers
+
+| Nom | Catégorie | Type et valeur par défaut | Contrainte | Comment consulter | Comment choisir | Qui décide, et avec quoi décider |
+|---|---|---|---|---|---|---|
+| `MinFileSizeBytes` | Défaut possible | Number, `131072` (128 KiB) | 0 ou plus | Ce n'est pas une valeur à consulter. Pour savoir s'il y a de petits fichiers dans le volume, utilisez sur l'hôte qui le monte, par exemple, `find <point de montage> -type f -size -128k -print -quit` | Les fichiers plus petits ne sont pas sélectionnés. S3 Standard-IA, S3 One Zone-IA et S3 Glacier Instant Retrieval facturent au minimum 128 Ko par objet, et S3 Glacier Flexible Retrieval et S3 Glacier Deep Archive ajoutent 40 Ko de métadonnées par objet ([Comparaison des classes de stockage S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare)). Sur un volume qui contient beaucoup de petits fichiers, nombre de fichiers × 40 Ko peut dépasser la taille réelle des données. Vous pouvez l'abaisser à chaque exécution avec l'entrée de lancement `minSizeBytes` | Propriétaire des données. `storageClass` (entrée de lancement) |
+| `ExcludePatterns` | Défaut possible | CommaDelimitedList, 16 motifs (images disque de VM, données et journaux de bases de données, métadonnées de données tabulaires ; texte complet dans `template.yaml`) | Aucune | Sur l'hôte qui monte le volume, recherchez par extension les types de fichiers présents (par exemple `find <point de montage> -type f -name '*.parquet' -print -quit`). Demandez aux responsables des applications quelle application garde ouvert quel répertoire | La valeur par défaut est un point de départ, pas une liste complète. Ajoutez, selon votre environnement, les types de fichiers qui restent ouverts en écriture et ceux dont le sens dépend d'autres fichiers (par exemple `*.parquet`). **Si vous renseignez ce paramètre de la pile, la liste par défaut est remplacée** (rien n'est ajouté). Vous ne pouvez le laisser vide que si le volume ne contient aucun fichier de ce type. La façon d'ajouter figure sous `ExcludePatterns` dans « Justifications des choix et avertissements » | Propriétaire des données et responsables des applications. `ExcludePrefixes` |
+| `ExcludePrefixes` | Défaut possible | CommaDelimitedList, vide | Aucune | Demandez au propriétaire des données et au service juridique la liste des dossiers à ne pas toucher (conservation légale, audit, litige, etc.) | Séparez par des virgules les préfixes des dossiers à ne pas toucher (par exemple `legal-hold/`). La valeur de la pile s'applique toujours, et l'entrée de lancement ne peut qu'en ajouter, pas en retirer. Savoir si des données relèvent d'une conservation légale est une décision juridique de l'utilisateur, que ce pattern ne remplace pas. S'il y a des données concernées, ne laissez pas ce paramètre vide | Propriétaire des données. `ExcludePatterns` |
+| `LargeFileThresholdBytes` | Défaut possible | Number, `5368709120` (5 GiB) | 1048576 à 5368709120 | Ce n'est pas une valeur à consulter. Estimez la vitesse de lecture de Lambda en lançant une fois un `dryRun=true` avec un petit `maxFiles` et en vous servant de la durée de la fonction `record` | Les fichiers au-dessus de cette valeur sont traités par Fargate. Si `FargateImageUri` est vide, ils sont exclus et comptés dans `skipped`. La valeur par défaut est la limite d'un seul `CopyObject`. Lambda est interrompue au bout de 15 minutes : si la vitesse de lecture d'un flux × 900 secondes est inférieure à cette valeur, abaissez-la (une mesure : 5,3 Go en 69,8 secondes, soit environ 76 Mo/s). La plage va de 1 MiB à 5 GiB | Administrateur d'infrastructure. `FargateImageUri`, `FargateCpu`, `FargateMemory` |
+
+#### Groupe 4 : approbation et séparation des tâches
+
+| Nom | Catégorie | Type et valeur par défaut | Contrainte | Comment consulter | Comment choisir | Qui décide, et avec quoi décider |
+|---|---|---|---|---|---|---|
+| `RequireSeparateApprover` | Défaut possible | String, `true` | AllowedValues : true, false | Ce n'est pas une valeur à consulter | Avec `true`, une exécution qui supprime exige l'ARN de la personne qui la lance (`requestedBy`) et refuse l'approbation si l'approbateur est le même principal. Gardez `true` en production. `false` sert à la vérification et autorise l'auto-approbation par la personne qui lance. La valeur est une déclaration de l'appelant ; vérifiez le principal réel dans CloudTrail. La séparation des tâches n'existe que si les rôles IAM de lancement et d'approbation sont distincts | Responsable de la sécurité. `ApprovalSigning`, `requestedBy` (entrée de lancement) |
+| `ApprovalSigning` | Défaut possible | String, `true` | AllowedValues : true, false | Ce n'est pas une valeur à consulter | Avec `true`, chaque approbation est signée avec une clé asymétrique KMS et vérifiée avant la suppression. Une modification du registre ou du manifeste est détectée avant la suppression. Le coût comprend une clé et les requêtes `Sign` et `Verify` (vérifiez le tarif sur [Tarification d'AWS KMS](https://aws.amazon.com/kms/pricing/)). Avec `false`, aucune clé n'est créée et une falsification des enregistrements d'approbation n'est pas détectée. C'est à l'organisation de décider si `false` est acceptable en production. La clé de signature subsiste après la suppression de la pile et son coût mensuel continue ([Conservation de la clé de signature](#conservation-de-la-clé-de-signature)) | Responsable de la sécurité. `AuditPrincipalArn`, `RequireSeparateApprover` |
+| `AuditPrincipalArn` | Conditionnel | String, vide (seul le rôle de la fonction delete peut vérifier) | AllowedPattern : `^$\|^arn:aws[a-z-]*:iam::[0-9]{12}:(role\|user)/[A-Za-z0-9+=,.@_/-]+$` | `aws iam get-role --role-name <nom> --query Role.Arn --output text` | ARN du rôle IAM (ou de l'utilisateur) d'audit qui exécute `tools/verify_approval_chain.py`. Seuls `kms:Verify` et `kms:GetPublicKey` sont autorisés ; `kms:Sign` n'est pas accordé. Ne passez pas l'ARN d'une session assumed-role. Ignoré si `ApprovalSigning=false` | Responsable de l'audit. `ApprovalSigning` |
+| `ApprovalTimeoutHours` | Défaut possible | Number, `72` | 1 à 720 | Demandez aux approbateurs sous quel délai ils peuvent répondre | Plage de 1 à 720. Si l'attente d'approbation dépasse cette durée, l'exécution se termine avec `States.Timeout` et rien n'est supprimé (confirmé avec 1 heure). Choisissez une valeur longue si l'exploitation traverse des jours fériés consécutifs, courte si la décision se prend dans la journée | Organisation des approbateurs. `ApprovalAlarmHours` (doit être inférieur à cette valeur), `NotificationEmail` |
+| `ApprovalValidityHours` | Défaut possible | Number, `24` | 1 à 720 | Estimez la durée de la suppression après l'approbation à partir du nombre de fichiers et de `MapConcurrency` (pour une exécution de 1 000 fichiers de 256 KiB, 69 min 10 s au total avec `MapConcurrency=1` et 7 min 7 s avec 10, attente d'approbation comprise, une mesure chacune) | Plage de 1 à 720. Durée acceptable entre l'approbation et la fin de la suppression. Si elle est courte, l'approbation expire avant la fin de la suppression, le reste repasse à `VERIFIED` et exige une nouvelle approbation. Si elle est longue, les éléments approuvés restent valides plus longtemps quand vous arrêtez l'exécution après l'approbation. Pour l'ingestion, l'attente de la restauration S3 Glacier est aussi comprise dans cette durée. La valeur par défaut de 24 ne suffit pas pour `Bulk` de S3 Glacier Deep Archive. La justification figure sous `ApprovalValidityHours` dans « Justifications des choix et avertissements » | Responsable de la sécurité et responsable de l'exploitation. `MapConcurrency`, `ApprovalTimeoutHours` |
+| `ApprovalAlarmHours` | Défaut possible | Number, `24` | 1 à 720 | Ce n'est pas une valeur à consulter | Plage de 1 à 720. Si une demande d'approbation attend une réponse plus longtemps que cette durée, `ApprovalPendingAlarm` se déclenche. Choisissez une valeur inférieure à `ApprovalTimeoutHours` (si elle est supérieure, l'exécution se termine par expiration avant l'alarme). La mesure a lieu toutes les 15 minutes : même en dessous d'une heure, la réaction n'a lieu que par paliers de 15 minutes | Responsable de l'exploitation. `ApprovalTimeoutHours`, `NotificationEmail` |
+
+#### Groupe 5 : parallélisme et attente de la restauration
+
+| Nom | Catégorie | Type et valeur par défaut | Contrainte | Comment consulter | Comment choisir | Qui décide, et avec quoi décider |
+|---|---|---|---|---|---|---|
+| `MapConcurrency` | Défaut possible | Number, `1` | 1 à 1000 | Pendant l'exécution, observez les métriques CloudWatch du système de fichiers `DataReadBytes` et `NetworkThroughputUtilization`, ainsi que la latence des clients applicatifs | Nombre de fichiers traités en même temps, utilisé à la fois pour l'archivage et la restauration. Chaque fichier est lu deux fois et le même volume sert aussi les lectures et écritures de l'activité, d'où la valeur par défaut de 1. Avant de l'augmenter, mesurez l'impact sur l'activité. Les valeurs mesurées et le comportement quand la limite de simultanéité Lambda est atteinte figurent sous `MapConcurrency` dans « Justifications des choix et avertissements » et dans [Choix du parallélisme](#choix-du-parallélisme) | Responsable de l'exploitation et administrateur du stockage. `ApprovalValidityHours`, `RestorePollMinutes` |
+| `RestorePollMinutes` | Défaut possible | Number, `30` | 1 à 720 | Selon AWS : pour S3 Glacier Flexible Retrieval, `Expedited` prend 1 à 5 minutes, `Standard` 3 à 5 heures, `Bulk` 5 à 12 heures. Pour S3 Glacier Deep Archive, `Standard` prend jusqu'à 12 heures et `Bulk` jusqu'à 48 heures ([Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), consulté le 2026-12-08) | Plage de 1 à 720. Intervalle entre deux vérifications de la fin de la récupération. S'il est court, les transitions d'état augmentent ; s'il est long, la fin est constatée plus tard. Choisissez une valeur courte pour `Expedited`, dont la récupération se termine en quelques minutes, et une valeur égale ou supérieure à la valeur par défaut pour `Standard`, `Bulk` et S3 Glacier Deep Archive, qui prennent plusieurs heures. Une valeur trop courte par rapport à `RestoreMaxWaitHours` est refusée avec `InvalidConfiguration` par `select` de `restore` et `ingest` ([valeur minimale qui tient dans la limite de l'historique](#intervalle-dattente-de-la-restauration)). Les temps d'attente mesurés figurent sous `RestorePollMinutes` dans « Justifications des choix et avertissements » | Responsable de l'exploitation. `RestoreMaxWaitHours`, `tier` (entrée de la restauration) |
+| `RestoreMaxWaitHours` | Défaut possible | Number, `72` | 1 à 168 | Vérifiez la durée de récupération de la classe de stockage et du `tier` utilisés dans [Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html) (consulté le 2026-12-08) | Plage de 1 à 168. Durée maximale d'attente ; les éléments qui la dépassent sont signalés `RESTORE_TIMEOUT`. Pour S3 Glacier Deep Archive, AWS indique jusqu'à 12 heures pour `Standard` et jusqu'à 48 heures pour `Bulk` ; 72 correspond à ces 48 heures plus une marge. Vous pouvez la réduire si vous n'utilisez pas `Bulk` de Deep Archive | Responsable de l'exploitation. `RestorePollMinutes`, `storageClass` (entrée de lancement) |
+
+#### Groupe 6 : journaux et classification des données
+
+| Nom | Catégorie | Type et valeur par défaut | Contrainte | Comment consulter | Comment choisir | Qui décide, et avec quoi décider |
+|---|---|---|---|---|---|---|
+| `DataClassification` | Défaut possible | String, `RESTRICTED` | AllowedValues : INTERNAL, RESTRICTED, HIGHLY_RESTRICTED, CUI, CONFIDENTIAL | Vérifiez la classification des données d'origine dans le tableau de classification des données de votre organisation | Étiquette de classification inscrite dans le manifeste, le résultat et les enregistrements d'approbation. Le registre et le manifeste contiennent des chemins de fichiers, qui peuvent comporter des noms de personnes ou des identifiants de dossiers ; la valeur par défaut est donc `RESTRICTED`. Si la classification des données d'origine est différente, alignez-vous sur elle. Les valeurs possibles sont `INTERNAL`, `RESTRICTED`, `HIGHLY_RESTRICTED` (usage en entreprise), `CUI` et `CONFIDENTIAL` (usage dans le secteur public) (définies dans `shared/data_classification.py`). C'est à l'utilisateur de décider de la classification | Propriétaire des données. `ArchiveBucketKmsKeyArn` |
+| `LogRetentionInDays` | Défaut possible | Number, `90` | AllowedValues : 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653 | Vérifiez la politique de conservation des journaux de votre organisation | Durée de conservation en jours de tous les groupes de journaux que la pile crée. Seules les valeurs acceptées par CloudWatch Logs sont possibles (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653 ; [PutRetentionPolicy](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutRetentionPolicy.html), consulté le 2026-12-08) | Responsable de l'exploitation. `StateMachineLogLevel` |
+| `StateMachineLogLevel` | Défaut possible | String, `ERROR` | AllowedValues : ALL, ERROR, FATAL, OFF | Ce n'est pas une valeur à consulter | Choisissez parmi `ERROR` (échecs uniquement), `ALL` (tout), `FATAL` et `OFF`. Les données d'exécution (clés de fichiers) n'entrent dans les journaux à aucun niveau. Ne passez à `ALL` que pendant une investigation, en tenant compte du volume de journaux et de `LogRetentionInDays` | Responsable de l'exploitation. `LogRetentionInDays` |
+
+#### Groupe 7 : sens ingestion (facultatif)
+
+| Nom | Catégorie | Type et valeur par défaut | Contrainte | Comment consulter | Comment choisir | Qui décide, et avec quoi décider |
+|---|---|---|---|---|---|---|
+| `IngestSourceBucketName` | Conditionnel | String, vide (aucune ingestion créée) | AllowedPattern : `^$\|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$` | `aws s3api list-buckets --query "Buckets[].Name"` ; pour la Région, `aws s3api get-bucket-location --bucket <nom>` ; pour le chiffrement, `aws s3api get-bucket-encryption --bucket <nom>` | Vide : la machine d'état d'ingestion n'est pas créée. Renseigné : seules la lecture de ce compartiment et la demande de restauration sont autorisées. `CopyObject` vers un Access Point ne fonctionne que dans la même Région, donc le compartiment source doit être dans la même Région ([Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html), consulté le 2026-12-08). Ne désignez pas le compartiment d'archivage (la machine d'état le refuse). Pour un compartiment SSE-KMS, ajoutez `kms:Decrypt` au rôle d'ingestion après le déploiement. Après le déploiement, régénérez la stratégie de l'Access Point pour y inclure le rôle d'ingestion | Propriétaire des données et administrateur du stockage. `ArchiveBucketName` (distinct), stratégie de l'Access Point (régénération) |
+
+#### Groupe 8 : réseau partagé par l'API REST ONTAP et Fargate (facultatif)
+
+| Nom | Catégorie | Type et valeur par défaut | Contrainte | Comment consulter | Comment choisir | Qui décide, et avec quoi décider |
+|---|---|---|---|---|---|---|
+| `VpcId` | Conditionnel | String, vide (ni API REST ONTAP ni Fargate créés) | AllowedPattern : `^$\|^vpc-[0-9a-f]{8,}$` | `aws fsx describe-file-systems --file-system-ids <ID fs> --query "FileSystems[0].VpcId"` | À indiquer si vous utilisez l'API REST ONTAP ou Fargate. La valeur est unique et sert aux deux. Le point de terminaison de gestion ONTAP est joignable depuis le VPC du système de fichiers ; indiquez donc ce VPC | Administrateur d'infrastructure. `SubnetIds`, `OntapSecretArn`, `FargateImageUri` |
+| `SubnetIds` | Conditionnel | CommaDelimitedList, vide | AllowedPattern : `^$\|^subnet-[0-9a-f]{8,}$` | Avec `aws fsx describe-file-systems --file-system-ids <ID fs> --query "FileSystems[0].SubnetIds"`, consultez les sous-réseaux du système de fichiers, puis, avec `aws ec2 describe-route-tables --filters Name=association.subnet-id,Values=<ID sous-réseau> --query "RouteTables[].Routes[].[DestinationCidrBlock,GatewayId,NatGatewayId]"`, consultez les destinations de routage | Indiquez, séparés par des virgules, un ou plusieurs sous-réseaux du `VpcId`. La fonction de l'API REST ONTAP et la tâche Fargate utilisent les mêmes sous-réseaux. La fonction de l'API REST ONTAP a besoin, en plus du point de terminaison de gestion, d'un chemin vers Secrets Manager et S3 (une passerelle NAT ou des points de terminaison de VPC). Pour le chemin de Fargate, voir la ligne `FargateAssignPublicIp`. Si vous utilisez les deux, choisissez un sous-réseau privé avec NAT. La raison figure sous `SubnetIds` dans « Justifications des choix et avertissements » et dans [Prérequis réseau](#prérequis-réseau) | Administrateur d'infrastructure. `VpcId`, `FargateAssignPublicIp` |
+
+#### Groupe 9 : API REST ONTAP (facultatif ; les 3 se décident ensemble)
+
+| Nom | Catégorie | Type et valeur par défaut | Contrainte | Comment consulter | Comment choisir | Qui décide, et avec quoi décider |
+|---|---|---|---|---|---|---|
+| `OntapSecretArn` | Conditionnel | String, vide | AllowedPattern : `^$\|^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$` | `aws secretsmanager describe-secret --secret-id <nom> --query ARN --output text`. Utilisez l'ARN complet, suffixe `-XXXXXX` compris ([describe-secret](https://docs.aws.amazon.com/cli/latest/reference/secretsmanager/describe-secret.html), consulté le 2026-12-08) | La valeur est un JSON `{"username": "...", "password": "..."}`. La vérification a été faite avec `fsxadmin`, l'administrateur de l'ensemble du système de fichiers ONTAP. Je n'ai pas mesuré si un rôle REST en lecture seule suffit. Si vous renseignez un utilisateur administrateur, présentez la raison et la portée aux approbateurs. Créez un secret par système de fichiers et indiquez dans l'étiquette (`FileSystemId`) pour quel système de fichiers il est destiné. N'envoyez pas de façon répétée une valeur dont l'authentification échoue. La raison et la façon de transmettre le mot de passe figurent sous `OntapSecretArn` dans « Justifications des choix et avertissements » | Administrateur du stockage. `OntapManagementIp`, `VolumeUuid`, `VpcId` |
+| `OntapManagementIp` | Conditionnel | String, vide | AllowedPattern : `^$\|^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$` | Console : l'onglet « Administration » des détails du système de fichiers indique le nom DNS et l'adresse IP du point de terminaison de gestion ([Using the NetApp ONTAP CLI](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/managing-resources-ontap-apps.html), consulté le 2026-12-08). CLI : `aws fsx describe-file-systems --file-system-ids <ID fs> --query "FileSystems[0].OntapConfiguration.Endpoints.Management.[IpAddresses[0],DNSName]"` | Adresse IPv4 ou nom DNS du point de terminaison de gestion du système de fichiers (pas celui d'un SVM). Dans le groupe de sécurité attaché aux ENI du système de fichiers, autorisez le TCP 443 depuis le groupe de sécurité de la fonction de l'API REST ONTAP (l'API REST ONTAP utilise le TCP 443 ; [Amazon VPC security groups](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/limit-access-security-groups.html), consulté le 2026-12-08). L'ID du groupe de sécurité que la pile crée se trouve dans la sortie `OntapRestSecurityGroupId` | Administrateur du stockage. `OntapSecretArn`, `VolumeUuid`, `OntapVerifySsl` |
+| `VolumeUuid` | Conditionnel | String, vide | AllowedPattern : `^$\|^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$` | `aws fsx describe-volumes --volume-ids <ID fsvol> --query "Volumes[0].OntapConfiguration.UUID" --output text`. `ID fsvol` est le `Volume` de la commande de la ligne `AccessPointAlias`. Depuis un hôte du VPC, vous pouvez aussi l'obtenir avec l'API REST ONTAP : `GET /api/storage/volumes?name=<nom du volume>&fields=uuid` (référence : [NetApp ONTAP REST API Online Reference](https://library.netapp.com/ecmdocs/ECMLP2882307/html/index.html)) | UUID du volume auquel l'Access Point est attaché. Ce n'est pas un ID commençant par `fsvol-`, mais une valeur hexadécimale au format 8-4-4-4-12. Si vous saisissez l'UUID d'un autre volume, le résultat de la sélection est vide et la cause est difficile à comprendre | Administrateur du stockage. `AccessPointAlias`, `OntapManagementIp` |
+| `OntapPathPrefix` | Conditionnel | String, vide | Aucune | Ce n'est pas une valeur à consulter | Chemin dans le volume auquel correspond la racine de l'Access Point. Vide signifie la racine du volume, et toutes les configurations vérifiées étaient vides. Une valeur non vide n'a pas été mesurée | Administrateur du stockage. `VolumeUuid` |
+| `OntapVerifySsl` | Conditionnel | String, `false` | AllowedValues : true, false | Selon AWS : l'API REST ONTAP désactive la vérification TLS ou fait confiance au lot de certificats de l'autorité de certification AWS (`https://fsx-aws-certificates.s3.amazonaws.com/bundle-<Région>.pem`) ([Using the ONTAP REST API](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/managing-resources-ontap-apps.html#netapp-ontap-api), consulté le 2026-12-08) | Avec `false`, les identifiants ONTAP sont envoyés sur une connexion qui n'authentifie pas l'interlocuteur (le chemin reste dans le VPC). `true` n'est pas utilisable avec le déploiement actuel (le modèle ne transmet pas le certificat à la fonction). Gardez `false` et restreignez la destination sortante de `OntapRestSecurityGroup` ainsi que les autorisations du secret. Le choix en production relève d'une décision de sécurité de l'organisation. La justification de l'impossibilité d'utiliser `true` figure sous `OntapVerifySsl` dans « Justifications des choix et avertissements » | Responsable de la sécurité. `OntapManagementIp` |
+
+#### Groupe 10 : Fargate (facultatif)
+
+| Nom | Catégorie | Type et valeur par défaut | Contrainte | Comment consulter | Comment choisir | Qui décide, et avec quoi décider |
+|---|---|---|---|---|---|---|
+| `FargateImageUri` | Conditionnel | String, vide (Fargate non créé) | AllowedPattern : `^$\|^[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._/-]+(:[A-Za-z0-9._-]+(@sha256:[0-9a-f]{64})?\|@sha256:[0-9a-f]{64})$` | Image poussée : `aws ecr describe-images --repository-name <nom du dépôt> --query "imageDetails[].[imageTags,imageDigest]"`. L'URI est `<compte>.dkr.ecr.<Région>.amazonaws.com/<dépôt>:<étiquette>` ou `...@sha256:<condensat>` | Vide : Fargate n'est pas créé et les fichiers au-delà de `LargeFileThresholdBytes` sont exclus. Renseigné : ces fichiers sont traités par Fargate. Je recommande la forme `<URI du dépôt>@sha256:<condensat>` plutôt qu'une étiquette. Construisez l'image pour arm64 ([Image Fargate](#image-fargate)). La raison de cette recommandation et la façon d'obtenir le condensat figurent sous `FargateImageUri` dans « Justifications des choix et avertissements » | Administrateur d'infrastructure. `VpcId`, `SubnetIds`, `LargeFileThresholdBytes`, `FargateCpu`, `FargateMemory` |
+| `FargateAssignPublicIp` | Conditionnel | String, `DISABLED` | AllowedValues : ENABLED, DISABLED | Destinations de routage du sous-réseau : `aws ec2 describe-route-tables --filters Name=association.subnet-id,Values=<ID sous-réseau> --query "RouteTables[].Routes[].[DestinationCidrBlock,GatewayId,NatGatewayId]"` (si la destination de `0.0.0.0/0` commence par `igw-`, le sous-réseau est public ; si elle commence par `nat-`, le trafic passe par NAT) | La tâche a besoin d'un chemin pour récupérer l'image et appeler S3 et DynamoDB (selon AWS : la récupération de l'image exige un chemin vers Internet ou un point de terminaison de VPC ECR ; [task networking options for Fargate](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-task-networking.html), consulté le 2026-12-08). `ENABLED` attribue une adresse IP publique dans un sous-réseau public. `DISABLED` passe par une passerelle NAT dans un sous-réseau privé. Une configuration fermée avec seulement des points de terminaison de VPC n'a pas été vérifiée avec ce pattern | Administrateur d'infrastructure et responsable de la sécurité. `SubnetIds`, `FargateImageUri` |
+| `FargateCpu` | Conditionnel | String, `2048` | AllowedValues : 1024, 2048, 4096, 8192, 16384 | Ce n'est pas une valeur à consulter | Choisissez parmi `1024`, `2048`, `4096`, `8192` et `16384`. La configuration mesurée est 2048 (2 vCPU) avec `FargateMemory=8192` (arm64), sur des fichiers de 5,5 GiB et de 51 GiB. Je n'ai pas de mesure qui justifie de la changer | Administrateur d'infrastructure. `FargateMemory` |
+| `FargateMemory` | Conditionnel | String, `8192` | AllowedPattern : `^[0-9]{4,6}$` | Ce n'est pas une valeur à consulter | Entier en MiB. Les combinaisons avec `FargateCpu` sont fixées par le tableau d'ECS : 1024 va de 2048 à 8192 (par pas de 1024), 2048 de 4096 à 16384 (pas de 1024), 4096 de 8192 à 30720 (pas de 1024), 8192 de 16384 à 61440 (pas de 4096), 16384 de 32768 à 122880 (pas de 8192). Si la combinaison ne convient pas, la création de la TaskDefinition est refusée ([Task definition parameters](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_definition_parameters.html), consulté le 2026-12-08) | Administrateur d'infrastructure. `FargateCpu` |
+| `FargateTimeoutSeconds` | Conditionnel | Number, `7200` | 300 à 86400 | Mesurez la durée du plus gros fichier (le calcul de hachage et la copie d'un fichier de 51 GiB, sur Fargate avec 2 vCPU et 8 GiB, ont pris 13 minutes entre le début et la demande d'approbation) | Plage de 300 à 86400. Limite d'une tâche Fargate (calcul de hachage et copie d'un fichier, ou restauration et vérification). Choisissez un multiple de la durée du plus gros fichier. Une expiration est reprise par une nouvelle tentative | Responsable de l'exploitation. `LargeFileThresholdBytes`, `FargateCpu` |
+
+### Justifications des choix et avertissements
+
+Justifications et avertissements qui ne tiennent pas dans la colonne « Comment choisir » des tableaux par groupe. Ils sont classés par élément portant le même nom que la ligne du tableau.
+
+- `AccessPointAlias` : vérifiez l'origine réseau avec `aws s3control get-access-point --account-id <12 chiffres> --name <nom> --query NetworkOrigin`. Un Access Point d'origine VPC refuse les requêtes qui ne passent pas par le point de terminaison de VPC de ce VPC ; une fonction qui s'exécute hors du VPC ne passe donc pas ([Configuring network access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/configuring-network-access-for-s3-access-points.html), consulté le 2026-12-08). L'utilisateur du système de fichiers ne peut pas être modifié après la création. Le choix est décrit dans [Utilisateur du système de fichiers de l'Access Point](#utilisateur-du-système-de-fichiers-de-laccess-point)
+- `ExcludePatterns` : si vous n'en écrivez qu'un, la protection des images disque de VM et des fichiers de bases de données saute. Pour en ajouter, écrivez-les à la suite de toute la liste par défaut de `template.yaml`, ou utilisez l'entrée de lancement `excludePatterns` (qui ne permet que d'ajouter). Le séparateur est la virgule ; un nom qui contient une virgule ne peut pas être écrit
+- `ApprovalValidityHours` : pour l'ingestion, l'approbation est revérifiée quand la récupération est terminée. Si l'attente de la restauration est longue, l'approbation expire et le fichier n'est pas copié (`NOT_APPROVED`, motif `APPROVAL_EXPIRED`). Selon AWS, `Bulk` de S3 Glacier Deep Archive prend jusqu'à 48 heures et `Standard` jusqu'à 12 heures ([Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), consulté le 2026-12-08). La valeur par défaut du `tier` d'ingestion est `Bulk` ; fixez donc `ApprovalValidityHours` à plus de 48 (par exemple 72), ou utilisez le `tier` d'ingestion `Standard`. L'indication d'AWS correspond aux durées habituelles (`Bulk` : habituellement jusqu'à 48 heures ; `Standard` : habituellement jusqu'à 12 heures) et non à une garantie de limite supérieure. Cette valeur est un paramètre partagé, aussi utilisé pour la durée de validité de la suppression d'archivage : l'augmenter allonge aussi la durée pendant laquelle des éléments approuvés restent valides si vous arrêtez l'exécution après l'approbation. Les éléments refusés restent dans `approvalExpired` du JSON de résultat et dans `notCopiedReason=APPROVAL_EXPIRED` du registre. Les frais de récupération sont déjà payés ; augmentez donc `ApprovalValidityHours` et relancez l'ingestion
+- `MapConcurrency` : sur un système de fichiers de 128 Mo/s, en traitant 4 fichiers de 2 GiB tout en lisant 4 KiB depuis un autre client NFS sur le même volume, la latence de cette lecture a été de 554 ms au p99 avec `MapConcurrency=4` et de 2,7 ms au p99 avec 1 (une mesure chacune). Avec beaucoup de fichiers de 256 KiB, 10 a ramené la durée totale de 69 minutes à 7 minutes. Quand la limite de simultanéité Lambda du compte est atteinte, `Lambda.TooManyRequestsException` est retentée jusqu'à 3 fois, et les éléments qui épuisent les tentatives passent à `FAILED`
+- `RestorePollMinutes` : les temps d'attente mesurés (une mesure chacun) ont été de 3 heures 10 minutes pour le premier fichier en `Standard` sur S3 Glacier Flexible Retrieval, de 5 heures 28 minutes en `Bulk`, et d'environ 8 heures 21 minutes en `Standard` sur S3 Glacier Deep Archive. Selon AWS, `Expedited` de S3 Glacier Flexible Retrieval prend 1 à 5 minutes, `Standard` 3 à 5 heures et `Bulk` 5 à 12 heures ; pour S3 Glacier Deep Archive, `Standard` prend jusqu'à 12 heures et `Bulk` jusqu'à 48 heures ([Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), consulté le 2026-12-08)
+- `SubnetIds` : connecter Lambda à un sous-réseau public ne donne pas accès à Internet ([Enable internet access for VPC-connected Lambda functions](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc-internet.html), consulté le 2026-12-08). Si vous choisissez un sous-réseau public (`FargateAssignPublicIp=ENABLED`) pour Fargate, la fonction de l'API REST ONTAP du même sous-réseau n'atteint ni Secrets Manager ni S3, car l'ENI d'une Lambda connectée à un sous-réseau public ne reçoit pas d'adresse IP publique
+- `OntapSecretArn` : la seule API REST ONTAP que ce pattern utilise est la lecture de la liste des fichiers d'un volume et de leurs attributs (`/api/storage/volumes/{uuid}/files`). Un utilisateur d'administration ONTAP peut être verrouillé par des échecs d'authentification répétés ; vérifiez le nombre de tentatives dans la documentation ONTAP. Pour ne pas laisser le mot de passe dans l'historique des commandes, transmettez-le depuis un fichier (droits 600) (point 5 de [Commandes pour rassembler les valeurs avant le déploiement](#commandes-pour-rassembler-les-valeurs-avant-le-déploiement))
+- `OntapVerifySsl` : avec `true`, la vérification échoue à l'étape de sélection parce que le certificat du point de terminaison de gestion n'est pas signé par une autorité de certification publique (confirmé sur un environnement réel). La fonction sait lire un certificat dans la variable d'environnement `ONTAP_CA_CERT_PATH`, mais ce modèle n'a aucun réglage qui transmette un certificat à la fonction
+- `FargateImageUri` : la tâche de cette image écrit dans le registre les sommes de contrôle des fichiers de plus de 5 GiB, et ces valeurs fondent la suppression. Une étiquette peut être réaffectée à une autre image. Obtenez le condensat avec `aws ecr describe-images --repository-name <dépôt> --image-ids imageTag=<étiquette> --query 'imageDetails[0].imageDigest' --output text`. Si vous indiquez une étiquette, rendez les étiquettes du dépôt ECR immuables. Le modèle n'accepte qu'une référence avec étiquette ou condensat
+
+### Paramètres à décider ensemble
+
+Les combinaisons suivantes sont définies dans `Rules` du modèle, afin que CloudFormation les refuse avant le déploiement. J'ai vérifié l'évaluation de `Rules` avec cfn-lint et la transformation SAM, mais pas avec CloudFormation lui-même.
+
+| Combinaison | Contrôle | Message affiché par CloudFormation en cas d'échec (en anglais) |
+|---|---|---|
+| Utiliser l'API REST ONTAP ou Fargate | Si l'un de `OntapSecretArn`, `OntapManagementIp`, `VolumeUuid` ou `FargateImageUri` est renseigné, `VpcId` n'est pas vide | `VpcId is required when any ONTAP REST parameter or FargateImageUri is set. Without it both features are silently left out. Set SubnetIds together with VpcId.` |
+| Les 3 de l'API REST ONTAP | Si l'un de `OntapSecretArn`, `OntapManagementIp` ou `VolumeUuid` est renseigné, les trois le sont | `OntapSecretArn, OntapManagementIp and VolumeUuid must be set together. With only some of them the ONTAP REST function is not created and selection=ATIME fails at run time.` |
+| Seconde copie | `SecondCopyBucketName` est différent de `ArchiveBucketName` | `SecondCopyBucketName must be a different bucket from ArchiveBucketName.` |
+| Source de l'ingestion | `IngestSourceBucketName` est différent de `ArchiveBucketName` | `IngestSourceBucketName must not be the archive bucket.` |
+| Préfixe | `ArchivePrefix` est autre que `manifests/` | `ArchivePrefix must not be manifests/, which holds the run manifests.` |
+| CPU et mémoire de Fargate | `FargateMemory` (en MiB) pour chaque `FargateCpu`. 1024 : 2048 à 8192 ; 2048 : 4096 à 16384 (jusque-là par pas de 1024) ; 4096 : 8192 à 30720 (pas de 1024) ; 8192 : 16384 à 61440 (pas de 4096) ; 16384 : 32768 à 122880 (pas de 8192) ([Task CPU and memory d'Amazon ECS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-tasks-services.html), vérifié le 2026-12-08) | `For FargateCpu <n>, FargateMemory must be one of: … (MiB).` |
+
+Les combinaisons que `Rules` ne peut pas contrôler se vérifient avec la colonne « Comment choisir » des tableaux.
+
+| Combinaison | À vérifier |
+|---|---|
+| `ApprovalAlarmHours` et `ApprovalTimeoutHours` | Choisissez `ApprovalAlarmHours` inférieur à `ApprovalTimeoutHours` (s'il est égal ou supérieur, l'exécution se termine par expiration avant l'alarme) |
+| `SubnetIds` et `VpcId` | `SubnetIds` doit désigner des sous-réseaux du `VpcId`. Si vous renseignez `VpcId`, renseignez aussi au moins un `SubnetIds`. Vide, il n'y a aucun sous-réseau où placer la fonction de l'API REST ONTAP ni la tâche Fargate (`cfn-lint` signale une valeur vide ; je n'ai pas vérifié le résultat au déploiement) |
+| `ApprovalValidityHours` et durée de la suppression | Choisissez une valeur supérieure à la durée jusqu'à la fin de la suppression après l'approbation |
+| `FargateAssignPublicIp` et sous-réseau | Adaptez-le au type de sous-réseau (public ou via NAT) |
+| `AccessPointAlias` et `AccessPointArn` | Ce sont deux écritures du même Access Point. IAM a besoin des deux ; avec une seule, le déploiement réussit mais l'exécution est refusée |
+
+### Conditions pour ne pas garder la valeur par défaut
+
+- `ExcludePatterns` : quand le volume contient des « fichiers qui restent ouverts en écriture » ou des « fichiers indissociables d'autres fichiers » qui ne figurent pas dans les 16 motifs par défaut (par exemple `*.parquet`)
+- `ExcludePrefixes` : quand des dossiers relèvent d'une conservation légale
+- `DataClassification` : quand la classification des données d'origine diffère de `RESTRICTED`
+- `MapConcurrency` : tant que le volume sert aussi les lectures et écritures de l'activité, laissez 1
+- `RequireSeparateApprover` et `ApprovalSigning` : en production, laissez `true`
+- `ApprovalTimeoutHours` : demandez aux approbateurs si cette durée correspond au délai dans lequel ils peuvent répondre
+- `EnableArchiveVersioning` : choisissez `true` si vous voulez pouvoir revenir sur les enregistrements d'approbation et les copies après un écrasement ou une suppression accidentelle
+
+### Commandes pour rassembler les valeurs avant le déploiement
+
+```bash
+# 1. Access Point : alias, ARN, état, volume associé, utilisateur du système de fichiers
+aws fsx describe-s3-access-point-attachments \
+  --query "S3AccessPointAttachments[].{Name:Name,State:Lifecycle,Alias:S3AccessPoint.Alias,Arn:S3AccessPoint.ResourceARN,Volume:OntapConfiguration.VolumeId,Identity:OntapConfiguration.FileSystemIdentity}"
+# 2. Origine réseau (doit être Internet)
+aws s3control get-access-point --account-id <ID de compte à 12 chiffres> --name <nom de l'Access Point> --query NetworkOrigin
+# 3. Volume : UUID, style de sécurité, réglages des snapshots et du hiérarchisage, chemin de jonction, système de fichiers
+aws fsx describe-volumes --volume-ids <fsvol-ID> \
+  --query "Volumes[0].{Uuid:OntapConfiguration.UUID,Style:OntapConfiguration.SecurityStyle,Snapshot:OntapConfiguration.SnapshotPolicy,Tiering:OntapConfiguration.TieringPolicy.Name,Junction:OntapConfiguration.JunctionPath,FileSystem:FileSystemId}"
+# 4. Système de fichiers : VPC, sous-réseaux, point de terminaison de gestion
+aws fsx describe-file-systems --file-system-ids <fs-ID> \
+  --query "FileSystems[0].{Vpc:VpcId,Subnets:SubnetIds,MgmtIp:OntapConfiguration.Endpoints.Management.IpAddresses,MgmtDns:OntapConfiguration.Endpoints.Management.DNSName}"
+# 5. Identifiants de l'API REST ONTAP (transmettre le mot de passe depuis un fichier. creds.json est {"username":"<nom d'utilisateur>","password":"<mot de passe>"}, droits 600)
+aws secretsmanager create-secret --name <nom> --secret-string file://creds.json --tags Key=FileSystemId,Value=<ID fs>
+aws secretsmanager describe-secret --secret-id <nom> --query ARN --output text
+```
+
+### Écrire `samconfig.toml`
+
+- Écrivez une valeur vide sous la forme `"Name=\"\""`. Une ligne `"Name="` seule est refusée par la SAM CLI (confirmé avec 1.169.0) avec `is not a valid format`, et le déploiement ne démarre pas. Pour un paramètre dont la valeur par défaut est vide, vous pouvez supprimer la ligne
+- Pour une liste, faites un seul élément séparé par des virgules, sans espace (`"SubnetIds=subnet-0123456789abcdef0,subnet-0123456789abcdef1"`)
+- La ligne `ExcludePatterns` n'est pas dans l'exemple. Si vous renseignez une valeur, la liste par défaut est remplacée. Si vous la videz, toutes les protections par défaut sautent
+- L'ordre des paramètres de l'exemple est celui des groupes de la console CloudFormation
+
+### Utilisateur du système de fichiers de l'Access Point
+
+L'utilisateur du système de fichiers de l'Access Point ne peut pas être modifié après la création. Pour en choisir un autre, recréez l'Access Point et remplacez `AccessPointAlias` et `AccessPointArn`.
+
+| Utilisateur | Comportement dans ce pattern (environnement : « Journal des mesures ») | Contrainte |
+|---|---|---|
+| root UNIX | A pu lire, copier et supprimer un fichier de propriétaire 1234:5678 et de mode 640 | Aucun refus lié au propriétaire ou au mode n'a lieu. La limite des droits n'est plus que du côté AWS (stratégies IAM et d'Access Point) |
+| Utilisateur UNIX autre que root (`pcuser`, uid 65534, une mesure) | Les fichiers des répertoires qu'il possède ont été supprimés. Dans un répertoire 755 appartenant à root, la copie a réussi mais `DeleteObject` a donné `AccessDenied` : l'élément est resté `DELETING`, le résultat a été `COMPLETED_WITH_ERRORS` et le fichier est resté | Choisissez un utilisateur qui peut écrire dans les répertoires concernés. Les fichiers qu'il ne peut pas supprimer restent |
+| Utilisateur Windows (style NTFS ; utilisateur local d'un serveur CIFS non joint à AD et utilisateur de domaine d'un SVM joint à AD) | L'archivage, la suppression et la restauration `Expedited` de 3 fichiers ont réussi | Un SVM joint à AD a besoin d'un accès aux contrôleurs de domaine (point 8 de [Prérequis de déploiement et d'exploitation](#prérequis-de-déploiement-et-dexploitation)). Le propriétaire et les ACL NTFS ne sont pas restaurés ([Réapplication des attributs](#réapplication-des-attributs)) |
+
+### Prérequis réseau
+
+Utilisez un Access Point dont l'origine réseau est `Internet`. Les 9 fonctions Lambda autres que `ontap_rest` s'exécutent hors du VPC, et l'intégration SDK de Step Functions appelle aussi l'Access Point depuis l'extérieur du VPC. L'origine réseau ne peut pas être modifiée après la création.
+
+| Composant | Où il s'exécute | Ce qu'il atteint | Options de chemin |
 |---|---|---|---|
-| 1 | Avec `selection=ATIME`, le rôle de la machine d'états d'archivage peut appeler la fonction API REST d'ONTAP | L'étape de sélection échoue | Le rôle a `lambda:InvokeFunction` |
-| 2 | La fonction API REST d'ONTAP peut traiter le certificat du point de terminaison de gestion de FSx for ONTAP, qui n'est pas signé par une autorité publique | Vérifier toujours TLS échoue avec `CERTIFICATE_VERIFY_FAILED` | Paramètre `OntapVerifySsl` (par défaut `false`). Tant qu'il vaut `false`, les identifiants ONTAP sont envoyés sur une connexion qui n'authentifie pas l'interlocuteur (le chemin reste dans le VPC) |
-| 3 | Une demande de restauration en double est traitée comme une restauration en cours. Elle renvoie HTTP 409 `RestoreAlreadyInProgress`, et l'intégration SDK de Step Functions le renvoie sous la forme `S3.S3Exception` | Un `Catch` sur `S3.RestoreAlreadyInProgressException` ne correspond pas, et le fichier échoue | `S3.S3Exception` est interceptée et dirigée vers la boucle d'attente |
-| 4 | Les rôles des machines d'états peuvent configurer la destination des journaux | Le déploiement échoue avec `The state machine IAM Role is not authorized to access the Log Destination` | Les rôles ont `logs:CreateLogDelivery` et les autorisations associées |
-| 5 | Les fonctions `delete` et `restore` ont `s3:ListBucket`. Pour un appelant sans cette autorisation, `HeadObject` sur une clé absente renvoie 403 et non 404 | Une nouvelle tentative après suppression et `reconcile` échouent avec 403 | `s3:ListBucket` est autorisé dans IAM et dans la politique de l'Access Point |
-| 6 | Les alarmes CloudWatch peuvent publier sur la rubrique chiffrée par KMS. La politique de clé et la politique de la rubrique doivent toutes deux autoriser `cloudwatch.amazonaws.com` | Les notifications des alarmes échouent avec `CloudWatch Alarms is not authorized to perform: SNS:Publish` | Les deux politiques portent l'instruction |
-| 7 | Le rôle de la machine d'états a `events:PutRule` et les autorisations associées dont les états `ecs:runTask.sync` ont besoin. Sans Fargate (`FargateImageUri` vide), les définitions contiennent quand même ces états, qui sont donc vérifiés à la création | Le déploiement échoue avec `is not authorized to create managed-rule` | Les autorisations se trouvent en dehors de la condition `UseFargate` |
-| 8 | Pour un Access Point d'une SVM jointe à Active Directory, les contrôleurs de domaine AD sont joignables pour les opérations de données | Si les contrôleurs de domaine sont injoignables, environ 3 à 5 minutes plus tard `ListObjectsV2`, `GetObject` et `PutObject` sur l'Access Point échouent avec `InvalidBucketState` ("The request is not valid for the current state of the bucket"), et non `AccessDenied`, et `HeadBucket` alterne entre succès et `409 Conflict` (ONTAP 9.19.1P4D1, observé deux fois). Après le rétablissement des règles, les opérations ont repris en 5 minutes | Le modèle n'a pas de traitement dédié. Gardez ouvert le chemin vers les contrôleurs de domaine (le groupe de sécurité). Un `HeadBucket` réussi ne prouve pas qu'ils sont joignables |
-### Comportements confirmés lors des exécutions de bout en bout
-La conception du modèle repose sur ces comportements.
-- Avec `selection=ATIME`, les lectures du modèle lui-même mettent à jour `accessed_time`. Après une exécution avec `dryRun=true`, les lectures du calcul de hachage placent l'atime de chaque fichier à l'heure d'exécution, si bien que la même entrée avec `dryRun=false` peut ne rien sélectionner. Elle s'est terminée avec 0 fichier une seule fois. Dans une autre exécution de sept fichiers, l'exécution réelle lancée juste après l'exécution à blanc a sélectionné 7 fichiers, sans qu'aucune réinitialisation de l'atime entre les deux soit consignée. La cause n'a pas été identifiée. Pour lancer l'exécution réelle sur les mêmes candidats juste après une exécution à blanc, utilisez `selection=MTIME` (`LastModified` ne change pas à la lecture). Les exécutions de `selection=ATIME` environ 10 secondes après `touch -a` ont sélectionné les deux fichiers dans 10 essais sur 10 (l'unique exécution sans candidat ne s'est pas reproduite). La copie d'une exécution à blanc lit aussi le fichier : son atime devient l'heure de la copie
-- Sur l'ETag, voici la formulation officielle et la mesure faite ici. La page officielle ([Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html), lue le 2026-11-26) indique "The ETag reflects changes only to the contents of an object, not its metadata". Dans une mesure faite dans cet environnement, trois fichiers de même taille et de même mtime mais de contenus différents ont renvoyé le même ETag. Le modèle considère donc que la vérification de l'ETag et de la taille avant suppression ne peut pas détecter une modification du contenu qui conserve la taille et le mtime. Une réécriture de même taille qui a mis à jour le mtime pendant l'attente de l'approbation a été détectée (étape 3 de l'exécution de sept fichiers incluant 5,5 GiB, et exécution réelle de l'exécution sur les exclusions et l'approbation) [E-023]
-- Supprimer le dernier fichier d'un répertoire par l'Access Point supprime aussi le répertoire parent devenu vide (observé lors de l'exécution sur les exclusions et l'approbation). Le `CopyObject` de la restauration le recrée
-- Un fichier restauré avait pour propriétaire 0:1, pour mode 644 et pour date de modification l'heure de la restauration. L'exécution du `reapply.sh` généré, en root sur un hôte qui monte le volume par NFS, a rétabli les uid, gid, mode et mtime d'origine (1234:5678, 640, 2020-01-02 03:04:05) sans changer le SHA-256 du contenu
-- La machine d'états de restauration sélectionne aussi un fichier resté `CHANGED` lorsque le compartiment d'archive en contient la copie. Si l'Access Point contient déjà la clé, elle reste `EXISTS` et n'est pas écrasée (constaté une fois lors de la restauration de l'exécution sur les exclusions et l'approbation)
-- Une demande de restauration `Expedited` du fichier de 5,5 GiB a été acceptée et s'est terminée en 4 minutes environ
-- Une exécution non approuvée a terminé l'attente d'approbation par `States.Timeout` au bout de 1 h 0 min 11 s (`ApprovalTimeoutHours=1`), est passée au résumé de rejet et s'est terminée en `SUCCEEDED`. Les éléments sont restés `VERIFIED`, les fichiers sont restés sur le volume et la fonction `summarize` avait supprimé le paramètre du jeton de tâche
-- Une exécution arrêtée pendant l'attente d'approbation a laissé son jeton de tâche. La fonction `watchdog` l'a supprimé 2 h 14 min après son enregistrement (délai d'approbation de 1 h plus 1 h, planification toutes les 15 minutes), ce que confirme l'événement CloudTrail `DeleteParameter` émis par le rôle de la fonction watchdog
-- Avec un instantané du volume pris avant `DeleteObject`, les fichiers supprimés sont restés lisibles par NFS sous `.snapshot/<name>/<path>` et par l'Access Point sous la clé `.snapshot/<name>/<path>`. La restauration par NFS avec `cp -p` a conservé propriétaire, mode et mtime. La restauration par `CopyObject` via l'Access Point depuis la clé `.snapshot/...` a donné le propriétaire de l'utilisateur de l'Access Point (0:1, 644) et l'heure de la copie comme mtime. Le SHA-256 était identique dans les deux cas.
-- Sans instantané pris après l'écriture du fichier, la suppression d'un fichier de 1 GiB a rendu son espace en 10 secondes. Avec un tel instantané, celui-ci occupait 1 253 MiB pour une réserve d'instantanés de 1 024 MiB : environ 229 MiB ont donc débordé dans l'espace utilisé du volume. Cela correspond aux quelque 240 MiB restés utilisés
-- Avec un Access Point dont l'utilisateur du système de fichiers est un utilisateur UNIX autre que root (`pcuser`, uid 65534), les fichiers d'un répertoire appartenant à cet utilisateur ont été supprimés. Dans un répertoire 755 appartenant à root, les copies ont été faites, mais `DeleteObject` a renvoyé `AccessDenied`, les éléments sont restés `DELETING`, l'exécution s'est terminée en `SUCCEEDED` avec le résultat `COMPLETED_WITH_ERRORS` dans le résumé, et les fichiers sont restés
-- Sur un système de fichiers Multi-AZ de deuxième génération (`MULTI_AZ_2`, 1 paire HA, 384 MBps, ONTAP 9.19.1P4D1), l'archivage, l'approbation, la suppression et une restauration `Expedited` de 3 fichiers ont fonctionné et se sont terminés en `RESTORE_VERIFIED`. Sur un volume de style NTFS (un Access Point avec un utilisateur Windows local d'un serveur CIFS en groupe de travail non joint à Active Directory), l'archivage, la suppression et une restauration `Expedited` de 3 fichiers ont fonctionné, avec un SHA-256 identique aux originaux.
-- Un fichier de 51 GiB (54 760 833 024 B) a été copié de l'Access Point vers un compartiment à usage général avec `aws s3 cp` (copie multipart de 6 528 parties `UploadPartCopy` de 8 MiB) en 3 min 9 s, avec 25 Mo par l'interface réseau du client, et le SHA-256 de la copie correspondait. Cela n'est pas passé par le modèle, qui exclut les fichiers de plus de 50 GiB sauf si `allowOversize` est activé
-- Sans politique d'Access Point (`NoSuchAccessPointPolicy`), l'approbation, la sélection, la copie, `HeadObject` et la suppression ont fonctionné dans le même compte avec les seuls rôles IAM de la pile (2 fichiers de 256 KiB, `DEEP_ARCHIVE`, 2026-12-06 UTC, une fois). La politique produite par `tools/render_access_point_policy.py` n'est donc pas une exigence au sein d'un même compte, mais une restriction supplémentaire
-- Une destination SnapMirror (au sein d'une SVM, politique `MirrorAllSnapshots`, volume DP). Après la suppression de 3 fichiers par le modèle, la destination les avait encore jusqu'à la mise à jour suivante. Les recopier avec `cp -p` via NFS a conservé le propriétaire, le mode et le mtime, avec un SHA-256 identique. Après une mise à jour, le système de fichiers actif de la destination n'avait plus un fichier supprimé ; l'instantané SnapMirror précédent l'avait encore et le plus récent non. Avec `MirrorAllSnapshots`, un fichier supprimé ne reste donc sur la destination que jusqu'à la mise à jour d'après la prochaine, sauf si un instantané qui le contient est conservé (un vault ou un instantané conservé sur la source). Les politiques de rétention n'ont pas été essayées (une fois)
-- Une SVM jointe à Active Directory (AWS Managed Microsoft AD, `FileSystemAdministratorsGroup` sur "Domain Admins", avec l'unité d'organisation intermédiaire, volume de style NTFS, utilisateur de l'Access Point un utilisateur de domaine) : l'archivage, l'approbation, la suppression et une restauration `Expedited` de 3 fichiers ont fonctionné et se sont terminés en `RESTORE_VERIFIED`, avec un SHA-256 identique. Les contrôleurs de domaine rendus injoignables (toutes les règles entrantes du groupe de sécurité des contrôleurs de l'annuaire révoquées), les opérations ont continué à fonctionner environ 3 à 5 minutes. Ensuite, `ListObjectsV2`, `GetObject` et `PutObject` sur cet Access Point ont échoué avec `InvalidBucketState` ("The request is not valid for the current state of the bucket"), et non `AccessDenied`, et `HeadBucket` a alterné entre succès et `409 Conflict`. Un Access Point d'une SVM du même système de fichiers non jointe à AD a continué à fonctionner (témoin). Après le rétablissement des règles, les opérations ont repris en 5 minutes. Observé deux fois dans une session (ONTAP 9.19.1P4D1)
-- Avec `allowOversize: true`, un fichier de 51 GiB (54 760 833 024 B) est passé par le modèle (Fargate arm64, 2 vCPU, 8 GiB, `GLACIER`). Fargate l'a sélectionné, haché et copié, et 13 minutes se sont écoulées entre le début et la demande d'approbation. Le SHA-256 du registre était identique au SHA-256 calculé via NFS, l'objet d'archive avait la même longueur et un CRC64NVME, et après approbation il était `DELETED` (une fois). La restauration de ce fichier avec `Standard` (`GLACIER`) a pris environ 3 h 5 min entre la demande et la fin de la restauration (une fois)
-### Points non vérifiés
-- Nouvelle tentative sur un HTTP 503 `SlowDown` de S3 (aucun dans les exécutions). `SlowDown` n'est pas un type d'erreur du modèle de service S3, et les deux erreurs non modélisées vues en exécution réelle (409 pour une demande de restauration répétée, 412 pour une précondition non remplie) sont toutes deux arrivées en `S3.S3Exception`. Les tâches SDK S3 réessaient donc `S3.S3Exception` à côté de `S3.SlowDownException` (un 412 est aussi réessayé jusqu'à 3 fois avant que le fichier passe à `CHANGED`). Catégorie du motif : techniquement difficile (on ne peut pas le provoquer volontairement)
-- Limitation de débit de `kms:Verify`. Catégorie du motif : techniquement difficile (il faut un débit de requêtes supérieur au quota KMS)
-- Clients Windows via SMB. Catégorie du motif : hors périmètre (ce modèle n'utilise pas SMB)
-- Canaux d'approbation autres que SNS et Parameter Store. Catégorie du motif : hors périmètre (le modèle ne les implémente pas)
-### Fenêtre d'écriture restante avant la suppression
-Une fenêtre d'écriture subsiste dans la vérification avant suppression. Le `DeleteObject` de l'Access Point ne prend pas en charge la suppression conditionnelle : une écriture survenue entre la vérification par `HeadObject` et la suppression n'est donc pas détectée. La fenêtre correspond à un aller-retour d'appel d'API.
-## Déroulement
+| Fonctions `select`, `record`, `ledger`, `approval`, `delete`, `summarize`, `restore`, `ingest` et `watchdog` | Hors du VPC | Access Point, compartiment d'archivage, DynamoDB, etc. | Points de terminaison publics d'AWS (aucune configuration) |
+| Fonction `ontap_rest` | Dans le VPC de `SubnetIds` | TCP 443 du point de terminaison de gestion ONTAP, Secrets Manager, S3 | Passerelle NAT, ou point de terminaison d'interface de Secrets Manager et point de terminaison de passerelle de S3. Même placée dans un sous-réseau public, l'ENI de Lambda n'a pas d'adresse IP publique et ne peut pas sortir ([documentation AWS](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc-internet.html), vérifié le 2026-12-08) |
+| Tâche Fargate (fichiers de plus de 5 GiB) | Dans le VPC de `SubnetIds` | Access Point, compartiment d'archivage, DynamoDB, ECR, CloudWatch Logs | Passerelle NAT, ou sous-réseau public avec `FargateAssignPublicIp=ENABLED`. Une configuration fermée avec seulement des points de terminaison de VPC n'a pas été mesurée avec ce pattern |
+
+Pour que la fonction de l'API REST ONTAP atteigne le point de terminaison de gestion, autorisez le TCP 443 depuis `OntapRestSecurityGroup` dans le groupe de sécurité des interfaces réseau du système de fichiers. L'ID de ce groupe de sécurité se trouve dans la sortie de pile `OntapRestSecurityGroupId`.
+
+```bash
+aws cloudformation describe-stacks --stack-name <stack> \
+  --query "Stacks[0].Outputs[?OutputKey=='OntapRestSecurityGroupId'].OutputValue" --output text
+```
+
+### Choix du parallélisme
+
+`MapConcurrency` est le nombre de fichiers traités en même temps. Sur un système de fichiers `SINGLE_AZ_1` de 1re génération à 128 Mo/s, avec `MapConcurrency=1`, `NetworkThroughputUtilization` du système de fichiers a atteint au plus 58 %, et la lecture de la sonde NFS sur le même volume a été de 2,7 ms au p99. Avec 4, l'utilisation a atteint au plus 113 % et le p99 a été de 554 ms (4 fichiers de 2 GiB, une mesure chacune ; « Performance Considerations »). Pour une configuration non mesurée, partez de la valeur ci-dessous, augmentez de 1 en 1 et observez ces deux indicateurs à chaque étape.
+
+| Capacité de débit | `MapConcurrency` de départ | Justification |
+|---|---|---|
+| 128 Mo/s (`SINGLE_AZ_1` de 1re génération) | 1 | Mesuré |
+| 384 Mo/s | 3 | Calcul `0,58 × 384 ÷ 72` (en prenant environ 72 Mo/s pour une lecture). Non mesuré |
+
+Condition de retour en arrière : le maximum de `NetworkThroughputUtilization` pendant l'exécution dépasse 58 %, ou le p99 des clients applicatifs dépasse le double de sa valeur avant l'exécution. Diminuez `MapConcurrency` de 1 (l'effet vaut pour les nouvelles exécutions). Vérifiez aussi que la simultanéité Lambda du compte (`UnreservedConcurrentExecutions` dans `aws lambda get-account-settings --query 'AccountLimit'`) vaut plusieurs fois `MapConcurrency`.
+
+### Intervalle d'attente de la restauration
+
+L'attente de la récupération dans la restauration et l'ingestion se répète toutes les `RestorePollMinutes`, à l'intérieur de l'exécution de chaque fichier. L'historique d'une exécution est limité à 25 000 événements. J'ai compté 14 événements par répétition (Wait 2, Task 5, Task 5, Choice 2 ; valeur obtenue en comptant les types d'événements, non mesurée dans l'historique d'une exécution). Un `RestorePollMinutes` qui ne tient pas dans 80 % de la limite est refusé avec `InvalidConfiguration` par `select` de `restore` et `ingest`.
+
+| `RestoreMaxWaitHours` | Nombre maximal de répétitions (avec `RestorePollMinutes=1`) | Valeur minimale de `RestorePollMinutes` acceptée |
+|---|---|---|
+| 24 | 1,440 | 2 |
+| 48 | 2,880 | 3 |
+| 72 (par défaut) | 4 320 | 4 |
+| 168 (maximum) | 10 080 | 8 |
+
+### Entrées de lancement
+
+Entrées (JSON) fournies au démarrage d'une exécution. Ce ne sont pas des paramètres du modèle. L'implémentation se trouve dans `shared/archive_verify/plan.py`. Passez les booléens en JSON `true` / `false`. La chaîne `"false"` est une erreur d'entrée (les paramètres CloudFormation, eux, sont les chaînes `"true"` / `"false"`).
+
+#### Archivage (machine d'état `archive`)
+
+| Nom | Type | Obligatoire | Valeur par défaut | Plage et contenu |
+|---|---|---|---|---|
+| `olderThanDays` | Entier | Obligatoire | Aucune | 0 ou plus. Avec `selection=MTIME`, sélectionne les fichiers dont la dernière modification remonte à plus de ce nombre de jours ; avec `ATIME`, ceux dont le dernier accès remonte à plus de ce nombre de jours |
+| `runId` | Chaîne | Facultatif | Nom de l'exécution Step Functions | 1 à 64 caractères parmi `[A-Za-z0-9._-]`. Une valeur qui se termine par `-items`, `-selection`, `-candidates`, `-approval`, `-approval-signed`, `-result`, `-reapply`, `-map-results`, `-delete-results` ou `-ingest-results`, ou qui contient `-restore-`, est une erreur d'entrée (les clés sous `manifests/` coïncideraient avec celles d'une autre exécution) |
+| `dryRun` | Booléen | Facultatif | `true` | Avec `false`, l'exécution va jusqu'à la suppression. Avec `true`, les copies sont quand même créées |
+| `storageClass` | Chaîne | Facultatif | `DEEP_ARCHIVE` | `GLACIER_IR`, `GLACIER`, `DEEP_ARCHIVE`. La durée de stockage minimale est de 90 jours pour `GLACIER_IR` et `GLACIER`, et de 180 jours pour `DEEP_ARCHIVE`. Même avec `dryRun=true`, l'écriture se fait dans cette classe ; précisez donc la classe pour une exécution d'essai |
+| `selection` | Chaîne | Facultatif | `MTIME` | `MTIME`, `ATIME`. `ATIME` exige les paramètres de l'API REST ONTAP |
+| `maxFiles` | Entier | Facultatif | `1000` | 1 à 100 000. Limite d'une exécution. Pour un essai, choisissez entre 5 et 20 |
+| `prefix` | Chaîne | Facultatif | Vide | Préfixe des clés concernées. Un préfixe qui commence par `/` ou un segment `..` est une erreur d'entrée |
+| `requestedBy` | Chaîne | Obligatoire quand `dryRun=false` et `RequireSeparateApprover=true` | Aucune | ARN du principal qui lance l'exécution (`aws sts get-caller-identity --query Arn --output text`). 2 048 caractères au plus |
+| `captureAttributes` | Chaîne | Facultatif | `ONTAP_REST` si `selection=ATIME`, sinon `NONE` | `NONE`, `ONTAP_REST`. `ONTAP_REST` exige les paramètres de l'API REST ONTAP |
+| `minSizeBytes` | Entier | Facultatif | `MinFileSizeBytes` (131 072) | 0 ou plus. Les fichiers plus petits ne sont pas sélectionnés |
+| `excludePatterns`, `excludePrefixes` | Tableau de chaînes | Facultatif | Vide | 50 éléments au plus, 512 caractères au plus chacun. S'ajoutent aux valeurs de la pile (ne peuvent pas les retirer) |
+| `allowOversize` | Booléen | Facultatif | `false` | Avec `true`, les fichiers de plus de 50 GiB sont aussi sélectionnés. Lors de la restauration, ils ne sont pas copiés vers l'Access Point (`RESTORED_IN_BUCKET`) |
+| `resume` | Booléen | Facultatif | `false` | Avec `true`, effectue le nettoyage de la suppression (`reconcile`) et la nouvelle approbation pour le `runId` d'une exécution interrompue |
+
+#### Restauration (machine d'état `restore`)
+
+| Nom | Type | Obligatoire | Valeur par défaut | Plage et contenu |
+|---|---|---|---|---|
+| `runId` | Chaîne | Obligatoire | Aucune | `runId` du registre à restaurer (celui de l'exécution d'archivage) |
+| `keys` ou `prefix` | Tableau de chaînes, ou chaîne | L'un des deux | Aucune | Liste des clés à restaurer, ou préfixe. Les deux à la fois, ou aucun des deux, sont une erreur d'entrée |
+| `tier` | Chaîne | Facultatif | `Bulk` | `Expedited`, `Standard`, `Bulk`. Niveau de récupération S3 Glacier |
+| `days` | Entier | Facultatif | `7` | 1 à 365. Nombre de jours pendant lesquels la copie temporaire récupérée est conservée |
+| `retryMismatched` | Booléen | Facultatif | `false` | Avec `true`, restaure à nouveau, en écrasant avec la copie du compartiment, uniquement les éléments `RESTORE_MISMATCH` |
+| `restoreRunId` | Chaîne | Facultatif | Nom de l'exécution Step Functions | Identifiant de l'exécution de restauration. Mêmes règles que `runId` |
+
+#### Ingestion (machine d'état `ingest`)
+
+Elle figure dans le tableau « Ingestion » de « Flux de traitement » (utilisable seulement si `IngestSourceBucketName` est renseigné).
+
+## Flux de traitement
+
 ### Archivage
 
-![Schéma. AWS Step Functions appelle AWS Lambda, AWS Fargate et Amazon DynamoDB et demande une approbation. Les fichiers vont du volume vers un compartiment S3 Glacier via S3 Access Points ; un second compartiment est facultatif.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-en@2x.png)
+![Schéma d'architecture. AWS Step Functions appelle AWS Lambda, AWS Fargate et Amazon DynamoDB et demande l'approbation. Les fichiers sont copiés du volume vers le compartiment S3 Glacier via S3 Access Points ; le second compartiment est facultatif.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow@2x.png)
 
-[Version sombre](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-en-dark@2x.png)
+[Version sombre](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-dark@2x.png)
 
-`olderThanDays` est obligatoire. `dryRun` vaut `true` par défaut. Une exécution avec `dryRun=false` demande l'ARN du principal qui lance l'exécution dans `requestedBy` lorsque `RequireSeparateApprover=true` (par défaut).
+Les entrées de lancement figurent dans [Entrées de lancement](#archivage-machine-détat-archive) de « Choix des paramètres ». `olderThanDays` est obligatoire et la valeur par défaut de `dryRun` est `true`. Une exécution avec `dryRun=false` doit, quand `RequireSeparateApprover=true` (par défaut), indiquer dans `requestedBy` l'ARN du principal qui la lance.
+
 | Étape | Traitement | Implémentation |
 |---|---|---|
-| 1. Sélectionner | `MTIME` : `LastModified` du `ListObjectsV2` de l'Access Point. `ATIME` : `accessed_time` de l'API REST d'ONTAP (Lambda dans le VPC). Appliquer les exclusions (tableau ci-dessous) | `select`, `ontap_rest` |
-| 2. Enregistrer | Taille, ETag, SHA-256, CRC64NVME et, si disponibles, uid, gid, mode, mtime, atime, dans le registre. Lambda jusqu'à 5 GiB, Fargate au-delà | `record`, tâche Fargate |
-| 3. Copier | Jusqu'à 5 GiB : `copyObject` par intégration SDK (`SHA256`, l'ETag du registre comme `CopySourceIfMatch`). Au-delà : copie multipart par Fargate (`CRC64NVME`) | Step Functions, Fargate |
-| 4. Vérifier | Comparer la taille et la somme de contrôle du `HeadObject` du compartiment (`ChecksumMode=ENABLED`) avec le registre. Une différence reste `MISMATCH` et le fichier est exclu de la suppression | `ledger` |
-| 5. Deuxième copie (facultative) | Copier de l'Access Point vers un autre compartiment de la même région et vérifier de la même façon. Une différence retire le fichier de la suppression | Step Functions, `ledger` |
-| 6. Approuver | Écrire la liste des fichiers concordants dans `manifests/<runId>.json`, notifier par SNS et attendre avec `waitForTaskToken`. La notification le précise lorsqu'il n'existe qu'une seule copie et lorsque des fichiers ne peuvent pas être restaurés | `approval` |
-| 7. Consigner l'approbation | Seulement si `dryRun=false`. Refuser lorsque la personne qui approuve est celle qui a lancé l'exécution. Sinon, faire passer chaque fichier de la liste de `VERIFIED` à `APPROVED` dans le registre et écrire `manifests/<runId>-approval.json` | `approval` |
-| 8. Supprimer | Seulement les fichiers que le registre indique comme `APPROVED`. Vérifier l'ETag et la taille pour chaque fichier ; `DeleteObject` s'ils sont identiques, sinon conserver comme `CHANGED` | `delete` |
-| 9. Consigner | `manifests/<runId>-result.json` et métriques EMF (nombres, octets, exclusions). `COMPLETED_WITH_ERRORS` lorsqu'il reste des éléments `DELETING` ou `APPROVED` | `summarize` |
-Avec `dryRun=true`, l'exécution va quand même jusqu'à l'étape 6. Les copies sont faites et le stockage de la classe d'archive est facturé (avec une durée de stockage minimale). Pour un essai, utilisez un `maxFiles` faible. Rien n'est supprimé.
-Les statuts du registre progressent dans l'ordre `SELECTED`, `RECORDED`, `COPIED`, `VERIFIED`, `APPROVED`, `DELETING`, `DELETED`, `RESTORED`, `RESTORE_VERIFIED`, avec les sorties latérales `CHANGED`, `MISMATCH`, `FAILED`, `SKIPPED_TOO_LARGE`, `RESTORE_MISMATCH` et `RESTORED_IN_BUCKET`. Seuls les fichiers `APPROVED` (et, lorsqu'une deuxième copie est exigée, dont la deuxième copie est aussi vérifiée) peuvent être supprimés.
+| 1. Sélectionner | `MTIME` : `LastModified` de `ListObjectsV2` de l'Access Point. `ATIME` : `accessed_time` de l'API REST ONTAP (Lambda dans le VPC). Applique les exclusions (tableau « Éléments exclus de la sélection ») | `select`, `ontap_rest` |
+| 2. Enregistrer | Taille, ETag, SHA-256, CRC64NVME et, si disponibles, uid, gid, mode, mtime et atime, dans le registre. Lambda jusqu'à 5 GiB, Fargate au-delà | `record`, tâche Fargate |
+| 3. Copier | Jusqu'à 5 GiB, `copyObject` de l'intégration SDK (`SHA256`, avec l'ETag du registre dans `CopySourceIfMatch`). Au-delà, copie multipart par Fargate (`CRC64NVME`) | Step Functions, Fargate |
+| 4. Vérifier | Compare la taille et la somme de contrôle de `HeadObject` du compartiment (`ChecksumMode=ENABLED`) avec le registre. En cas de différence, l'élément reste `MISMATCH` et est retiré de l'ensemble à supprimer | `ledger` |
+| 5. Seconde copie (facultative) | Copie depuis l'Access Point vers un autre compartiment de la même Région, avec la même vérification. En cas de différence, retire l'élément de l'ensemble à supprimer | Step Functions, `ledger` |
+| 6. Approuver | Écrit la liste concordante dans `manifests/<runId>.json`, notifie via SNS et attend avec `waitForTaskToken`. Le contenu du manifeste et de la notification est énuméré après ce tableau | `approval` |
+| 7. Enregistrer l'approbation | Seulement si `dryRun=false`. Refuse si l'approbateur est la personne qui a lancé l'exécution. Sinon, fait passer chaque fichier de la liste de `VERIFIED` à `APPROVED` dans le registre et écrit `manifests/<runId>-approval.json` | `approval` |
+| 8. Supprimer | Seulement les fichiers `APPROVED` dans le registre. Pour chaque fichier, vérifie l'Access Point et la copie, et n'appelle `DeleteObject` que si toutes les vérifications réussissent. Le contenu des vérifications et le traitement des résultats sont énumérés après ce tableau | `delete` |
+| 9. Consigner | `manifests/<runId>-result.json` et métriques EMF (nombres, octets, nombre d'exclusions). S'il reste des éléments `DELETING` ou `APPROVED`, `COMPLETED_WITH_ERRORS` | `summarize` |
 
-Un `runId` déjà utilisé est une erreur d'entrée. Pour poursuivre une exécution interrompue, indiquez le même `runId` avec `"resume": true` (voir « Reprise après une suppression interrompue » plus bas). La clé d'archive contient le `runId` : une exécution à blanc et une exécution réelle, ou un nouvel archivage après une réécriture, n'écrasent donc pas les objets les uns des autres. Sans versionnement, un écrasement supprime l'objet précédent, ce qui peut entraîner des frais de suppression anticipée dans les classes à durée de stockage minimale.
+Le manifeste et la notification de l'étape 6 contiennent les éléments suivants.
 
-Ce que la sélection laisse de côté :
+- Le manifeste contient la condition de sélection (`selectionRule`) et la date de modification de chaque fichier (la date de dernier accès quand ONTAP l'a renvoyée).
+- La notification contient la condition de sélection, la classe de stockage et la durée de stockage minimale, la taille et le SHA-256 du manifeste.
+- S'il y a des fichiers qui n'ont qu'une seule copie, la notification contient aussi cet avertissement.
+- S'il y a des fichiers de plus de 50 GiB qui ne peuvent pas être restaurés vers l'Access Point, la notification contient aussi cet avertissement (ils restent dans le compartiment d'archivage sous forme de copies).
+- Pour une approbation de suppression, la notification contient aussi une phrase qui invite à vérifier la durée de conservation de la sauvegarde.
+
+L'étape 8 s'exécute dans l'ordre suivant pour chaque fichier.
+
+1. Comparer l'ETag et la taille sur l'Access Point avec le registre.
+2. Faire un `HeadObject` (avec somme de contrôle) sur la copie du compartiment d'archivage (et aussi sur la seconde copie si `SecondCopyBucketName` est renseigné) et comparer avec les sommes de contrôle du registre.
+3. Si tout est identique, appeler `DeleteObject`.
+4. Si l'ETag ou la taille diffère, laisser l'élément `CHANGED`.
+5. Si la copie est absente, si la somme de contrôle diffère, est absente ou est illisible, l'élément passe à `NOT_VERIFIED` (le status est `archive copy missing or changed: …`) et le fichier n'est pas supprimé.
+6. Les échecs temporaires (limitation de débit, 5xx) sont retentés.
+
+`selection=ATIME` dépend du réglage de mise à jour d'atime (date de dernier accès) du volume. Avant de l'utiliser, lisez les deux réglages suivants dans ONTAP. Connectez-vous avec `ssh fsxadmin@<nom DNS du point de terminaison de gestion du système de fichiers>`, puis, après `set -privilege advanced`, exécutez `volume show -vserver <nom du SVM> -volume <nom du volume> -fields atime-update,atime-update-period`. C'est une commande de lecture seule, que je n'ai pas exécutée pour ce README. La référence des commandes ONTAP décrit `-atime-update` comme le réglage qui détermine si la date de dernier accès de l'inode est mise à jour à la lecture d'un fichier, et indique `true` comme valeur par défaut. `-atime-update-period` est le nombre minimal de secondes à laisser entre deux mises à jour, et ne s'applique que si `-atime-update` est activé. Cette page n'indique pas de valeur par défaut ([volume modify](https://docs.netapp.com/us-en/ontap-cli/volume-modify.html), consulté le 2026-12-08). Les valeurs lues sur un volume FSx for ONTAP ne figurent pas dans les enregistrements de ce pattern.
+
+Même avec `dryRun=true`, l'exécution va jusqu'à l'étape 6. Autrement dit, la copie a lieu et la facturation du stockage de la classe d'archivage (avec durée de stockage minimale) s'applique. Pour un essai, utilisez un petit `maxFiles`. Aucune suppression n'a lieu. La signification de `outcome` dans le résultat figure dans le tableau de « Premier dry run ». La vérification juste avant la suppression évite le cas où, entre la vérification qui suit la copie (`VERIFIED`) et la suppression (attente d'approbation comprise), la copie disparaît ou est remplacée et où seul le fichier du volume est supprimé.
+
+Le statut du registre progresse dans l'ordre `SELECTED`, `RECORDED`, `COPIED`, `VERIFIED`, `APPROVED`, `DELETING`, `DELETED`, `RESTORED`, `RESTORE_VERIFIED`, et les sorties intermédiaires sont `CHANGED`, `MISMATCH`, `FAILED`, `SKIPPED_TOO_LARGE`, `RESTORE_MISMATCH` et `RESTORED_IN_BUCKET`. Seuls les éléments `APPROVED` peuvent être supprimés (si `SecondCopyBucketName` est renseigné, ceux dont la seconde copie a aussi été vérifiée).
+
+Un `runId` déjà utilisé est une erreur d'entrée. Il en va de même tant qu'une autre exécution vient de démarrer avec le même `runId` et que le registre n'a pas encore d'élément (`already used by another execution`). Le `runId` d'une exécution qui a échoué avant la fin de la liste est lui aussi inutilisable : utilisez un nouveau `runId`. Ajoutez `"resume": true` au même `runId` seulement pour poursuivre une exécution interrompue ([Reprise après une suppression interrompue](#reprise-après-une-suppression-interrompue)). Un `runId` dont la fin coïncide avec un suffixe des clés sous `manifests/` est lui aussi une erreur d'entrée (la liste des suffixes est dans la ligne `runId` de [Entrées de lancement](#archivage-machine-détat-archive)).
+
+Comme `runId` fait partie de la clé dans le compartiment d'archivage, un dry run, une exécution réelle et un réarchivage après modification ne s'écrasent pas mutuellement. Sans versionnement, écraser revient à supprimer l'objet précédent, et dans une classe qui a une durée de stockage minimale, des frais de suppression anticipée peuvent s'appliquer. Une exécution arrêtée en cours de copie (éléments restés `SELECTED`, `RECORDED` ou `COPIED`) ne peut pas être poursuivie avec `resume`. Si vous refaites la sélection avec un nouveau `runId`, les copies de l'ancien `runId` restent dans le compartiment d'archivage sans que le registre soit `VERIFIED`. Dans une classe qui a une durée de stockage minimale, elles entraînent des frais de suppression anticipée ; un principal autorisé doit donc supprimer les anciennes copies après les avoir rapprochées des éléments du registre.
+
+Éléments exclus de la sélection :
 
 | Condition | Par défaut | Raison |
 |---|---|---|
-| Au-delà de 50 GiB | Exclu et consigné comme `SKIPPED_TOO_LARGE` dans le registre. `allowOversize: true` les inclut | La page officielle ([Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html), lue le 2026-11-26) indique "Maximum object size is 50 GiB for uploads, but you can download objects larger than that". Une restauration écrit par l'Access Point : un fichier plus grand n'y est donc pas copié. La restauration S3 Glacier est demandée, le registre enregistre `RESTORED_IN_BUCKET`, et l'opérateur télécharge le fichier depuis la clé du compartiment [E-021] |
-| En dessous de `MinFileSizeBytes` | 131 072 octets (128 KiB). Le `minSizeBytes` de l'entrée le modifie | Selon [Comparing the Amazon S3 storage classes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare) (lu le 2026-11-26), S3 Standard-IA et S3 Glacier Instant Retrieval facturent au moins 128 KB par objet, et S3 Glacier Flexible Retrieval et S3 Glacier Deep Archive ajoutent 40 KB de métadonnées par objet (32 KB au tarif de cette classe, 8 KB au tarif de S3 Standard). Pour de petits fichiers, cela dépasse les données elles-mêmes |
-| `ExcludePatterns` (globs), `ExcludePrefixes` | `ExcludePatterns` : la liste ci-dessous ; `ExcludePrefixes` : vide | Les valeurs de la pile s'appliquent toujours ; `excludePatterns` et `excludePrefixes` de l'entrée ne peuvent qu'en ajouter. Placez-y les préfixes sous conservation légale |
+| Plus de 50 GiB | Exclus, avec `SKIPPED_TOO_LARGE` enregistré dans le registre. `allowOversize: true` permet de les inclure | La page officielle ([Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html), consultée le 2026-11-26) indique "Maximum object size is 50 GiB for uploads, but you can download objects larger than that". La restauration est une écriture vers l'Access Point : un fichier au-delà de cette taille n'est donc pas copié vers l'Access Point. La récupération S3 Glacier est demandée, `RESTORED_IN_BUCKET` est enregistré dans le registre, et l'utilisateur télécharge directement depuis la clé du compartiment |
+| Moins de `MinFileSizeBytes` | 131 072 octets (128 KiB). Modifiable avec `minSizeBytes` en entrée | D'après [Comparaison des classes de stockage Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare) (consultée le 2026-11-26), Standard-IA et Glacier Instant Retrieval facturent au minimum 128 Ko par objet, et Glacier Flexible Retrieval et Deep Archive ajoutent 40 Ko de métadonnées par objet (32 Ko au tarif de cette classe, 8 Ko au tarif de Standard). Pour de petits fichiers, cette part dépasse la taille réelle des données |
+| `ExcludePatterns` (glob), `ExcludePrefixes` | `ExcludePatterns` : valeur par défaut du tableau de « Choix des paramètres ». `ExcludePrefixes` : vide | Les valeurs de la pile s'appliquent toujours, et `excludePatterns` et `excludePrefixes` en entrée ne peuvent qu'ajouter. Mettez ici les préfixes soumis à une conservation légale |
 
-Excluez toujours les fichiers de données des tables Iceberg, Delta ou Hive, les fichiers d'une base de données en fonctionnement et les images disque de machines virtuelles (`*.vmdk`, `*.vhd`, `*.qcow2` et similaires). Le modèle déplace les fichiers un par un et ne sait rien des métadonnées de table ni du processus qui tient un fichier ouvert. Nettoyez une table avec ses propres fonctions (détacher des partitions, faire expirer des snapshots) et ne visez que les chemins restants. Savoir si des données sont sous conservation légale est une décision de votre service juridique ; le modèle ne la prend pas.
-La valeur par défaut de `ExcludePatterns` est un point de départ, pas une liste complète ; elle nomme des types de fichiers qui causent couramment des dégâts réels. Les images disque de machines virtuelles (`*.vmdk`, `*.vhd`, `*.vhdx`, `*.vdi`, `*.qcow2`) sont écrites en continu tant que la machine est ouverte : une copie fichier par fichier est une copie cassée. Les fichiers de données et de journal des bases (`*.mdf`, `*.ndf`, `*.ldf` de SQL Server ; `*.ibd` de MySQL InnoDB ; `*.dbf` d'Oracle) sont ouverts et écrits par la base. Les répertoires de métadonnées des formats de table (`_delta_log/` de Delta, `.hoodie/` de Hudi, `metadata/` d'Iceberg) listent les fichiers de données : ne déplacer que les fichiers de données casse la table. La comparaison est sensible à la casse (`*.VMDK` ne correspond pas). Un répertoire nommé `metadata/` qui n'est pas une table Iceberg est aussi exclu. Les fichiers de données de table comme `*.parquet` ne sont pas dans la valeur par défaut ; ajoutez les motifs adaptés à votre volume. Ne mettez le paramètre à vide que si le volume ne contient rien de tel.
+Excluez impérativement les fichiers de données de tables aux formats Iceberg, Delta et Hive, les fichiers de bases de données en cours d'utilisation et les images disque de VM (`*.vmdk`, `*.vhd`, `*.qcow2`, etc.). Ce pattern déplace les fichiers un par un et ne connaît ni les métadonnées de tables ni les processus qui ont des fichiers ouverts. Nettoyez d'abord les tables avec les fonctions de table (détachement de partitions, expiration de snapshots), puis ne visez que les chemins détachés. Savoir si des données relèvent d'une conservation légale est une décision juridique de l'utilisateur, que ce pattern ne remplace pas.
+
+La valeur par défaut de `ExcludePatterns` est un point de départ qui énumère des types de fichiers où des accidents réels surviennent facilement, pas une liste complète. Les images disque de VM (`*.vmdk`, `*.vhd`, `*.vhdx`, `*.vdi`, `*.qcow2`) restent ouvertes en écriture par la VM : les déplacer fichier par fichier produit une copie corrompue. Les fichiers de données et de journaux de bases de données (`*.mdf`, `*.ndf`, `*.ldf` de SQL Server, `*.ibd` de MySQL InnoDB, `*.dbf` d'Oracle) sont ouverts et écrits par la base. Les répertoires de métadonnées de tables (`_delta_log/` de Delta, `.hoodie/` de Hudi, `metadata/` d'Iceberg) contiennent la liste des fichiers de données ; si vous ne déplacez que les fichiers de données, la table est corrompue. La comparaison distingue les majuscules des minuscules (`*.VMDK` ne correspond pas). Les répertoires nommés `metadata/` qui ne sont pas Iceberg sont aussi exclus. Les fichiers de données de tables comme `*.parquet` ne figurent pas dans les valeurs par défaut. Ajoutez les motifs d'exclusion de votre environnement. Vous ne pouvez laisser ce paramètre vide que si le volume ne contient aucun fichier de ce type.
+
 ### Restauration
-L'entrée est `runId` et exactement l'un de `keys` ou `prefix`. On peut indiquer `tier` (`Bulk` par défaut) et `days` (7 par défaut).
-1. Sélectionner dans le registre les fichiers `DELETED`. Les fichiers `DELETING` et `CHANGED` sont aussi sélectionnés lorsque le compartiment d'archive en contient la copie (ce qui permet de restaurer les éléments laissés par une suppression interrompue)
-2. Si l'Access Point contient déjà la même clé, la consigner comme `EXISTS` et ne pas écraser
-3. Demander `RestoreObject` pour les objets de S3 Glacier Flexible Retrieval et de S3 Glacier Deep Archive (inutile pour S3 Glacier Instant Retrieval)
-4. L'achèvement est interrogé par sondage : toutes les `RestorePollMinutes`, l'en-tête `Restore` de `HeadObject` est lu, et l'attente s'arrête à `RestoreMaxWaitHours`. L'événement EventBridge `Object Restore Completed` n'est pas utilisé ; les notifications EventBridge sont activées sur le compartiment, ce qui permet de changer plus tard
-5. `CopyObject` du compartiment vers l'Access Point (Fargate au-delà de 5 GiB). Le registre indique `RESTORED`
-6. Relire le fichier restauré par l'Access Point, calculer son hachage et le comparer avec le SHA-256, le CRC64NVME et la taille du registre (Fargate au-delà de 5 GiB). Une concordance donne `RESTORE_VERIFIED`, une différence `RESTORE_MISMATCH`
-7. Écrire le script de réapplication des attributs `manifests/<runId>-reapply.sh`, uniquement pour les fichiers `RESTORE_VERIFIED`
 
-Pour un fichier de plus de 50 GiB (la limite de téléversement de l'Access Point), le modèle demande la restauration S3 Glacier puis, une fois celle-ci terminée, ne copie pas le fichier vers l'Access Point. Le registre passe à `RESTORED_IN_BUCKET`, avec la raison dans `restoreNote`. Le fichier restauré se trouve dans le compartiment d'archive, à son `archiveKey` ; téléchargez-le avec `aws s3 cp s3://<compartiment d'archive>/<archiveKey> <destination>` (la copie temporaire expire après le nombre de jours donné dans `days`). Dans le résultat de la dernière étape (`reapply`), `outcome` vaut `COMPLETED_WITH_ERRORS` s'il y a un fichier `RESTORE_MISMATCH`, un fichier resté `RESTORED` sans vérification, un fichier en échec ou ayant dépassé la limite d'attente (`failed`), ou un fichier restauré seulement dans le compartiment (`restoredInBucketOnly` : compartiment, `archiveKey`, `s3Uri`) ; sinon il vaut `COMPLETED`. Vérifié une fois sur AWS (2026-12-06, ap-northeast-1, un fichier de 51 GiB, `Standard`). Une restauration de l'objet déjà restauré s'est terminée en moins d'une minute avec `RESTORED_IN_BUCKET`, et le résultat était `COMPLETED_WITH_ERRORS` avec l'URI S3 dans `restoredInBucketOnly`. La copie de cet objet avec `aws s3 cp` vers le volume monté en NFS a pris 420 secondes, et son SHA-256 correspondait au fichier d'origine.
+Les entrées sont `runId` et l'un de `keys` ou `prefix`. Vous pouvez préciser `tier` (`Bulk` par défaut) et `days` (7 par défaut).
+1. Sélectionner dans le registre les fichiers `DELETED`. Sélectionner aussi les fichiers `DELETING` et `CHANGED` s'ils ont une copie dans le compartiment d'archivage (pour pouvoir restaurer les éléments laissés par une suppression interrompue)
+2. Si la même clé existe déjà sur l'Access Point, la laisser en `EXISTS` sans l'écraser. Ce contrôle a lieu deux fois : avant la demande de récupération, puis juste après la fin de l'attente de la récupération S3 Glacier, juste avant la copie. Pour un fichier de plus de 5 GiB, il est refait juste avant que la tâche Fargate commence à écrire ; si la clé existe, rien n'est écrit et l'élément reste en échec (il figure dans `failed` du résultat). La fenêtre entre le contrôle et l'écriture est décrite dans « Contraintes et points non vérifiés »
+3. Demander `RestoreObject` pour les objets S3 Glacier Flexible Retrieval et S3 Glacier Deep Archive (inutile pour S3 Glacier Instant Retrieval)
+4. L'attente de la fin se fait par interrogation (lecture de l'en-tête `Restore` de `HeadObject` toutes les `RestorePollMinutes`, abandon à `RestoreMaxWaitHours`). `Object Restore Completed` d'EventBridge n'est pas utilisé. La notification EventBridge du compartiment est activée ; vous pourrez donc changer de méthode plus tard
+5. `CopyObject` du compartiment vers l'Access Point (Fargate au-delà de 5 GiB). Le registre passe à `RESTORED`
+6. Relire le fichier restauré depuis l'Access Point, calculer le hachage et le comparer au SHA-256, au CRC64NVME et à la taille du registre (Fargate au-delà de 5 GiB). S'ils concordent, `RESTORE_VERIFIED` ; sinon `RESTORE_MISMATCH`
+7. Écrire le script de réapplication des attributs `manifests/<runId>-reapply.sh`. Seuls les fichiers `RESTORE_VERIFIED` sont concernés
 
-Un fichier restauré avait pour propriétaire 0:1, pour mode 644, et une date de modification égale à l'heure de la restauration (vérifié dans l'environnement ci-dessus). Les valeurs d'origine ne sont pas restaurées par `CopyObject`.
-Un fichier `RESTORE_MISMATCH` n'est pas sélectionné par défaut pour la restauration : sa copie sur l'Access Point ne correspondait pas au registre, et la sélectionner la laisserait en `EXISTS`. Pour le refaire, ajoutez `"retryMismatched": true` (booléen JSON) à l'entrée de restauration. Seuls alors les éléments que le registre de ce `runId` indique actuellement en `RESTORE_MISMATCH` sont sélectionnés, et la copie non conforme de l'Access Point est écrasée par celle du compartiment. Les éléments d'un autre statut n'écrasent jamais un fichier existant, avec ou sans l'option. Après l'écrasement, la même relecture aboutit à `RESTORE_VERIFIED` ou `RESTORE_MISMATCH`.
+Pour un fichier de plus de 50 GiB (limite de téléversement de l'Access Point), la récupération S3 Glacier est demandée, mais le fichier n'est pas copié vers l'Access Point une fois la récupération terminée. Le registre passe à `RESTORED_IN_BUCKET` et la raison reste dans `restoreNote` du registre. Le fichier restauré se trouve dans `archiveKey` du compartiment d'archivage ; téléchargez-le avec `aws s3 cp s3://<compartiment d'archivage>/<archiveKey> <destination>` (la copie temporaire disparaît après le nombre de jours précisé par `days`).
 
-Attentes de restauration par niveau (S3 Glacier Flexible Retrieval, 2 fichiers de 256 KiB par exécution, `MapConcurrency=1`) : avec `Standard`, le premier fichier a été restauré 3 h 10 min après la demande et le second 6 h 17 min après. Avec `Bulk`, le premier fichier a été restauré 5 h 28 min après la demande et le second 10 h 54 min après. La machine d'états de restauration demande et attend la restauration de chaque fichier dans le Map avec `MaxConcurrency` = `MapConcurrency`. Avec la valeur par défaut 1, la demande du second fichier n'est envoyée qu'une fois le premier restauré : une exécution de N fichiers dure environ N fois le temps de restauration. Tant que cela ne change pas, augmentez `MapConcurrency` pour les restaurations de niveaux lents. Cette valeur fixe aussi le parallélisme de la copie lors de l'archivage. Pour un fichier de 51 GiB (54 760 833 024 B), une restauration `Standard` (`GLACIER`) s'est terminée environ 3 h 5 min après la demande (une fois). Pour deux fichiers de 256 KiB dans S3 Glacier Deep Archive restaurés avec `Standard` et `MapConcurrency=4` (une fois), le premier fichier a été restauré environ 8 h 21 min après la demande et le second 5 minutes plus tard (l'intervalle d'interrogation `RestorePollMinutes=5`) ; les deux sont passés en `RESTORE_VERIFIED`. Avec `MapConcurrency` 4, les deux demandes de restauration ont été envoyées au début, donc les fichiers ne se sont pas attendus l'un l'autre.
+`outcome` dans le résultat de la restauration (le résultat que l'exécution de restauration écrit, par exemple `manifests/<runId>-restore-<restoreRunId>-result.json`) vaut `COMPLETED_WITH_ERRORS` si l'un des 4 cas suivants existe, et `COMPLETED` sinon.
+
+- Des éléments `RESTORE_MISMATCH`
+- Des éléments restés `RESTORED` sans vérification
+- Des éléments en échec, ou dont l'attente de la récupération a dépassé `RestoreMaxWaitHours` (`failed` du résultat)
+- Des éléments restaurés seulement dans le compartiment d'archivage (`restoredInBucketOnly` du résultat, avec le compartiment, `archiveKey` et `s3Uri`)
+
+J'ai vérifié une fois sur AWS la restauration d'un fichier de plus de 50 GiB (2026-12-06, ap-northeast-1, fichier de 51 GiB, `Standard`). La restauration d'un objet déjà récupéré s'est terminée en moins d'une minute avec `RESTORED_IN_BUCKET`, et le résultat était `COMPLETED_WITH_ERRORS` avec le S3 URI dans `restoredInBucketOnly`. Copier depuis cet URI vers le volume NFS avec `aws s3 cp` a pris 420 secondes, et le SHA-256 correspondait à celui du fichier d'origine.
+
+Les fichiers restaurés avaient pour propriétaire 0:1, pour mode 644 et pour date de modification l'heure de la restauration (vérification de l'environnement dans « Journal des mesures »). Les valeurs d'origine ne sont pas restituées par `CopyObject`.
+
+`RESTORE_MISMATCH` désigne un élément dont le fichier restauré sur l'Access Point ne correspond pas aux valeurs du registre. Par défaut, il n'est pas sélectionné pour la restauration, car sélectionné tel quel, il resterait `EXISTS` puisque l'Access Point contient un fichier de même clé. Pour recommencer, ajoutez `"retryMismatched": true` (booléen JSON) à l'entrée de la restauration. Avec cette option, seuls les éléments dont le registre de ce `runId` est actuellement `RESTORE_MISMATCH` sont concernés, et le fichier discordant de l'Access Point est écrasé par la copie du compartiment d'archivage. Les éléments à d'autres statuts n'écrasent pas un fichier existant, même avec cette option. Après l'écrasement, la même relecture que précédemment amène l'élément à `RESTORE_VERIFIED` ou `RESTORE_MISMATCH`.
+
+Attente de restauration par niveau (S3 Glacier Flexible Retrieval, 2 fichiers de 256 KiB à la fois, `MapConcurrency=1`) : avec `Standard`, le premier fichier est revenu 3 heures 10 minutes après la demande et le second 6 heures 17 minutes après. Avec `Bulk`, le premier est revenu 5 heures 28 minutes après la demande et le second 10 heures 54 minutes après. La machine d'état de restauration demande la récupération et attend sa fin fichier par fichier, dans un Map où `MaxConcurrency` vaut `MapConcurrency`. Avec la valeur par défaut 1, la demande de récupération du deuxième fichier n'est envoyée qu'après le retour du premier : une exécution de N fichiers prend environ N fois la durée de récupération. Pour une restauration dans un niveau à longue attente, augmentez `MapConcurrency`. Cette valeur détermine aussi le parallélisme de la copie lors de l'archivage ([Choix du parallélisme](#choix-du-parallélisme)). Les contraintes sur l'intervalle d'attente figurent dans [Intervalle d'attente de la restauration](#intervalle-dattente-de-la-restauration). La restauration `Standard` (`GLACIER`) d'un seul fichier de 51 GiB (54 760 833 024 octets) s'est terminée environ 3 heures 5 minutes après la demande (une mesure). Avec S3 Glacier Deep Archive en `Standard`, en restaurant 2 fichiers de 256 KiB avec `MapConcurrency=4` (une mesure), le premier est revenu environ 8 heures 21 minutes après la demande et le second 5 minutes plus tard (intervalle d'interrogation de `RestorePollMinutes=5`) ; les deux étaient `RESTORE_VERIFIED`. Comme `MapConcurrency` valait 4, les deux demandes de récupération ont été envoyées ensemble au début et les fichiers ne se sont pas attendus.
+
 ### Ingestion
 
-![Schéma. AWS Step Functions demande une approbation. Les objets du compartiment S3 source sont restaurés s'ils sont dans S3 Glacier, copiés via S3 Access Points vers le volume puis relus. Une clé existante n'est pas écrasée.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-en@2x.png)
+![Schéma d'architecture. AWS Step Functions demande l'approbation, récupère si nécessaire (S3 Glacier) les objets du compartiment S3 source de l'ingestion, les copie vers le volume via S3 Access Points, puis les relit. Une clé qui existe déjà n'est pas écrasée.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket@2x.png)
 
-[Version sombre](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-en-dark@2x.png)
+[Version sombre](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
 
-L'ingestion copie vers le volume FSx for ONTAP, via l'Access Point, des objets qui se trouvent déjà dans un bucket à usage général. Elle va dans le sens opposé à l'archivage et ne supprime rien : ni les objets du bucket source, ni les fichiers de l'Access Point. Les objets sont choisis à partir de la liste du bucket source (`prefix`) ou des clés fournies (`keys`), et non à partir du registre. C'est une machine d'états distincte de l'archivage et de la restauration (sortie de pile `IngestStateMachineArn`), créée seulement si le paramètre `IngestSourceBucketName` nomme le bucket source au déploiement. L'entrée `sourceBucket` doit être égale à ce bucket, et l'IAM se limite à sa lecture. Le bucket d'archive ne peut pas être une source.
+C'est le sens qui copie les objets d'un compartiment vers un volume FSx for ONTAP via un Access Point. Il est inverse de l'archivage, et ne supprime ni les objets du compartiment source ni les fichiers de l'Access Point. Contrairement à l'archivage, il n'y a pas de motifs d'exclusion. Si vous désignez dans `prefix` un répertoire de données tabulaires (Iceberg, Delta, Hudi), les fichiers de données et les fichiers de métadonnées sont copiés un par un (1 000 éléments au plus par exécution), et seule une partie de la table peut être copiée. N'incluez pas de répertoires de tables dans l'ingestion. Les éléments à copier se choisissent non pas dans le registre, mais dans la liste du compartiment source (`prefix`) ou parmi les clés indiquées (`keys`). C'est une machine d'état distincte de l'archivage et de la restauration (sortie de pile `IngestStateMachineArn`), créée seulement si vous avez renseigné le nom du compartiment source dans le paramètre `IngestSourceBucketName` au déploiement. `sourceBucket` en entrée doit être ce compartiment unique, et IAM se limite à la lecture de ce compartiment. Si vous désignez le compartiment d'archivage comme source, la machine d'état refuse.
 
-| Entrée | Obligatoire | Valeur par défaut | Signification |
+| Entrée | Obligatoire | Par défaut | Contenu |
 |---|---|---|---|
-| `runId` | oui | | Clé de partition du registre. Un `runId` déjà utilisé est une erreur d'entrée |
-| `sourceBucket` | oui | | Le bucket nommé par `IngestSourceBucketName` |
-| `prefix` ou `keys` | exactement un | | Préfixe pour lister le bucket source, ou tableau de clés. Les clés qui se terminent par `/` (marqueurs de dossier) sont écartées |
-| `targetPrefix` | non | vide | Emplacement sur l'Access Point. La clé est `<targetPrefix><clé source>` (`prefix` n'est pas retiré) |
-| `tier`, `days` | non | `Bulk`, 7 | Restauration des objets S3 Glacier Flexible Retrieval et S3 Glacier Deep Archive. Comme pour la restauration |
-| `requireApproval` | non | `true` | Un booléen JSON. La chaîne `"false"` est une erreur d'entrée |
-| `requestedBy` | avec approbation et `RequireSeparateApprover=true` | | ARN du principal qui lance l'exécution (déclaré) |
-| `maxFiles` | non | 100 | Limite d'une exécution. 1 000 au plus |
+| `runId` | Obligatoire | | Clé de partition du registre. Un `runId` déjà utilisé est une erreur d'entrée |
+| `sourceBucket` | Obligatoire | | Le même compartiment que `IngestSourceBucketName` |
+| `prefix` ou `keys` | L'un des deux | | Préfixe utilisé pour lister le compartiment source, ou tableau de clés. Les clés qui se terminent par `/` (marqueurs de dossier) sont écartées |
+| `targetPrefix` | Facultatif | Vide | Destination sur l'Access Point. La clé est `<targetPrefix><clé d'origine>` (`prefix` n'est pas retiré) |
+| `tier`, `days` | Facultatif | `Bulk`, 7 | Récupération S3 Glacier Flexible Retrieval et S3 Glacier Deep Archive. Comme pour la restauration |
+| `requireApproval` | Facultatif | `true` | Booléen JSON. La chaîne `"false"` est une erreur d'entrée |
+| `requestedBy` | Obligatoire avec approbation et `RequireSeparateApprover=true` | | ARN du principal qui lance l'exécution (déclaré) |
+| `maxFiles` | Facultatif | 100 | Limite d'une exécution. 1 000 au maximum. Valeur distincte du `maxFiles` de l'archivage (1 000 par défaut, 100 000 au maximum) |
 
-La valeur par défaut de `requireApproval` est `true`. Si vous l'omettez, l'exécution écrit la liste dans `manifests/<runId>.json`, attend l'approbation d'une personne et ne copie rien avant. Pour supprimer l'approbation, passez `"requireApproval": false` comme booléen JSON.
+La valeur par défaut de `requireApproval` est `true`. Si vous l'omettez, la liste est écrite dans `manifests/<runId>.json` et une approbation humaine est attendue ; rien n'est copié avant l'approbation. Pour sauter l'approbation, passez `"requireApproval": false` comme booléen JSON.
 
-1. Lister le bucket source (`HeadObject` pour `keys`) et enregistrer dans le registre, pour chaque objet, la taille, l'ETag, la classe de stockage, la somme de contrôle de l'objet entier et les métadonnées `file-owner`, `file-group`, `file-permissions` et `file-mtime`, avec le statut `INGEST_LISTED`. L'élément porte `direction: INGEST`
-2. Avec `requireApproval: true`, demander l'approbation par la même fonction `approval`, le même jeton de tâche, la même notification SNS, `ApprovalValidityHours` et `ApprovalSigning` que l'archivage. Une approbation par le principal qui a lancé l'exécution donne `APPROVAL_REFUSED`. Les éléments approuvés passent à `INGEST_APPROVED` ; un refus et une expiration se terminent par `REJECTED_OR_TIMED_OUT`. Aucun ne copie quoi que ce soit. Avec `false`, l'exécution passe à l'étape 3 sans attendre
-3. Pour chaque objet, avec approbation, vérifier que cette exécution a posé `INGEST_APPROVED` et que l'approbation est dans sa fenêtre de validité. Si l'Access Point a déjà la clé, enregistrer `EXISTS` sans l'écraser
-4. Pour les objets S3 Glacier Flexible Retrieval et S3 Glacier Deep Archive, demander `RestoreObject` et vérifier l'achèvement tous les `RestorePollMinutes`, comme la restauration
-5. Un objet de plus de 50 GiB n'est pas copié vers l'Access Point ; le registre reçoit `RESTORED_IN_BUCKET` (avec `restoreNote` et `s3Uri`). Copiez-le depuis le bucket avec `aws s3 cp s3://<bucket source>/<clé> <chemin de montage NFS>`
-6. Si l'objet source porte une somme de contrôle de l'objet entier (CRC64NVME, ou SHA-256 d'un envoi en une seule partie), cette valeur est la valeur attendue. Sinon (un SHA-256 multipart combine des valeurs de parties et ne se compare pas au SHA-256 du fichier), la fonction `ingest` lit la source et calcule SHA-256 et CRC64NVME avant la copie
-7. Copier vers l'Access Point avec `CopyObject`. L'ETag de la liste est transmis comme `CopySourceIfMatch` : une source modifiée après la liste fait échouer la copie. Au-delà de 5 GiB, c'est la copie multipart de Fargate. Le registre passe à `INGESTED`
-8. Relire le fichier via l'Access Point, calculer SHA-256 et CRC64NVME, puis les comparer, ainsi que la taille, aux valeurs attendues. Une égalité donne `INGEST_VERIFIED`, une différence `INGEST_MISMATCH`. Au-delà de 5 GiB, la relecture est faite par Fargate
+1. Lister le compartiment source (`HeadObject` pour `keys`) et enregistrer dans le registre, avec `INGEST_LISTED`, pour chaque fichier, la taille, l'ETag, la classe de stockage, la somme de contrôle globale et les métadonnées `file-owner`, `file-group`, `file-permissions` et `file-mtime`. Les éléments portent `direction: INGEST`
+2. Avec `requireApproval: true`, demander l'approbation avec la même fonction `approval`, le même jeton de tâche et la même notification SNS que pour l'archivage. La durée de validité de l'approbation est `ApprovalValidityHours` et la signature est `ApprovalSigning`, qui sont les mêmes paramètres de pile que pour l'archivage (il n'y a pas de valeur propre à l'ingestion). Quand `ApprovalSigning=true`, chaque fichier de l'ingestion passe, avant la copie, la même vérification que la fonction `delete` (l'enregistrement signé doit couvrir l'élément du registre). Un fichier qui ne correspond pas est `NOT_APPROVED` (status `approval signature invalid`) et n'est pas copié. Une approbation du même principal que la personne qui lance est `APPROVAL_REFUSED`. Les éléments approuvés passent à `INGEST_APPROVED`. Si l'approbation est refusée ou expire, l'exécution se termine par `REJECTED_OR_TIMED_OUT` et rien n'est copié. Avec `false`, passer directement à l'étape 3 sans attendre
+3. Pour chaque fichier, s'il y a eu approbation, vérifier que l'élément a été mis à `INGEST_APPROVED` par l'exécution en cours et que l'approbation est dans sa durée de validité. Si la même clé existe sur l'Access Point, enregistrer `EXISTS` sans écraser. Pour un fichier qui a eu une attente de récupération S3 Glacier, ces deux vérifications sont refaites après l'attente, avant la copie. Si l'attente de la récupération dépasse `ApprovalValidityHours`, l'approbation expire et le fichier n'est pas copié (`NOT_APPROVED`). Pour un fichier de plus de 5 GiB, la présence de la même clé est vérifiée encore une fois juste avant que la tâche Fargate commence à écrire ; si elle existe, rien n'est écrit et l'élément passe à `FAILED`
+4. Pour les objets S3 Glacier Flexible Retrieval et S3 Glacier Deep Archive, demander `RestoreObject` et vérifier la fin toutes les `RestorePollMinutes` (comme pour la restauration)
+5. Un objet de plus de 50 GiB n'est pas copié vers l'Access Point : `RESTORED_IN_BUCKET` est enregistré (`restoreNote` et `s3Uri` subsistent). L'utilisateur le copie depuis le compartiment avec `aws s3 cp s3://<compartiment source>/<clé> <point de montage NFS>`
+6. Si l'objet source a une somme de contrôle globale (CRC64NVME, ou SHA-256 d'une partie unique), cette valeur sert de valeur attendue. S'il n'en a pas (le SHA-256 de plusieurs parties est une composition des valeurs des parties et ne peut pas être comparé à la valeur globale), la fonction `ingest` lit la source avant la copie et calcule le SHA-256 et le CRC64NVME
+7. Copier vers l'Access Point avec `CopyObject`. L'ETag obtenu lors du listage est passé dans `CopySourceIfMatch` ; si la source change après le listage, la copie échoue. Au-delà de 5 GiB, copie multipart par Fargate. Le registre passe à `INGESTED`
+8. Relire depuis l'Access Point, calculer le SHA-256 et le CRC64NVME et les comparer, avec la taille, aux valeurs attendues. S'ils concordent, `INGEST_VERIFIED` ; sinon `INGEST_MISMATCH`. Au-delà de 5 GiB, la relecture se fait par Fargate
 
-À la fin, l'exécution écrit `manifests/<runId>-result.json`, émet des métriques EMF (`IngestVerified`, `IngestMismatch`, `IngestExists`, `IngestBytesCopied`), envoie une notification et supprime un jeton de tâche encore stocké. L'`outcome` est `COMPLETED` quand chaque objet est `INGEST_VERIFIED` ou `EXISTS`, et `COMPLETED_WITH_ERRORS` s'il reste autre chose. Un fichier en `INGEST_MISMATCH` reste sur l'Access Point. Ce sens ne supprime rien : décidez d'après le résultat s'il faut le retirer.
+À la fin de l'exécution, le pattern écrit `manifests/<runId>-result.json`, émet les métriques EMF (`IngestVerified`, `IngestMismatch`, `IngestExists`, `IngestFailed`, `IngestNotCopied`, `IngestBytesCopied`), envoie la notification et supprime les jetons de tâche restants. `outcome` vaut `COMPLETED` si tous les éléments sont `INGEST_VERIFIED` ou `EXISTS`, et `COMPLETED_WITH_ERRORS` s'il reste autre chose. Les fichiers `INGEST_MISMATCH` restent sur l'Access Point. Ce sens ne supprime rien : décidez de les retirer ou non d'après le résultat.
 
-Les éléments d'ingestion ne se mélangent pas à ceux de l'archivage. Un élément porte `direction: INGEST`, ses noms de statut (`INGEST_LISTED`, `INGEST_APPROVED`, `INGESTED`, `INGEST_VERIFIED`, `INGEST_MISMATCH`, `EXISTS`) ne recoupent pas ceux de l'archivage et il ne devient jamais `APPROVED` : la fonction `delete` ne peut donc pas le sélectionner. Par précaution, la fonction `delete` refuse avec `NOT_APPROVED` un élément dont `direction` vaut `INGEST`, et la sélection de la restauration l'écarte.
+Les éléments de l'ingestion ne se mélangent pas à ceux de l'archivage. Les éléments portent `direction: INGEST`, les noms de statut (`INGEST_LISTED`, `INGEST_APPROVED`, `INGESTED`, `INGEST_VERIFIED`, `INGEST_MISMATCH`, `EXISTS`) ne se recoupent pas, et ils ne passent jamais à `APPROVED` ; la fonction `delete` ne les sélectionne donc jamais. Par précaution, la fonction `delete` refuse avec `NOT_APPROVED` les éléments dont `direction` est `INGEST`, et la sélection de la restauration les écarte aussi.
 
-Si un objet source porte des métadonnées POSIX (`file-owner`, `file-group`, `file-permissions`, `file-mtime`, au format des guides [Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-posix-permissions.html) et [FSx for Lustre](https://docs.aws.amazon.com/fsx/latest/LustreGuide/posix-metadata-support.html)), l'exécution écrit `manifests/<runId>-reapply.sh`, de même forme que pour la restauration, pour les fichiers `INGEST_VERIFIED`. Utilisez-le comme décrit dans « Réapplication des attributs ». Seuls les neuf bits de poids faible du mode sont utilisés : setuid et les bits analogues ne sont pas repris. Sans métadonnées, le propriétaire est l'utilisateur du système de fichiers de l'Access Point (0:1, mode 644 et heure de la copie comme mtime dans cet environnement).
+Si l'objet source porte des métadonnées POSIX (`file-owner`, `file-group`, `file-permissions`, `file-mtime` ; format des guides [Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-posix-permissions.html) et [FSx for Lustre](https://docs.aws.amazon.com/fsx/latest/LustreGuide/posix-metadata-support.html)), le pattern écrit pour les fichiers `INGEST_VERIFIED` un `manifests/<runId>-reapply.sh` de même forme que pour la restauration. L'usage est le même que dans « Réapplication des attributs ». Pour le mode, seuls les 9 bits de poids faible sont utilisés, et setuid etc. ne sont pas repris. Sans métadonnées, le propriétaire est l'utilisateur du système de fichiers de l'Access Point (dans cet environnement 0:1, mode 644, date de modification égale à l'heure de la copie).
 
 ```bash
 aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
   --input '{"runId": "ingest-001", "sourceBucket": "<IngestSourceBucketName>", "prefix": "incoming/", "targetPrefix": "imported/", "requestedBy": "<your IAM principal ARN>"}'
 ```
-### Mesures de l'ingestion
-Environnement : 2026-12-07 (UTC), ap-northeast-1, `SINGLE_AZ_1` de première génération (128 MBps), ONTAP 9.19.1P4D1, un volume de style UNIX créé pour ce contrôle (utilisateur de l'Access Point UNIX root), `ApprovalSigning=true`, `ApprovalTimeoutHours=1`, `RestorePollMinutes=1`, `MapConcurrency=1`. Fargate était en arm64 avec 2 vCPU et 8 GiB. Chaque cas a été exécuté une fois. Les durées sont les heures de l'historique d'exécution de Step Functions.
 
-| Cas | Résultat | Durée |
-|---|---|---|
-| `requireApproval: false`, S3 Standard 64 B et 1 MiB | Les deux en `INGEST_VERIFIED`. La valeur attendue était le CRC64NVME de la source. Le SHA-256 lu via NFS est égal à celui du fichier source | 9,3 s pour l'exécution (1,9 s et 2,4 s par fichier) |
-| Les deux mêmes objets avec `requireApproval` omis (`true` par défaut) | Pendant l'attente, la cible sur l'Access Point avait 0 objet et le registre indiquait `INGEST_LISTED`. Approuvé 27 s après le début ; les deux en `INGEST_VERIFIED` | 38,1 s pour l'exécution (2,2 s pour enregistrer l'approbation, 7,4 s pour la copie et le contrôle) |
-| Refus (`send-task-failure`) | `REJECTED_OR_TIMED_OUT`. 0 objet sur l'Access Point ; le registre est resté `INGEST_LISTED` | 0,7 s du refus à la fin |
-| Approbation par le principal déclaré comme initiateur | `APPROVAL_REFUSED`. 0 objet sur l'Access Point ; le registre est resté `INGEST_LISTED` | 1,7 s de l'approbation à la fin |
-| Expiration de l'approbation (`ApprovalTimeoutHours=1`) | L'attente de l'approbation s'est terminée par `States.Timeout` 1 h 0 min 0 s après la demande, puis `REJECTED_OR_TIMED_OUT`. 0 objet sur l'Access Point ; le registre est resté `INGEST_LISTED`. Le paramètre du jeton de tâche avait disparu | 1,6 s de l'expiration à la fin (3 602,5 s pour l'exécution) |
-| S3 Glacier Flexible Retrieval 256 KiB, `tier: Expedited` | `Expedited` a été accepté, aucun passage à `Standard` n'a été nécessaire. La restauration a été demandée 0,8 s après le début. La première vérification (61 s, intervalle d'une minute) l'a trouvée non prête, la seconde (122 s) prête, et l'objet s'est terminé en `INGEST_VERIFIED` | 128,2 s pour l'exécution |
-| L'Access Point a déjà la clé (64 B sur l'Access Point, 128 B à la source) | `EXISTS`. Le fichier de l'Access Point est resté à 64 B. Résultat `COMPLETED` | 5,0 s pour l'exécution |
-| Avec métadonnées POSIX (`file-owner` 1234, `file-group` 5678, `file-permissions` 0100640, `file-mtime` 2020-01-02 03:04:05 UTC) | `INGEST_VERIFIED` et un `reapply.sh`. Juste après la copie, NFS montrait 0:1 et le mode 644. Après `reapply.sh` exécuté en root : 1234:5678, mode 640, mtime 2020-01-02 03:04:05 UTC ; le SHA-256 n'a pas changé | 5,9 s pour l'exécution |
-| 10 MiB stockés avec un SHA-256 multipart (inutilisable comme valeur de l'objet entier) | Avant la copie, la fonction `ingest` a lu la source et calculé SHA-256 et CRC64NVME (0,6 s). `INGEST_VERIFIED`. Le SHA-256 via NFS est égal à celui de la source | 6,3 s pour l'exécution |
-| 54 525 952 000 B (environ 50,8 GiB, S3 Standard) | `RESTORED_IN_BUCKET`. 0 objet sur l'Access Point. Le `s3Uri` figure dans le résultat et l'`outcome` est `COMPLETED_WITH_ERRORS` | 5,1 s pour l'exécution |
-| 5 452 595 200 B (environ 5,08 GiB, S3 Standard, Fargate) | Fargate a fait la copie et la relecture. `INGEST_VERIFIED`. Le SHA-256 via NFS est égal à celui de la source. Propriétaire 0:1, mode 644 | 257,8 s pour l'exécution (tâche de copie 150 s, tâche de relecture 102 s) |
+### Choisir l'usage de l'ingestion
 
-Dans ce contrôle, chaque nouvel objet placé dans S3 avec `PutObject` portait un CRC64NVME bien qu'aucune somme de contrôle n'ait été demandée (`ChecksumType` de `HeadObject` valait `FULL_OBJECT`). Le chemin qui lit la source et calcule l'empreinte avant la copie n'a donc servi que pour un objet, celui au SHA-256 multipart.
-### Reprise après une suppression interrompue
-Une fonction Lambda qui s'arrête en pleine suppression ou qui a épuisé ses nouvelles tentatives peut laisser des éléments `DELETING` ou `APPROVED` dans le registre. Le résultat l'indique par `COMPLETED_WITH_ERRORS`, `stuckDeleting` et `notDeleted`, et `FilesStuckDeletingAlarm` se déclenche. Démarrer la machine d'états d'archivage avec le même `runId` et `"resume": true` exécute `reconcile`, qui règle les éléments comme ci-dessous, puis demande une nouvelle approbation pour les fichiers restants.
-| Registre | Access Point | Résultat |
+| Situation | Moyen adapté | Conditions propres à ce moyen |
 |---|---|---|
-| `DELETING` | Pas de fichier | `DELETED` (la suppression avait eu lieu ; `reconciled: true`) |
-| `DELETING`, `APPROVED` | Fichier présent, ETag et taille identiques au registre | Retour à `VERIFIED` ; la suppression demande une nouvelle approbation |
-| `DELETING`, `APPROVED` | Fichier présent, différent du registre | `CHANGED` |
-| L'un ou l'autre | L'exécution qui détient l'élément est encore en cours | Laissé tel quel |
-```bash
-aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
-  --input '{"runId": "<runId>", "olderThanDays": 0, "resume": true, "dryRun": false, "requestedBy": "<your IAM principal ARN>"}'
-```
-Lorsqu'un élément resté `DELETING` doit être récupéré, la machine d'états de restauration le restaure à partir de la copie du compartiment d'archive.
-## Approbation
-La notification d'approbation ne contient pas le jeton. Le jeton se trouve dans un SecureString d'AWS Systems Manager Parameter Store (`/<stack>/approvals/<runId>`). La personne qui approuve doit avoir l'autorisation de lire ce paramètre ainsi que d'appeler `states:SendTaskSuccess`.
+| Une seule fois, 1 000 éléments ou moins, avec approbation et vérification à consigner | L'ingestion de ce pattern | Un seul compartiment source par pile. Si la clé existe déjà, `EXISTS` est enregistré sans écrasement. Si l'objet source est mis à jour, les exécutions suivantes ne le répercutent pas (pas de synchronisation continue). La durée d'une exécution de 1 000 éléments n'a pas été mesurée (côté archivage : 1 000 fichiers de 256 KiB avec `MapConcurrency=1`, 69 minutes 10 secondes) |
+| Synchronisation continue, migration de plus de 1 000 éléments, reprise complète des métadonnées (ACL comprises) | Services AWS de migration ou de réplication, ou fonctionnalités ONTAP | Vérifiez dans leur documentation la prise en charge de S3 Access Points de FSx for ONTAP et les métadonnées qui peuvent être reprises |
+| Un petit nombre de fichiers suffit, à la main | Copie directe avec `aws s3 cp`, etc. | Vous consignez vous-même la vérification et l'approbation |
+
+## Opérations d'approbation
+
+### Règles d'approbation
+
+L'approbation est la décision d'une personne qui juge s'il est acceptable de supprimer. La concordance de la vérification des copies est un signal auxiliaire et ne remplace pas la décision. Les règles de conservation et d'élimination, la législation et la détermination des données soumises à une conservation légale sont hors du périmètre de ce pattern et relèvent de l'organisation de l'utilisateur.
+
+| Rôle | Ce qu'il décide | Opération dans ce pattern |
+|---|---|---|
+| Propriétaire des données | Les dossiers et le nombre de jours, le retrait des données soumises à une conservation légale, les exigences de restauration après le déplacement | Décide les entrées de lancement (`prefix`, `olderThanDays`, `excludePrefixes`). Prend la décision d'approbation |
+| Personne qui lance | Saisir correctement les entrées | `start-execution`. Indique son propre ARN dans `requestedBy` |
+| Approbateur | Si la liste peut être approuvée | `send-task-success` ou `send-task-failure`. Utilise un rôle IAM distinct de celui de la personne qui lance |
+| Responsable de l'exploitation | Destinataire des notifications, réponse aux alarmes, point d'entrée des demandes de restauration | Abonnement à la rubrique de notification, réponse aux alarmes |
+| Responsable de l'audit | Contrôle des enregistrements d'approbation et de suppression | Exécute `tools/verify_approval_chain.py` avec le rôle désigné dans `AuditPrincipalArn` |
+
+L'approbateur vérifie les éléments suivants dans la notification et le manifeste (`manifests/<runId>.json`). Le manifeste contient la condition de sélection (`selectionRule`) et la date de modification de chaque fichier (la date de dernier accès quand ONTAP l'a renvoyée).
+
+| Ce qu'il regarde | Décision |
+|---|---|
+| Nombre et taille totale | Est-ce dans la plage attendue ? Refuser si l'ordre de grandeur est différent |
+| Préfixe des clés | Uniquement les dossiers visés ? Aucune donnée soumise à conservation légale n'est-elle incluse ? |
+| Date de dernière modification ou de dernier accès | Conforme à la condition de sélection (`olderThanDays`) ? |
+| Classe de stockage et durée de stockage minimale | La classe choisie et la durée de stockage minimale (90 ou 180 jours) sont-elles acceptables ? |
+| Présence d'une seconde copie | S'il n'y en a pas, après la suppression, l'objet du compartiment d'archivage devient l'unique copie. Est-ce acceptable ? |
+| Présence de fichiers de plus de 50 GiB | S'il y en a, ils ne peuvent pas être restaurés vers l'Access Point. Une extraction depuis le compartiment suffit-elle ? |
+| Durée de conservation de la sauvegarde | Pour l'approbation d'une suppression, la notification comporte une phrase invitant à vérifier la durée de conservation de la sauvegarde. Avant la suppression, vérifiez qu'une sauvegarde existe |
+
+L'approbation est une opération en CLI. Si le propriétaire des données n'utilise pas la CLI, il examine la liste et approuve par un ticket ou équivalent, et un responsable de l'exploitation qui détient le rôle IAM d'approbation exécute `send-task-success`. Dans ce cas, `approver` est l'ARN du responsable de l'exploitation qui a exécuté la commande ; conservez donc l'enregistrement de la décision du propriétaire ailleurs, par exemple dans le ticket. Vous pouvez inscrire dans `reference` le numéro de ce ticket, par exemple (`send-task-success` dans « Commandes d'approbation » ci-dessous).
+
+### Commandes d'approbation
+
+La notification d'approbation ne contient pas le jeton. Le jeton se trouve dans un SecureString de Systems Manager Parameter Store (`/<stack>/approvals/<runId>`). `<runId>` figure dans l'objet de la notification (`Approval needed: archive run <runId>`). L'approbateur est une personne qui a l'autorisation de lire ce paramètre et l'autorisation `states:SendTaskSuccess`.
+
+La notification indique la condition de sélection, la classe de stockage et la durée de stockage minimale, la taille lisible par une personne et le SHA-256 du manifeste. Le manifeste conserve dans l'état de l'exécution le condensat au moment où l'exécution l'a écrit ; si le manifeste enregistré au moment de l'enregistrement de l'approbation diffère de ce condensat, rien n'est approuvé et le résultat est `MANIFEST_CHANGED`. Le SHA-256 de la notification sert à l'approbateur à comparer avec le condensat du manifeste qu'il a obtenu, par exemple avec `aws s3api get-object`.
+
 ```bash
 TOKEN=$(aws ssm get-parameter --name /<stack>/approvals/<runId> --with-decryption --query Parameter.Value --output text)
 aws stepfunctions send-task-success --task-token "$TOKEN" \
-  --task-output "{\"approved\": true, \"approver\": \"$(aws sts get-caller-identity --query Arn --output text)\"}"
-# Reject:
-aws stepfunctions send-task-failure --task-token "$TOKEN" --error Rejected --cause "<reason>"
+  --task-output "{\"approved\": true, \"approver\": \"$(aws sts get-caller-identity --query Arn --output text)\", \"reference\": \"<numéro de ticket, etc., trace de l'accord du propriétaire des données>\"}"
+# Refus :
+aws stepfunctions send-task-failure --task-token "$TOKEN" --error Rejected --cause "<motif>"
 ```
-Après l'approbation, la fonction `approval` compare `approver` avec le `requestedBy` de l'entrée de démarrage (`RequireSeparateApprover=true`, par défaut). Le même principal termine l'exécution en `APPROVAL_REFUSED`, sans rien marquer `APPROVED`. L'ARN d'un rôle et l'ARN d'une session de ce rôle comptent comme le même principal. Sinon, chaque fichier de la liste passe à `APPROVED` dans le registre avec `approvedBy`, `approvedAt` et l'ARN de l'exécution. La fonction `delete` ne supprime que les fichiers qui portent cet enregistrement ; l'appeler directement ne supprime rien de ce qui n'en a pas.
 
-`approver` et `requestedBy` sont tous deux déclarés par les appelants. Le `deletedBy` du registre est repris de son `approvedBy`. Les principaux qui ont réellement lancé et approuvé figurent dans les événements `StartExecution` et `SendTaskSuccess` de CloudTrail. Pour garantir la séparation des tâches par principal, séparez dans IAM les rôles qui lancent et ceux qui approuvent. La comparaison entre celui qui lance et celui qui approuve compare deux valeurs déclarées. Elle n'impose pas qu'un autre principal ait approuvé, et ce document ne prétend pas qu'elle l'impose. Le contrôle a posteriori est le `userIdentity` de CloudTrail : rapprochez les principaux qui ont exécuté `StartExecution` et `SendTaskSuccess`.
-### Validité de l'approbation et jeton de tâche
-La fonction `delete` ne supprime que les éléments dont le statut du registre est `APPROVED`, dont `approvalExecutionArn` est celui de l'exécution en cours et dont `approvedAt` date de moins de `ApprovalValidityHours` (24 heures par défaut). Si une exécution est arrêtée après l'approbation, les éléments `APPROVED` restent, mais ils ne correspondent pas au `claim` d'une autre exécution : appeler directement la fonction `delete` renvoie `NOT_APPROVED`. Une approbation plus ancienne que la fenêtre est refusée de la même façon. `reconcile` remet les éléments restants à `VERIFIED`. Un `claim` qui est l'ARN de l'exécution arrêtée elle-même (le registre le montre) est refusé aussi, sauf si cette exécution est `RUNNING`. L'appel est aussi refusé lorsque l'état de l'exécution ne peut pas être lu.
+`reference` est facultatif et est une chaîne de 256 caractères au plus. Il est inscrit dans le registre (`approvalReference`), dans `manifests/<runId>-approval.json` et, quand `ApprovalSigning=true`, dans l'enregistrement signé. Une fois dans l'enregistrement signé, une modification de la valeur du registre fait échouer la vérification. Une valeur qui n'est pas une chaîne ou qui dépasse 256 caractères donne `INVALID_REFERENCE` et rien n'est approuvé.
 
-Le jeton de tâche est supprimé quand l'approbation est acceptée (fonction `approval`), quand l'approbation par le même principal que celui qui a lancé est refusée, et après un rejet, un délai dépassé ou une exécution en échec (`summarize`). Un jeton laissé par une exécution qui n'a pas atteint `summarize` est supprimé par `watchdog` une fois plus ancien que le délai d'approbation plus une heure. Le jeton est chiffré avec la clé KMS gérée par le client de la pile (sortie `ApprovalTokenKeyArn`) : le lire exige `ssm:GetParameter` et `kms:Decrypt` sur cette clé.
+Après l'approbation, la fonction `approval` compare `approver` avec `requestedBy` du lancement (`RequireSeparateApprover=true`, par défaut). S'il s'agit du même principal, aucun élément ne passe à `APPROVED` et l'exécution se termine par `APPROVAL_REFUSED`. L'ARN d'un rôle et l'ARN d'une session de ce rôle sont traités comme le même principal. Sinon, chaque fichier de la liste passe à `APPROVED` dans le registre, et `approvedBy`, `approvedAt` et l'ARN de l'exécution sont enregistrés. La fonction `delete` ne supprime que les fichiers qui portent cet enregistrement. Même si vous appelez la fonction directement, un fichier sans enregistrement d'approbation n'est pas supprimé.
 
-Exemple de politique IAM pour le rôle d'approbation. IAM ne permet pas de limiter `states:SendTaskSuccess` et `states:SendTaskFailure` à une ressource ([référence d'autorisation Step Functions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsstepfunctions.html), consultée le 2026-11-26) [E-024] ; on ne peut donc pas les restreindre aux exécutions de cette machine d'états. Qui détient le jeton peut répondre à cette exécution : ce que l'on peut restreindre, c'est le chemin qui mène au jeton. N'accordez pas `StartExecution` à ce rôle.
+`approver` et `requestedBy` sont tous deux des déclarations de l'appelant. La comparaison entre la personne qui lance et l'approbateur est une comparaison de deux valeurs déclarées : ce n'est pas un mécanisme qui impose qu'un autre principal approuve, et ce pattern ne prétend pas l'imposer. `deletedBy` du registre est tiré de `approvedBy` du registre. Ce qui indique le principal qui a réellement lancé et celui qui a approuvé, ce sont les `userIdentity` des événements CloudTrail `StartExecution` et `SendTaskSuccess`. Pour garantir la séparation des tâches par principal, séparez les rôles IAM de lancement et d'approbation. Le contrôle a posteriori se fait par rapprochement avec CloudTrail (« Rapprochement avec CloudTrail »).
+
+### Portée de l'approbation et traitement du jeton
+
+La fonction `delete` ne supprime que les éléments qui remplissent les trois conditions suivantes. Le registre est `APPROVED`. `approvalExecutionArn` est identique à l'ARN de l'exécution appelante (`claim`). `approvedAt` date de moins de `ApprovalValidityHours` (24 heures par défaut). Si vous arrêtez l'exécution après l'approbation, les éléments `APPROVED` restent. Leur `approvalExecutionArn` ne correspond pas au `claim` d'une autre exécution : même si vous appelez directement la fonction `delete`, le résultat est `NOT_APPROVED`. Il en va de même pour une approbation dont la durée est dépassée. `reconcile` remet les éléments restants à `VERIFIED`. Si vous passez comme `claim` l'ARN de l'exécution arrêtée elle-même (il figure dans le registre), la fonction refuse tant que cette exécution n'est pas `RUNNING`. Elle refuse aussi quand elle ne peut pas lire l'état de l'exécution.
+
+Le jeton de tâche est supprimé dans les cas suivants. Quand l'approbation est acceptée, et quand une approbation du même principal que la personne qui lance est refusée (dans les deux cas par la fonction `approval`). Après un refus d'approbation, une expiration ou un échec de l'exécution (par la fonction `summarize` pour l'archivage, par la fonction `ingest` pour l'ingestion). Un jeton qui reste parce que l'exécution n'est pas allée jusque-là est supprimé par la fonction `watchdog` une fois dépassé le délai d'expiration de l'approbation augmenté d'une heure. Le paramètre Parameter Store du jeton est chiffré avec la clé KMS gérée par le client de la pile (sortie `ApprovalTokenKeyArn`).
+
+Outre Parameter Store, le jeton figure dans l'entrée de l'exécution Step Functions (la charge utile que `RequestApproval` transmet à la fonction Lambda). Je n'ai pas vérifié si le jeton subsiste dans l'historique de l'exécution (`GetExecutionHistory`). S'il subsiste, un principal autorisé à utiliser `states:GetExecutionHistory` peut lire le jeton sans autorisation sur Parameter Store ni KMS. `states:SendTaskSuccess` et `states:SendTaskFailure` ne peuvent pas être limités à une ressource dans IAM ([Référence d'autorisation de Step Functions](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awsstepfunctions.html), vérifié le 2026-11-26) et ne peuvent donc pas être restreints aux seules exécutions de cette machine d'état. Quiconque détient le jeton peut approuver cette exécution. Par conséquent, n'accordez à un rôle qui n'est pas un principal d'approbation ni `states:SendTaskSuccess` ni `states:SendTaskFailure`, ni non plus `states:GetExecutionHistory`.
+
+### Exemple de rôle d'approbateur et de rôle de personne qui lance
+
+Exemple de stratégie IAM du rôle d'approbateur. N'attachez pas `StartExecution` à ce rôle.
+
 ```json
 {
   "Version": "2012-10-17",
@@ -273,20 +696,76 @@ Exemple de politique IAM pour le rôle d'approbation. IAM ne permet pas de limit
   ]
 }
 ```
-## Détection de falsification des enregistrements d'approbation
-Le ledger et les manifestes sont des données ordinaires : une entité qui peut écrire dans la table ou le bucket peut modifier qui a approuvé une exécution ou quelle somme de contrôle porte un fichier, et la fonction `delete` agirait selon la modification. Avec `ApprovalSigning=true` (valeur par défaut), chaque approbation acceptée est signée avec une clé asymétrique AWS KMS et chaînée à la signature précédente, et `delete` vérifie la signature avant de supprimer. La conception prolonge deux mécanismes publiés : la [validation de l'intégrité des fichiers journaux CloudTrail](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-validation-intro.html) signe un fichier de condensé horaire dont la signature couvre celle du condensé précédent ([validation personnalisée](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-custom-validation.html)), et, avec la [signature asymétrique AWS KMS](https://aws.amazon.com/blogs/security/digital-signing-asymmetric-keys-aws-kms/), la politique de clé décide qui peut signer et chaque appel à [Verify](https://docs.aws.amazon.com/kms/latest/APIReference/API_Verify.html) est journalisé dans CloudTrail. Le dispositif détecte une modification sans l'empêcher, et le modèle n'utilise ni S3 Object Lock ni aucun autre paramètre de rétention.
-### Ce qui est signé, qui signe et qui vérifie
-Quand la fonction `approval` accepte une approbation (après le contrôle de l'approbateur, avant qu'un élément passe à `APPROVED`), elle construit une charge JSON canonique (clés triées, sans espaces, UTF-8, sans nombres à virgule flottante) et signe son SHA-256 avec la clé de la pile (`ECC_NIST_P256`, `ECDSA_SHA_256`). La charge contient `version`, `runId`, `executionArn`, `approver`, `requestedBy`, `approvedAt` (la valeur écrite dans le ledger), `manifestKey`, `manifestSha256` (SHA-256 de l'objet manifeste tel que stocké), `items` (key, size, ETag, sha256 et crc64nvme tels que le ledger les contient, triés par key) et `prevSignature`. L'enregistrement `manifests/<runId>-approval-signed.json` contient la charge, `payloadSha256`, la `signature` en base64, `keyId` et `signingAlgorithm`. Chaque élément approuvé du ledger reçoit `approvalSigKey` et `approvalPayloadSha256`.
-`prevSignature` est la signature de la tête de chaîne, l'élément `#CHAIN`/`head` du ledger. La tête avance par une écriture conditionnelle qui exige la signature précédente : deux approbations simultanées ne peuvent donc pas prolonger le même prédécesseur. La perdante lit la nouvelle tête et signe de nouveau, jusqu'à 10 fois, puis l'approbation échoue et rien ne passe à `APPROVED`. Une nouvelle tentative de la même approbation (Step Functions relance la tâche) réutilise l'enregistrement écrit par la première. Un `runId` qui a déjà un enregistrement d'une autre exécution ou d'un autre approbateur est refusé.
-| Opération | Qui | Application |
+
+Exemple de rôle de la personne qui lance. Il refuse explicitement l'approbation et la lecture du jeton.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "StartArchiveRuns",
+      "Effect": "Allow",
+      "Action": "states:StartExecution",
+      "Resource": ["<ArchiveStateMachineArn>", "<RestoreStateMachineArn>"]
+    },
+    {
+      "Sid": "NeverApproveOrReadTheToken",
+      "Effect": "Deny",
+      "Action": ["states:SendTaskSuccess", "states:SendTaskFailure", "states:GetExecutionHistory"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "NeverReadApprovalTokens",
+      "Effect": "Deny",
+      "Action": "ssm:GetParameter",
+      "Resource": "arn:aws:ssm:<region>:<account>:parameter/<stack>/approvals/*"
+    }
+  ]
+}
+```
+
+N'attribuez pas en même temps le rôle d'approbateur et le rôle de personne qui lance à la même personne. Dans une organisation où une même personne peut utiliser les deux rôles, cette séparation ne peut être maintenue que par l'organisation du travail (séparation de la demande et de l'approbation).
+
+## Détection de la falsification des enregistrements d'approbation
+
+Le registre et le manifeste sont des données que peut modifier tout principal autorisé à écrire dans la table ou le compartiment. Si l'on pouvait réécrire qui a approuvé ou quelles sont les sommes de contrôle d'un fichier, la fonction `delete` se conformerait à cette réécriture. Avec `ApprovalSigning=true` (par défaut), chaque approbation acceptée est signée avec une clé asymétrique AWS KMS, chaînée à la signature précédente, et la fonction `delete` vérifie cette signature avant de supprimer. La conception prolonge deux mécanismes publics. La [validation de l'intégrité des fichiers journaux CloudTrail](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-validation-intro.html) signe un fichier de condensat toutes les heures, et cette signature contient celle du condensat précédent ([validation personnalisée](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-custom-validation.html)). Pour la [signature asymétrique d'AWS KMS](https://aws.amazon.com/blogs/security/digital-signing-asymmetric-keys-aws-kms/), la stratégie de la clé détermine qui peut signer, et les appels à [Verify](https://docs.aws.amazon.com/kms/latest/APIReference/API_Verify.html) sont enregistrés dans CloudTrail. Ce mécanisme détecte les modifications ; il ne les empêche pas. Ce pattern n'utilise aucun réglage de conservation tel que S3 Object Lock.
+
+### Contenu signé, principal qui signe et principal qui vérifie
+
+Quand elle accepte une approbation (après la vérification de l'approbateur et avant de passer un élément à `APPROVED`), la fonction `approval` construit une charge utile JSON normalisée (clés en ordre croissant, sans espaces, UTF-8, sans nombres à virgule flottante) et signe son SHA-256 avec la clé de la pile (`ECC_NIST_P256`, `ECDSA_SHA_256`). La charge utile contient `version`, `runId`, `executionArn`, `approver`, `requestedBy`, `approvedAt` (la même valeur que celle écrite dans le registre), `manifestKey`, `manifestSha256` (le SHA-256 des octets du manifeste enregistré), `items` (key, size, ETag, sha256 et crc64nvme tels qu'ils figurent dans le registre, triés par clé) et `prevSignature`. L'enregistrement `manifests/<runId>-approval-signed.json` contient la charge utile, `payloadSha256`, `signature` en base64, `keyId` et `signingAlgorithm`. Chaque élément du registre approuvé reçoit `approvalSigKey` et `approvalPayloadSha256`.
+
+`prevSignature` est la signature de la tête de la chaîne, c'est-à-dire de l'élément du registre `#CHAIN`/`head`. La tête est déplacée par une mise à jour conditionnelle sur la signature précédente : deux approbations simultanées ne peuvent donc pas désigner la même signature précédente. Celle qui perd lit la nouvelle tête et signe à nouveau, jusqu'à 10 fois ; si elle épuise ses tentatives, l'approbation échoue et rien ne passe à `APPROVED`. Une nouvelle tentative de la même approbation (Step Functions réessaie la tâche) ne réutilise, comme écrit par la première tentative, que l'enregistrement de la même exécution et du même approbateur. L'approbation d'une exécution qui fait un `resume` du même `runId` n'écrase pas l'enregistrement précédent : elle s'ajoute à la même chaîne comme enregistrement de l'itération suivante `manifests/<runId>/resume-<n>-approval-signed.json` (`n` à partir de 2 ; la limite est indiquée dans « Reprise après une suppression interrompue »). Comme `/` n'est pas autorisé dans `runId`, aucune autre exécution n'écrit à cette clé.
+
+| Opération | Principal | Mécanisme d'application |
 |---|---|---|
-| `kms:Sign` | Le rôle de la fonction `approval` uniquement | Politique de clé. L'instruction de la racine du compte énumère uniquement des actions d'administration et pas `kms:Sign` : une politique IAM ne peut donc accorder la signature à personne d'autre |
-| `kms:Verify`, `kms:GetPublicKey` | Le rôle de la fonction `delete` et, si défini, `AuditPrincipalArn` | Politique de clé et mêmes autorisations dans les politiques IAM des rôles |
-| Administration de la clé | La racine du compte (modification de la politique de clé, planification de la suppression) | CloudTrail journalise `PutKeyPolicy` et `ScheduleKeyDeletion` |
-Avant `DeleteObject` (après les contrôles de claim et de validité), la fonction `delete` lit l'enregistrement que nomme l'élément, recalcule le condensé à partir de `payload`, appelle `kms:Verify` avec l'identifiant de clé de la pile (et non le `keyId` du fichier, qui peut être modifié), puis compare l'élément du ledger avec l'entrée signée : `approvedBy`, `approvedAt`, l'ARN de l'exécution, `requestedBy`, taille, ETag et somme de contrôle. Un enregistrement absent, un `kms:Verify` en échec ou injoignable, ou toute différence renvoie `NOT_APPROVED` avec le statut `approval signature invalid`, et rien n'est supprimé. Avec `ApprovalSigning=false`, aucune clé n'est créée et les deux fonctions se comportent comme avant.
-Coût : une clé KMS asymétrique, une requête `Sign` par approbation et une requête `Verify` par fichier que `delete` doit supprimer (l'enregistrement vérifié est mis en cache au sein d'une invocation, et une invocation traite un fichier). Aucun prix n'est donné ici ; prenez-le sur la [page de tarification d'AWS KMS](https://aws.amazon.com/kms/pricing/) pour votre région et la date. Ce qui a été confirmé sur AWS figure dans [Résultats sur AWS](#résultats-sur-aws).
+| `kms:Sign` | Seulement le rôle de la fonction `approval` | Stratégie de clé. La déclaration de la racine du compte n'inclut ni `kms:Sign` ni `kms:CreateGrant`. Cependant, un principal autorisé à utiliser `kms:PutKeyPolicy` peut réécrire la stratégie de clé et s'autoriser à signer (ligne « Gestion de la clé » de ce tableau) |
+| `kms:Verify`, `kms:GetPublicKey` | Rôle de la fonction `delete`, rôle de la fonction `ingest` si l'ingestion est déployée (sans `kms:Sign`), et `AuditPrincipalArn` s'il est configuré | La stratégie de clé et la même autorisation dans la stratégie IAM du rôle |
+| Gestion de la clé | Racine du compte (y compris la modification de la stratégie de clé `kms:PutKeyPolicy` et la programmation de la suppression `kms:ScheduleKeyDeletion`) | CloudTrail enregistre `PutKeyPolicy` et `ScheduleKeyDeletion` |
+
+Avant `DeleteObject` (après la vérification du claim et de la durée de validité), la fonction `delete` lit l'enregistrement que l'élément désigne, recalcule le condensat à partir de `payload`, appelle `kms:Verify` avec l'ID de clé de la pile (elle n'utilise pas `keyId` du fichier, qui peut être réécrit), puis rapproche l'élément du registre de l'élément signé. Elle compare `approvedBy`, `approvedAt`, l'ARN de l'exécution, `requestedBy`, size, ETag et les sommes de contrôle. Si l'enregistrement est absent, si `kms:Verify` échoue (ou n'aboutit pas), ou si l'un des éléments diffère, elle renvoie `NOT_APPROVED` (status `approval signature invalid`) et ne supprime rien. Avec `ApprovalSigning=false`, aucune clé n'est créée, et les fonctions `delete` et `ingest` ne vérifient pas de signature.
+
+Coût : une clé KMS asymétrique, un `Sign` par approbation et un `Verify` par fichier que la fonction `delete` doit supprimer (l'enregistrement vérifié est mis en cache au sein d'un appel, et un appel traite un fichier). Les tarifs ne sont pas écrits ici. Vérifiez la Région et la date, et prenez-les sur [Tarification d'AWS KMS](https://aws.amazon.com/kms/pricing/). Ce qui a été vérifié sur AWS figure dans « Résultats de la vérification des signatures d'approbation » du « Journal des mesures ».
+
+### Conservation de la clé de signature
+
+La clé de signature subsiste après la suppression de la pile (`DeletionPolicy: Retain`, `UpdateReplacePolicy: Retain`). C'est parce que, si la clé disparaissait, il deviendrait impossible de vérifier avec `kms:Verify` les enregistrements de signature restant dans le compartiment d'archivage. Il faut connaître les 4 points suivants.
+
+- Le coût mensuel de la clé subsiste. Selon la tarification d'AWS KMS, une clé coûte 1 dollar US par mois (calculé à l'heure, même tarif pour une clé asymétrique). Les requêtes de signature et de vérification sont facturées à part ([Tarification d'AWS KMS](https://aws.amazon.com/kms/pricing/), vérifié le 2026-12-08. Les tarifs changent : vérifiez la Région et la date). Une clé dont la suppression est programmée n'est pas facturée (même page)
+- L'alias (`alias/<stack>-approval-signing`) disparaît avec la pile. Avant de supprimer la pile, notez l'ID de clé de la sortie `ApprovalSigningKeyArn`. Après la suppression, cherchez dans la liste de `aws kms list-keys` la clé dont la description est `Signs the <stack> approval records`
+- La clé subsiste aussi lors d'une mise à jour qui passe `ApprovalSigning` à `false`. Selon AWS, `Retain` s'applique aussi quand une mise à jour de pile retire la ressource de la pile ([DeletionPolicy attribute](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/aws-attribute-deletionpolicy.html), vérifié le 2026-12-08). Je ne l'ai pas vérifié sur un environnement réel avec ce pattern
+- Quand elle devient inutile, programmez sa suppression avec `aws kms schedule-key-deletion --key-id <ID de clé>` une fois la durée de conservation des enregistrements d'approbation écoulée
+
+Juste après le déploiement, récupérez la clé publique et placez-la dans un lieu de conservation distinct du compartiment d'archivage (par exemple un compte d'audit). Avec la clé publique, vous pouvez vérifier avec `tools/verify_approval_chain.py --offline-public-key` même après la disparition de la clé.
+
+```bash
+aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey --output text > approval-key.b64
+```
+
 ### Exécution de l'outil d'audit
-`tools/verify_approval_chain.py` liste tous les `*-approval-signed.json`, les trie par `approvedAt`, vérifie chaque signature, contrôle que chaque `prevSignature` est égale à la signature de l'enregistrement précédent et que la dernière signature est égale à la tête de chaîne du ledger, puis recalcule `manifestSha256` à partir du manifeste stocké actuellement. Il affiche une ligne `OK` ou `BREAK` par enregistrement et se termine avec le code 1 en cas de rupture. Il exige `s3:GetObject` et `s3:ListBucket` sur le bucket d'archive, `dynamodb:GetItem` sur le ledger et `kms:Verify` (inutile avec `--offline-public-key`).
+
+`tools/verify_approval_chain.py` énumère tous les `*-approval-signed.json` et les clés des itérations de `resume` (`<runId>/resume-<n>-approval-signed.json`), les trie par `approvedAt`, vérifie chaque signature, vérifie que chaque `prevSignature` est égal à la signature de l'enregistrement précédent et que la dernière signature est égale à la tête de la chaîne du registre, puis recalcule `manifestSha256` à partir du manifeste actuellement enregistré. Il affiche une ligne `OK` ou `BREAK` par enregistrement et se termine avec le code 1 si un seul est rompu. Il exige `s3:GetObject` et `s3:ListBucket` sur le compartiment d'archivage, `dynamodb:GetItem` sur le registre et `kms:Verify` (inutile avec `--offline-public-key`).
+
 ```bash
 python3 tools/verify_approval_chain.py \
   --bucket <ArchiveBucketName> --table <LedgerTableName> --key-id alias/<stack>-approval-signing
@@ -295,79 +774,661 @@ aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey
 python3 tools/verify_approval_chain.py \
   --bucket <ArchiveBucketName> --table <LedgerTableName> --offline-public-key approval-key.b64
 ```
+
 ### Rapprochement avec CloudTrail
-La signature couvre le ledger et le manifeste, pas les personnes. Ces contrôles relient les enregistrements à ce que CloudTrail a vu :
-1. Utilisez un trail qui journalise l'événement de gestion `SendTaskSuccess` et les événements de données S3 de l'Access Point, avec la validation de l'intégrité des fichiers journaux activée.
+
+La signature protège le registre et le manifeste, pas les personnes. Les rapprochements suivants relient les enregistrements à ce que CloudTrail a observé.
+1. Utilisez un journal de suivi qui enregistre les événements de gestion `SendTaskSuccess` et les événements de données S3 de l'Access Point, et activez la validation de l'intégrité des fichiers journaux.
 2. Exécutez régulièrement `aws cloudtrail validate-logs --trail-arn <trail> --start-time <t>`.
-3. Comparez `approvedBy` du ledger à la `userIdentity` de l'événement `SendTaskSuccess` de la même exécution.
-4. Comparez le nombre d'éléments `DELETED` aux événements `DeleteObject` du rôle de la fonction `delete`, et les événements `kms:Sign` du rôle de la fonction `approval` au nombre d'enregistrements signés.
-### Ce qui reste non détecté
-- Une entité qui peut endosser le rôle de la fonction `approval` peut appeler `kms:Sign` et signer un nouvel enregistrement valide.
-- La suppression du compte entier retire ensemble les enregistrements, le ledger et la clé.
-- Une modification est trouvée à l'appel suivant de `delete` pour ce fichier ou à l'audit suivant, pas au moment où elle a lieu.
-- `approver` et `requestedBy` sont des valeurs déclarées par les appelants ; la signature les fige sans les prouver.
-- Si l'élément de tête de la chaîne du registre est supprimé, l'approbation suivante est acceptée et ses fichiers sont supprimés, car la fonction `delete` ne vérifie pas la continuité de la chaîne. Cet enregistrement a un `prevSignature` vide, et seul l'outil d'audit signale `BREAK`
-### Résultats sur AWS
-Environnement : ap-northeast-1, 2026-11-29, une pile avec `ApprovalSigning=true`, exécutions de 2 ou 3 fichiers de 256 KiB chacun, classe d'archivage S3 Glacier Flexible Retrieval, FSx for ONTAP S3 Access Points sur un volume NFS. Pour les cas refusés, la fonction `delete` a été appelée directement pendant que l'exécution qui avait approuvé tournait encore.
-| Vérification | Résultat |
-|---|---|
-| Exécution normale | Enregistrement signé écrit. `aws kms verify --message-type DIGEST` sur son `payloadSha256` a renvoyé `SignatureValid: true` ; un condensé entièrement nul a renvoyé `KMSInvalidSignatureException` |
-| `approvedBy` du registre modifié après l'approbation | `NOT_APPROVED` (`approval signature invalid`) ; le fichier est resté sur le volume |
-| Taille d'un élément de l'enregistrement signé augmentée de 1 | Même refus ; le fichier est resté |
-| Enregistrement signé supprimé | Même refus. Après remise en place de l'enregistrement, le même fichier a été supprimé |
-| Outil d'audit, `--key-id` et `--offline-public-key` | `OK` pour une chaîne de 6 enregistrements. Avec l'enregistrement du milieu modifié : `BREAK` (`payloadSha256 does not match the payload`) et code de sortie 1 ; les voisins `OK` |
-| CloudTrail | 6 événements `SendTaskSuccess`, tous de l'approbateur, concordant avec `approvedBy`. 6 événements `kms:Sign` du rôle de la fonction `approval` pour 6 enregistrements signés. 8 événements de données `DeleteObject` du rôle de la fonction `delete` pour les 8 éléments `DELETED`, aucun pour les fichiers refusés. `validate-logs` a déclaré valides les fichiers de condensé et de journal du journal de suivi des événements de données |
-| Enregistrement signé d'une exécution remplacé par une copie de l'enregistrement valide d'une autre exécution | L'outil d'audit a signalé `BREAK` (`prevSignature` n'est pas la signature de l'enregistrement précédent ; la tête de chaîne diffère) et le code de sortie 1. La restauration de la version précédente de l'objet l'a ramené à `OK` |
-| Élément de tête de la chaîne du registre supprimé | L'outil d'audit a signalé `BREAK` (pas d'élément de tête de chaîne) et le code de sortie 1 |
-| Approbation suivante après cette suppression | Acceptée, et ses fichiers ont été supprimés (la fonction `delete` ne vérifie pas la continuité de la chaîne). L'enregistrement avait un `prevSignature` vide et l'outil d'audit a signalé `BREAK` pour lui |
-Les événements `kms:Sign` et `SendTaskSuccess` ont été lus dans l'historique des événements CloudTrail, car le journal de suivi des événements de gestion de ce compte avait la validation d'intégrité des fichiers journaux désactivée. L'étape 1 du rapprochement exige qu'elle soit activée.
-Couvert seulement par les tests unitaires (moto) : modifications de `approvedAt`, de la taille, de l'ETag ou de la somme de contrôle dans le registre, une signature faite avec une autre clé, `kms:Verify` en échec ou injoignable, `ApprovalSigning=false`, des approbations simultanées et un enregistrement du milieu ou le dernier retiré. Non testé : la limitation de `kms:Verify` et les exécutions de plus de 3 fichiers. Les trois dernières lignes du tableau ci-dessus ont été vérifiées du 2026-11-29 au 2026-11-30 (UTC) dans le même environnement.
-## Réapplication des attributs
-À la fin d'une restauration, `manifests/<runId>-reapply.sh` est écrit. Exécutez-le en tant que root sur un hôte qui monte le volume en NFS.
-```bash
-MOUNT_ROOT=/mnt/<volume> sh reapply.sh
-```
-Le script ne contient que `chown`, `chmod` et `touch -d`. Les valeurs du registre sont contrôlées selon des formats stricts, et chaque clé devient un seul mot du shell grâce au guillemetage. Une valeur qui ne correspond pas devient un commentaire et n'est pas exécutée. On n'a pas vérifié si l'API REST d'ONTAP peut définir le propriétaire, le groupe, le mode et la date de modification ; cette voie n'est donc pas implémentée.
-## Déploiement
-### Prérequis
-- L'alias et l'ARN de l'Access Point (IAM exige les deux formes ; une politique avec l'alias seul peut se déployer et être refusée à l'exécution)
-- Une politique d'Access Point. Cette pile ne crée pas l'Access Point (elle reçoit un Access Point existant en paramètre) et ne gère pas sa politique ; attachez-la après le déploiement comme indiqué ci-dessous. Même sans elle, cela a fonctionné dans le même compte avec les seuls rôles IAM de la pile (voir « Comportements confirmés lors des exécutions de bout en bout »). La politique est une restriction supplémentaire ; attachez-la pour appliquer le moindre privilège
-- Un nom pour le compartiment d'archive (la pile le crée : `DeletionPolicy: Retain`, Block Public Access, SSE-S3 par défaut, KMS facultatif, notifications EventBridge activées, TLS obligatoire)
-- Seulement pour `selection=ATIME` et la capture des attributs : un VPC, des sous-réseaux, le secret contenant les identifiants ONTAP, le point de terminaison de gestion, l'UUID du volume et `OntapVerifySsl`. Le certificat du point de terminaison de gestion de FSx for ONTAP n'est pas signé par une autorité publique ; la valeur par défaut est donc `false` (pas de vérification). Dans ce mode, les identifiants ONTAP sont envoyés sur une connexion dont l'homologue n'est pas authentifié (le chemin reste dans le VPC). Avec `true`, la vérification échoue et l'exécution s'arrête à la sélection (observé sur un système réel). La fonction Lambda du VPC a besoin d'une route vers Secrets Manager et S3 (points de terminaison de VPC ou NAT)
-- Seulement pour les fichiers de plus de 5 GiB : une image dans ECR. L'Access Point est d'origine Internet : les sous-réseaux de Fargate ont donc besoin d'une passerelle NAT ou d'une adresse IP publique
-- Un abonnement de notification confirmé. Un abonnement e-mail SNS ne fait rien tant que le destinataire n'a pas cliqué sur le lien de confirmation ; sans cela, personne ne voit la demande d'approbation
-- Uniquement pour l'ingestion : le nom du bucket à usage général source (paramètre `IngestSourceBucketName`). L'IAM de la pile se limite à la lecture et aux demandes de restauration sur ce bucket. Un bucket source en SSE-KMS exige d'ajouter `kms:Decrypt` aux rôles d'ingestion, ce que ce modèle n'ajoute pas
-### Étapes
-```bash
-cd solutions/data-lifecycle/archive-verify-delete
-cp samconfig.toml.example samconfig.toml   # replace every <PLACEHOLDER>
-sam build && sam deploy
-```
-Après le déploiement, attachez la politique de l'Access Point. Le script génère, à partir des ARN de rôles des sorties de la pile, une politique qui accorde `s3:DeleteObject` au seul rôle de la fonction `delete` et `s3:PutObject` aux seuls rôles de restauration. Lorsque l'ingestion est déployée, les deux rôles d'ingestion des sorties sont inclus aussi (la fonction lit et liste, la machine d'états écrit).
+3. Comparez `approvedBy` du registre avec `userIdentity` de l'événement `SendTaskSuccess` de la même exécution.
+4. Comparez les deux paires suivantes. Le nombre d'éléments `DELETED` du registre et le nombre d'événements `DeleteObject` du rôle de la fonction `delete`. Le nombre d'enregistrements signés et le nombre d'événements `kms:Sign` du rôle de la fonction `approval`
+
+### En cas d'échec de la vérification de signature
+
+Quand `kms:Verify`, la lecture de l'enregistrement de signature ou `states:DescribeExecution` échouent temporairement (limitation de débit, 5xx), la fonction ne tente pas la suppression et réessaie (à partir de 10 secondes, en doublant, 5 fois au maximum). Les fichiers dont les tentatives sont épuisées restent `APPROVED` et `FilesStuckDeletingAlarm` se déclenche. Cela se distingue de `NOT_APPROVED` (status `approval signature invalid`) quand la signature ne correspond pas (enregistrement absent, ou réécrit). Dans ce dernier cas, l'élément est marqué `approvalCheck=INVALID`, il est compté dans `approvalSignatureInvalid` du fichier de résultat et dans la métrique `ApprovalSignatureInvalid`, et `ApprovalSignatureInvalidAlarm` se déclenche. Quand cette alarme se déclenche, exécutez `tools/verify_approval_chain.py` avant `resume`.
+
+### Ce qui n'est pas détecté
+
+- Un principal qui peut agir avec le rôle de la fonction `approval` peut appeler `kms:Sign` et signer un nouvel enregistrement valide.
+- Si le compte entier est supprimé, les enregistrements, le registre et la clé disparaissent ensemble.
+- Une modification n'est découverte qu'à l'appel suivant de `delete` pour ce fichier ou à l'audit suivant, pas au moment de la modification.
+- `approver` et `requestedBy` sont des valeurs déclarées par l'appelant. La signature fige ces valeurs mais ne prouve pas qu'elles sont exactes.
+- Si l'élément en tête de la chaîne du registre est supprimé, l'approbation suivante est acceptée et le fichier est supprimé, car la fonction `delete` ne vérifie pas que la chaîne se poursuit. Le `prevSignature` de cet enregistrement est vide, et seul l'outil d'audit signale `BREAK`
+- La signature d'approbation ne fige pas l'existence de la copie. L'existence et la vérification de la copie sont contrôlées par la vérification juste avant la suppression (étape 8 de « Flux de traitement »)
+- Avec `EnableArchiveVersioning=false` (par défaut), un enregistrement de signature écrasé ou supprimé ne peut pas être récupéré depuis le compartiment d'archivage. Si vous devez pouvoir récupérer les enregistrements après une détection de signature, activez le versionnement
+
+## Exploitation et mise en production
+
+### Stratégie d'Access Point à attacher après le déploiement
+
+Cette pile ne crée pas d'Access Point (elle reçoit un Access Point existant par paramètre) et ne gère pas non plus sa stratégie. Vous attachez la stratégie après le déploiement. À partir des ARN de rôles des sorties de la pile, le script produit une stratégie qui n'autorise `s3:DeleteObject` qu'au rôle de la fonction `delete` et `s3:PutObject` qu'au rôle de la restauration. Si vous avez déployé l'ingestion, les deux rôles d'ingestion qui figurent dans les sorties sont aussi inclus (la fonction pour la lecture et le listage, la machine d'état pour l'écriture).
+
+Dans le même compte, j'ai confirmé que l'exécution réussit avec les seuls rôles IAM de la pile, sans stratégie (« Comportements confirmés par les exécutions de bout en bout »). Cette stratégie n'est donc pas indispensable au fonctionnement : c'est une restriction supplémentaire qui réduit les autorisations. Toutefois, une stratégie qui ne contient que des Allow ne refuse pas les opérations (autorisées côté IAM) des autres principaux qui n'y figurent pas. Je n'ai pas mesuré si un autre rôle du même compte (par exemple un rôle avec `s3:*`) peut faire `DeleteObject` via l'Access Point. En production, limitez les principaux qui peuvent utiliser l'Access Point avec des stratégies IAM, des stratégies de contrôle de service et la stratégie de l'Access Point.
+
 ```bash
 aws cloudformation describe-stacks --stack-name <stack> --query 'Stacks[0].Outputs' > outputs.json
 python3 tools/render_access_point_policy.py --outputs outputs.json \
   --access-point-arn arn:aws:s3:<region>:<account>:accesspoint/<name> > ap-policy.json
 aws s3control put-access-point-policy --account-id <account> --name <name> --policy file://ap-policy.json
-aws sns list-subscriptions-by-topic --topic-arn <NotificationTopicArn> \
-  --query 'Subscriptions[].SubscriptionArn'   # no PendingConfirmation left
 ```
-Si l'Access Point a déjà une politique, cette commande la remplace ; fusionnez d'abord les instructions existantes.
-Pour utiliser Fargate, construisez l'image depuis la racine du dépôt, poussez-la dans votre propre dépôt ECR et indiquez-la dans `FargateImageUri`.
+
+Si l'Access Point a déjà une stratégie, elle est écrasée. Fusionnez-la avec les déclarations existantes avant de l'attacher. Quand vous commencez à utiliser l'ingestion (quand vous renseignez `IngestSourceBucketName`), régénérez la stratégie et attachez-la afin d'inclure les rôles d'ingestion.
+
+### Image Fargate
+
+Vous ne construisez l'image Fargate que si vous traitez des fichiers de plus de 5 GiB. Construisez-la à la racine du dépôt, poussez-la vers votre propre dépôt ECR et indiquez-la dans `FargateImageUri`. Si vous êtes dans le répertoire du pattern (là où mène le `cd` de l'étape 1), revenez d'abord à la racine avant d'exécuter les commandes.
+
 ```bash
+cd <racine du dépôt>
 docker build --platform linux/arm64 \
   -f solutions/data-lifecycle/archive-verify-delete/fargate/Dockerfile -t <ecr-repo>:<tag> .
+aws ecr describe-images --repository-name <dépôt> --image-ids imageTag=<tag> \
+  --query 'imageDetails[0].imageDigest' --output text   # après le push, obtenir le condensat
 ```
-Lancez d'abord avec une entrée qui omet `dryRun` (donc `true`).
+
+La tâche de cette image écrit dans le registre les sommes de contrôle des fichiers de plus de 5 GiB, et les valeurs écrites fondent la suppression. Respectez les points suivants.
+
+- Pour `FargateImageUri`, je recommande la forme `<URI du dépôt>@sha256:<condensat>`. Une étiquette peut être réaffectée à une autre image. Si vous indiquez une étiquette, rendez les étiquettes du dépôt ECR immuables. Le modèle n'accepte qu'une référence avec étiquette ou condensat
+- L'image de base du Dockerfile est figée par son condensat, et les dépendances Python, y compris transitives, sont figées par version et par hachage (`pip install --require-hashes --no-deps`). La procédure de mise à jour figure dans les commentaires en tête de `fargate/Dockerfile` et de `fargate/requirements.txt`
+- Lors d'une mise à jour de l'image de base, d'une mise à jour des dépendances ou d'une modification de `shared/archive_verify/`, reconstruisez et poussez l'image, puis mettez à jour `FargateImageUri`
+
+### Prérequis de déploiement et d'exploitation
+
+Le tableau suivant liste les conditions, côté AWS, qui doivent être remplies pour que ce pattern fonctionne. Il sert aussi de liste de vérification quand vous modifiez le modèle ou migrez vers un autre mécanisme. La colonne « Traitement dans le pattern » indique comment ce pattern satisfait chaque condition.
+
+| # | Condition | Symptôme si elle n'est pas remplie | Traitement dans le pattern |
+|---|---|---|---|
+| 1 | Avec `selection=ATIME`, le rôle de la machine d'état d'archivage peut appeler la fonction de l'API REST ONTAP | Échec à l'étape de sélection | Attacher `lambda:InvokeFunction` au rôle |
+| 2 | La fonction de l'API REST ONTAP peut gérer le certificat du point de terminaison de gestion de FSx for ONTAP. Ce certificat n'est pas signé par une autorité de certification publique | Si la vérification TLS est toujours activée, échec avec `CERTIFICATE_VERIFY_FAILED` | Paramètre `OntapVerifySsl` (`false` par défaut). Tant qu'il vaut `false`, les identifiants ONTAP sont envoyés sur une connexion qui n'authentifie pas l'interlocuteur (le chemin reste dans le VPC) |
+| 3 | Une demande de récupération en double est traitée comme une récupération en cours. La demande en double donne HTTP 409 `RestoreAlreadyInProgress`, que l'intégration SDK de Step Functions renvoie sous la forme `S3.S3Exception` | Un `Catch` qui désigne `S3.RestoreAlreadyInProgressException` ne correspond pas, et le fichier passe en échec | Intercepter `S3.S3Exception` et passer à l'attente de la fin |
+| 4 | Le rôle de la machine d'état peut configurer la destination des journaux | Le déploiement échoue avec `The state machine IAM Role is not authorized to access the Log Destination` | Attacher `logs:CreateLogDelivery`, etc., au rôle |
+| 5 | Les fonctions `delete` et `restore` ont `s3:ListBucket`. Pour un principal qui ne l'a pas, `HeadObject` sur une clé inexistante renvoie 403 au lieu de 404 | Les nouvelles tentatives après suppression et `reconcile` échouent avec 403 | Autoriser `s3:ListBucket` à la fois dans IAM et dans la stratégie de l'Access Point |
+| 6 | Une alarme CloudWatch peut publier dans une rubrique chiffrée par KMS. La stratégie de la clé et celle de la rubrique doivent toutes deux autoriser `cloudwatch.amazonaws.com` | La notification de l'alarme échoue avec `CloudWatch Alarms is not authorized to perform: SNS:Publish` | Mettre une déclaration dans les stratégies de la clé et de la rubrique |
+| 7 | Le rôle de la machine d'état a `events:PutRule`, etc., nécessaires à l'état `ecs:runTask.sync`. Même sans Fargate (`FargateImageUri` vide), la définition contient cet état et il est contrôlé à la création | Le déploiement échoue avec `is not authorized to create managed-rule` | Placer l'autorisation en dehors de la condition `UseFargate` |
+| 8 | Pour l'Access Point d'un SVM joint à Active Directory, les opérations sur les données atteignent les contrôleurs de domaine AD | Si les contrôleurs de domaine sont injoignables, à partir d'environ 3 à 5 minutes, `ListObjectsV2`, `GetObject` et `PutObject` vers l'Access Point échouent avec `InvalidBucketState` ("The request is not valid for the current state of the bucket") au lieu de `AccessDenied`, et `HeadBucket` renvoie alternativement un succès et `409 Conflict` (ONTAP 9.19.1P4D1, observé 2 fois). Après avoir rétabli la règle, la situation est revenue à la normale en moins de 5 minutes | Ce pattern n'a pas de traitement dédié. Conservez le chemin (groupe de sécurité) vers les contrôleurs de domaine. Un `HeadBucket` réussi n'est pas une preuve de joignabilité |
+
+### Points à vérifier avant la mise en production
+
+Le tableau suivant liste, dans l'ordre, les points à vérifier avant d'utiliser `dryRun=false` sur un volume de production. Remplacez les noms de paramètres, `<stack>`, `<runId>`, etc. dans les commandes par les valeurs de votre environnement. Les résultats attendus marqués « non mesuré » sont des valeurs que ce pattern n'a pas mesurées. Vérifiez-les avant de continuer.
+
+#### Connexion et autorisations
+
+| Point | Comment vérifier | Résultat attendu | Que faire en cas d'échec |
+|---|---|---|---|
+| `NetworkOrigin` et état de l'Access Point | `aws fsx describe-s3-access-point-attachments --query 'S3AccessPointAttachments[].{Name:Name,Lifecycle:Lifecycle,Vpc:S3AccessPoint.VpcConfiguration.VpcId}'` | `Lifecycle` de l'Access Point concerné est `AVAILABLE` et `Vpc` est `null` (origine Internet). Avec une origine VPC, les fonctions Lambda et Step Functions qui appellent depuis l'extérieur du VPC ne l'atteignent pas (d'après la documentation AWS. Exécution de ce pattern non mesurée. Raison : hors périmètre) | `NetworkOrigin` ne peut pas être modifié après la création. Créez un Access Point d'origine Internet et remplacez `AccessPointAlias` et `AccessPointArn` |
+| Utilisateur du système de fichiers de l'Access Point | `aws fsx describe-s3-access-point-attachments --query 'S3AccessPointAttachments[].{Name:Name,Identity:OntapConfiguration.FileSystemIdentity}'`. Lisez `Type` de `Identity` (`UNIX` ou `WINDOWS`) et `Name` de `UnixUser` ou `WindowsUser` | Le choix entre root UNIX, utilisateur autre que root et utilisateur Windows est arrêté dans [Utilisateur du système de fichiers de l'Access Point](#utilisateur-du-système-de-fichiers-de-laccess-point). Avec un utilisateur autre que root, les fichiers qu'il ne peut pas supprimer restent `DELETING` (mesure : `pcuser` dans « Journal des mesures ») | L'utilisateur ne peut pas être modifié après la création. Recréez l'Access Point |
+| La stratégie de l'Access Point arrête-t-elle les autres principaux ? | Après avoir attaché la stratégie, avec un rôle du même compte autre que celui de cette pile (avec `s3:*`), exécutez `aws s3api delete-object --bucket <AccessPointAlias> --key <clé de test>` sur un fichier de test (pas sur un fichier de production) | `AccessDenied` (non mesuré. Raison : temps. Le « Journal des mesures » va jusqu'à « passe sans stratégie ») | En cas de succès, une stratégie qui ne contient que des Allow n'arrête pas les autres principaux. Ajoutez une déclaration `Deny` (`aws:PrincipalArn` avec `ArnNotEquals`) et vérifiez à nouveau que cela passe avec les rôles de la pile et que `AccessDenied` est renvoyé avec un autre rôle |
+| Le rôle d'approbateur et le rôle de la personne qui lance sont séparés dans IAM | `aws iam simulate-principal-policy --policy-source-arn <rôle de la personne qui lance> --action-names states:SendTaskSuccess ssm:GetParameter --resource-arns '*'`, et sous la même forme `states:StartExecution` pour le rôle d'approbateur | `states:SendTaskSuccess` n'est pas autorisé pour le rôle de la personne qui lance. `states:StartExecution` n'est pas autorisé pour le rôle d'approbateur | Séparez les autorisations. Si ce n'est pas possible, dites aux approbateurs que `approver` et `requestedBy` sont des valeurs déclarées, et rapprochez-les ensuite des `userIdentity` de CloudTrail |
+| Autorisations des identifiants ONTAP | Vérifiez que l'utilisateur du secret n'est pas un administrateur mais un utilisateur d'un rôle REST qui n'autorise que la lecture seule des fichiers du volume concerné (`security login rest-role create -role <rôle> -api "/api/storage/volumes/<volume-uuid>/files" -access readonly -vserver <svm>`) | Un dry run avec `selection=ATIME` et `maxFiles` à 1 passe (le fonctionnement avec ce rôle n'a pas été mesuré. Raison : temps) | Si cela ne passe pas, lisez dans le journal de `ontap_rest` l'API refusée et déterminez le minimum à ajouter au rôle. Si vous décidez d'utiliser un utilisateur administrateur, présentez la raison et la portée aux approbateurs |
+| Vérification du certificat du point de terminaison de gestion ONTAP | Lisez la valeur de `OntapVerifySsl`. Si elle vaut `false`, vérifiez la destination sortante de `OntapRestSecurityGroup` | Tant qu'elle vaut `false`, le trafic sortant n'est que le port 443 du point de terminaison de gestion ONTAP et les chemins vers les services AWS. La configuration qui vérifie le certificat (`true`) n'est pas utilisable avec le déploiement actuel (la fonction lit le certificat de la variable d'environnement `ONTAP_CA_CERT_PATH`, mais le modèle n'a pas de réglage pour le lui transmettre. Non mesuré. Raison : techniquement non entamé) | Restreignez le trafic sortant. Si la vérification est nécessaire, ajoutez une modification qui transmet le certificat à la fonction, et vérifiez d'abord que cela passe avec le certificat de FSx for ONTAP |
+| Autorisation du trafic entrant vers le point de terminaison de gestion ONTAP | Obtenez l'ID avec `aws cloudformation describe-stack-resources --stack-name <stack> --logical-resource-id OntapRestSecurityGroup --query 'StackResources[0].PhysicalResourceId'`, et vérifiez que les règles entrantes du groupe de sécurité des interfaces réseau de FSx for ONTAP comportent le port 443 depuis cet ID | La règle entrante existe. Un dry run avec `selection=ATIME` (`maxFiles` à 1) passe | Ajoutez la règle. Tant que cela échoue par expiration, ne relancez pas en boucle (n'augmentez pas le nombre d'échecs d'authentification côté ONTAP) |
+| Chemin réseau | Comme dans [Prérequis réseau](#prérequis-réseau), vérifiez ce qu'atteignent `ontap_rest` et Fargate. Vérifiez que `ontap_rest` n'est pas placé dans un sous-réseau public | Un dry run avec `selection=ATIME` et `maxFiles` à 1, et un dry run qui comprend un fichier de plus de 5 GiB, passent | Ajoutez un chemin (NAT ou point de terminaison de VPC). Une Lambda dans un sous-réseau public ne peut pas sortir |
+
+#### Approbation, suppression et restauration
+
+| Point | Comment vérifier | Résultat attendu | Que faire en cas d'échec |
+|---|---|---|---|
+| Entrées de la première exécution | Écrivez `storageClass` dans l'entrée. Mettez `maxFiles` à 20. N'écrivez pas `dryRun` | `aws s3api head-object --bucket <ArchiveBucketName> --key <archiveKey> --query StorageClass` sur l'objet `archiveKey` du registre correspond à la classe choisie | Si la copie est allée dans une autre classe, la facturation de la durée de stockage minimale subsiste pour cette copie. Supprimez-la et recommencez avec un nouveau `runId` |
+| Abonnement aux e-mails de notification | `aws sns list-subscriptions-by-topic --topic-arn <NotificationTopicArn> --query 'Subscriptions[].SubscriptionArn'` | Pas de `PendingConfirmation`. L'e-mail de demande d'approbation du dry run arrive | Cliquez sur le lien de confirmation de l'abonnement. S'il n'arrive pas, vérifiez le tri anti-spam et que l'adresse est une adresse partagée |
+| Réglage de l'alarme d'attente d'approbation | `aws cloudformation describe-stacks --stack-name <stack> --query "Stacks[0].Parameters[?starts_with(ParameterKey, 'Approval')].[ParameterKey,ParameterValue]"` | `ApprovalAlarmHours` est inférieur à `ApprovalTimeoutHours` (24 et 72 par défaut) | Si `ApprovalAlarmHours` est supérieur ou égal à `ApprovalTimeoutHours`, l'alarme ne se déclenche pas avant que l'attente d'approbation se termine par expiration. Diminuez `ApprovalAlarmHours` et mettez à jour |
+| Refus de l'auto-approbation | Approuvez avec le même principal que la personne qui lance (`send-task-success`) | `APPROVAL_REFUSED`, et aucun élément ne passe à `DELETED` | Vérifiez que `RequireSeparateApprover` vaut `true` |
+| Modification pendant l'attente d'approbation | Pas avec un dry run : sur un volume de test, modifiez un fichier par NFS avant l'approbation | Après l'approbation, ce fichier reste `CHANGED` | Vérifiez `etag` et `size` du registre et lisez le journal de la fonction `delete` |
+| Parcours de restauration de bout en bout | Supprimez un petit fichier et exécutez `restore` | `RESTORE_VERIFIED`, et `reapply.sh` est écrit. La durée est proche de la mesure pour la classe et le `tier` choisis (section sur la restauration) | Vérifiez le réglage de l'attente de la restauration dans [Intervalle d'attente de la restauration](#intervalle-dattente-de-la-restauration) |
+| Vérification des signatures et conservation de la clé publique | `python3 tools/verify_approval_chain.py --bucket <ArchiveBucketName> --table <LedgerTableName> --key-id alias/<stack>-approval-signing`, `aws kms get-public-key --key-id alias/<stack>-approval-signing --query PublicKey --output text > approval-key.b64` | Tous les enregistrements sont `OK`. Le fichier de clé publique est conservé en dehors de la pile | `BREAK` signifie que le registre ou un enregistrement a été réécrit. Voir « Soupçon de fuite des identifiants d'un approbateur ou d'une personne qui lance » dans [Traitement des incidents](#traitement-des-incidents) |
+
+#### Surveillance et arrêt
+
+| Point | Comment vérifier | Résultat attendu | Que faire en cas d'échec |
+|---|---|---|---|
+| Acheminement des alarmes | `aws cloudwatch describe-alarms --alarm-name-prefix <stack>- --query 'MetricAlarms[].[AlarmName,StateValue]' --output table`, et pour une alarme `aws cloudwatch set-alarm-state --alarm-name <nom de l'alarme> --state-value ALARM --state-reason drill` | Toutes sont `OK` ou `INSUFFICIENT_DATA`. Après `set-alarm-state`, l'e-mail de notification arrive (ce changement d'état dure jusqu'à la prochaine évaluation). Toutefois, tant qu'aucune exécution n'a eu lieu, il n'y a pas de données | Si l'e-mail n'arrive pas, vérifiez l'abonnement de la rubrique, la stratégie de la rubrique et la stratégie de la clé (`cloudwatch.amazonaws.com`) |
+| Fonctionnement de `watchdog` | `aws cloudwatch get-metric-statistics --namespace FSxN-S3AP-Patterns --metric-name ApprovalPendingHours --dimensions Name=FunctionName,Value=archive-verify-delete Name=Environment,Value=<stack> Name=UseCase,Value=archive-verify-delete --start-time <UTC d'il y a 3 heures> --end-time <UTC actuel> --period 900 --statistics SampleCount` | Au moins un point de données toutes les 15 minutes | Vérifiez le journal de `/aws/lambda/<stack>-watchdog` et la règle de planification |
+| Exercice d'arrêt | Sur un volume de test, exécutez `aws stepfunctions stop-execution` après l'approbation, puis lisez l'état des exécutions enfants avec `aws stepfunctions list-map-runs --execution-arn <ARN de l'exécution parente>` | Consignez ce que deviennent les exécutions enfants quand le parent est arrêté (non mesuré. Raison : temps). Les éléments `APPROVED` restent et ne sont pas supprimés par le `claim` d'une autre exécution (« Journal des mesures ») | Si les exécutions enfants ne s'arrêtent pas, prévoyez une procédure qui y associe `aws lambda put-function-concurrency --function-name <stack>-delete --reserved-concurrent-executions 0`. Pour lever la limite : `aws lambda delete-function-concurrency --function-name <stack>-delete` |
+| Exercice de restauration du registre | Dans un environnement de vérification, contrôlez `aws dynamodb describe-continuous-backups --table-name <stack>-ledger --query 'ContinuousBackupsDescription.PointInTimeRecoveryDescription'`, puis exécutez `aws dynamodb restore-table-to-point-in-time --source-table-name <stack>-ledger --target-table-name <stack>-ledger-restore-check --use-latest-restorable-time` | `PointInTimeRecoveryStatus` est `ENABLED`. Une table portant un nouveau nom est créée (la restauration produit une nouvelle table) | Cet exercice sert à arrêter la procédure pour réécrire les éléments de la table restaurée vers la table d'origine. Après vérification, supprimez la table de vérification |
+
+#### Capacité, durée et coût
+
+| Point | Comment vérifier | Résultat attendu | Que faire en cas d'échec |
+|---|---|---|---|
+| Simultanéité de Lambda | `aws lambda get-account-settings --query 'AccountLimit'` | `UnreservedConcurrentExecutions` vaut plusieurs fois `MapConcurrency` | Si `Lambda.TooManyRequestsException` se prolonge, les éléments passent à `FAILED`. Diminuez `MapConcurrency` ou demandez une augmentation via Service Quotas |
+| `MapConcurrency` | Déterminez le point de départ avec [Choix du parallélisme](#choix-du-parallélisme), et pendant l'exécution observez `NetworkThroughputUtilization` de FSx for ONTAP et la latence des clients applicatifs | Le maximum d'utilisation est de 58 % ou moins, et le p99 des clients ne dépasse pas le double de sa valeur avant l'exécution | Diminuez `MapConcurrency` de 1 |
+| Intervalle d'interrogation de la restauration | Pour `RestoreMaxWaitHours`, un `RestorePollMinutes` égal ou supérieur à la valeur du tableau de [Intervalle d'attente de la restauration](#intervalle-dattente-de-la-restauration) | Égal ou supérieur à la valeur du tableau. Lisez le nombre réel d'événements d'une interrogation avec `aws stepfunctions get-execution-history --execution-arn <ARN de l'exécution enfant> --reverse-order --max-items 1 --query 'events[0].id'` après la première et la deuxième interrogation, et faites la différence | S'il dépasse 14, recalculez la valeur minimale du tableau |
+| Échelle et durée | Avec [Échelle et durée](#échelle-et-durée), estimez à partir du nombre d'éléments la durée et le coût des transitions d'état | Une exécution porte sur un nombre d'éléments que l'approbateur peut examiner, et tient dans la plage horaire prévue | Découpez avec `prefix`, fixez `maxFiles` et répétez |
+| Décision sur la durée de conservation | Décidez avec la personne qui gère les enregistrements de la durée de conservation du registre, de `manifests/`, des copies de dry run et des journaux | La durée décidée et la façon de supprimer après l'échéance sont documentées | Tant que ce n'est pas décidé, ne supprimez ni le registre ni `manifests/` |
+
+#### Modification et retrait
+
+| Point | Comment vérifier | Résultat attendu | Que faire en cas d'échec |
+|---|---|---|---|
+| Vérification du jeu de modifications avant une mise à jour | Dans la confirmation du jeu de modifications de `sam deploy` (`confirm_changeset = true`), lisez `aws cloudformation describe-change-set --change-set-name <nom> --stack-name <stack> --query "Changes[?ResourceChange.Replacement=='True'].ResourceChange.[LogicalResourceId,ResourceType]"` | Aucun remplacement du compartiment, de la table du registre ni de la clé KMS | S'il y a un remplacement, n'exécutez pas. Vérifiez [Paramètres à ne pas modifier après le déploiement](#paramètres-à-ne-pas-modifier-après-le-déploiement) |
+| Paramètres à ne pas modifier après le déploiement | [Paramètres à ne pas modifier après le déploiement](#paramètres-à-ne-pas-modifier-après-le-déploiement), et l'absence d'exécution en attente d'approbation (`aws stepfunctions list-executions --state-machine-arn <ArchiveStateMachineArn> --status-filter RUNNING`) | Aucune exécution en cours | Attendez la fin des exécutions. Pour les arrêter, voir [Traitement des incidents](#traitement-des-incidents) |
+| Conservation avant le retrait | La clé publique ([Conservation de la clé de signature](#conservation-de-la-clé-de-signature)), l'export du registre, une copie de `manifests/`, l'export de l'historique des exécutions Step Functions (non récupérable 90 jours après la fin) | Les fichiers exportés se trouvent en dehors de la pile | Conservez-les, puis exécutez `aws cloudformation delete-stack` |
+| Échéance du runtime Lambda | La date d'abandon prévue de `python3.13` est le 2029-06-30 ([documentation AWS](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html), vérifié le 2026-12-08. Il s'agit d'une date prévue, qui peut changer) | Un plan de mise à jour existe 6 mois avant l'échéance | Remplacez `Runtime` dans `template.yaml` par une version plus récente et faites passer `tests/` et un dry run |
+| Fenêtre de maintenance du système de fichiers | `aws fsx describe-file-systems --query 'FileSystems[].[FileSystemId,OntapConfiguration.WeeklyMaintenanceStartTime]'` | Ne chevauche pas la plage horaire d'exécution (le comportement en cas de chevauchement n'a pas été mesuré. Raison : impossible à provoquer volontairement) | Décalez la plage horaire |
+
+### Traitement des incidents
+
+Quand vous recevez une notification, restreignez d'abord la cause avec la colonne « Résultat visible », puis passez à la colonne « Que faire ». Une alarme revient à `OK` au bout d'environ 5 minutes à partir des métriques émises à la fin de l'exécution. Même quand elle revient à `OK`, l'état des fichiers n'a pas changé. La liste des alarmes figure dans « Measurement Method » de « Success Metrics ».
+
+
+| Symptôme ou alarme | Comment vérifier | Résultat visible | Que faire |
+|---|---|---|---|
+| Notification d'échec d'exécution (`ArchiveExecutionsFailedAlarm`, `RestoreExecutionsFailedAlarm`, e-mail de la règle EventBridge d'échec) | `aws stepfunctions list-executions --state-machine-arn <ArchiveStateMachineArn> --status-filter FAILED --max-items 5`, `aws stepfunctions get-execution-history --execution-arn <ARN de l'exécution> --reverse-order --max-items 20` | `error` et `cause` de l'`ExecutionFailed` final. Une exécution qui a échoué avant l'approbation n'a rien supprimé | Pour une erreur d'entrée (`runId` déjà utilisé, chaîne dans `dryRun`), corrigez et exécutez avec un nouveau `runId`. Pour une erreur d'autorisation, lisez le journal des fonctions comme `delete`, `/aws/lambda/<stack>-<nom de la fonction>`. Si l'échec a eu lieu après l'approbation, passez à la ligne « Suppression en attente » |
+| Alarme d'attente d'approbation (`ApprovalPendingAlarm`, `WatchdogHeartbeatAlarm`) | `aws ssm describe-parameters --parameter-filters Key=Path,Option=Recursive,Values=/<stack>/approvals --query 'Parameters[].[Name,LastModifiedDate]'`, `aws sns list-subscriptions-by-topic --topic-arn <NotificationTopicArn>` | Le `runId` en attente et le temps écoulé. Si l'abonnement est `PendingConfirmation`, l'e-mail n'est pas arrivé | Prévenez l'approbateur. S'il n'approuve pas, refusez (`aws stepfunctions send-task-failure`) ou attendez la fin par `ApprovalTimeoutHours`. Dans les deux cas, rien n'est supprimé. Pour `WatchdogHeartbeatAlarm`, vérifiez le journal de `/aws/lambda/<stack>-watchdog` et la règle de planification |
+| Suppression en attente (`FilesStuckDeletingAlarm`) | Lisez, avec la requête du registre (« Reprise après une suppression interrompue »), les éléments où `DELETING` et `APPROVED` restent | Les clés restantes et `status`. `stuckDeleting` et `notDeleted` du JSON de résultat | Lancez la machine d'état d'archivage avec le même `runId` en ajoutant `"resume": true` (« Reprise après une suppression interrompue »). `reconcile` remet de l'ordre, et pour les fichiers restants une nouvelle approbation est demandée |
+| Éléments non copiés par l'ingestion (`IngestFailedAlarm`, `IngestNotCopiedAlarm`) | `approvalExpired` et `notCopied` du JSON de résultat de l'ingestion (`manifests/<runId>-result.json`), et `reason` des éléments `FAILED` du registre | Les éléments dont l'approbation a expiré apparaissent dans `approvalExpired`, et `notCopiedReason` du registre est `APPROVAL_EXPIRED`. Ceux dont la signature ne correspond pas sont `NOT_APPROVED` (status `approval signature invalid`). Rien n'a été supprimé | Pour une approbation expirée, augmentez `ApprovalValidityHours` ou prenez `Standard` comme `tier` d'ingestion, et relancez l'ingestion (les frais de récupération sont déjà payés). Pour `FAILED`, lisez `reason` du registre et le journal de la fonction `ingest` |
+| Discordance de copie (`FilesMismatchAlarm`) | Lisez les éléments `MISMATCH` du registre et lisez la somme de contrôle de la copie avec `aws s3api head-object --bucket <ArchiveBucketName> --key <archiveKey> --checksum-mode ENABLED` | Le fichier d'origine n'est pas supprimé (`MISMATCH` est retiré de l'ensemble à supprimer). La valeur du registre et celle du compartiment diffèrent | Le même `runId` ne peut pas être réutilisé. Recherchez la cause (réécriture, échec du transfert) et recommencez avec un nouveau `runId`. Supprimez la copie discordante après avoir vérifié la durée de stockage minimale |
+| Discordance de restauration (`RestoreMismatchAlarm`) | Lisez les éléments `RESTORE_MISMATCH` du registre | La copie présente sur l'Access Point ne correspond pas au registre | Vérifiez que la copie du compartiment d'archivage est correcte, puis exécutez la restauration avec `"retryMismatched": true` (la copie discordante de l'Access Point est écrasée) |
+| Élément en échec (`FilesFailedAlarm`) | Lisez les éléments `FAILED` du registre, `reason` du registre et le journal de la fonction concernée | L'étape en échec (copie, calcul de hachage, suppression) et la raison. En cas de limitation, `Lambda.TooManyRequestsException` | Pour une limitation, diminuez `MapConcurrency`. Pour les autorisations, vérifiez le principal et l'opération de `AccessDenied`. Pour recommencer, utilisez un nouveau `runId` |
+| La restauration ne se termine pas | `aws s3api head-object --bucket <ArchiveBucketName> --key <archiveKey> --query Restore`, `restoreOutcome` du registre | `ongoing-request="true"` signifie que la récupération est en cours. `RESTORE_TIMEOUT` signifie que `RestoreMaxWaitHours` est dépassé | La durée de récupération dépend de la classe et du `tier` (mesures dans la section sur la restauration). Relancez la restauration pour les éléments qui ont dépassé (une demande de récupération en double est traitée comme une récupération en cours) |
+| Soupçon d'archivage par erreur (des fichiers non voulus ont été sélectionnés. Pas encore approuvé) | `aws stepfunctions list-executions --state-machine-arn <ArchiveStateMachineArn> --status-filter RUNNING` | Une exécution en attente d'approbation. Les fichiers ne sont pas supprimés | N'approuvez pas, refusez (`send-task-failure`). Les copies conservent la facturation de la durée de stockage minimale ; vérifiez avant de les supprimer |
+| Soupçon de suppression par erreur (des fichiers ont disparu après l'approbation) | `aws stepfunctions stop-execution --execution-arn <ARN de l'exécution parente> --cause "<motif>"`, `aws lambda put-function-concurrency --function-name <stack>-delete --reserved-concurrent-executions 0`. Lisez les éléments `DELETED` du registre | Après l'arrêt, les nouveaux appels de suppression sont refusés (la façon dont les exécutions enfants s'arrêtent n'est pas mesurée. Raison : temps. À vérifier avec l'exercice d'arrêt). Les éléments disparus ont une copie dans le compartiment d'archivage | Restaurez avec la machine d'état de restauration. Les durées d'attente, avec une mesure chacune, sont de 3 heures 10 minutes pour `Standard` de S3 Glacier Flexible Retrieval, 5 heures 28 minutes pour `Bulk` et environ 8 heures 21 minutes pour S3 Glacier Deep Archive (premier fichier). Une fois la cause confirmée, levez l'arrêt avec `aws lambda delete-function-concurrency --function-name <stack>-delete` |
+| Soupçon de fuite des identifiants d'un approbateur ou d'une personne qui lance | Rapprochez `userIdentity` de `SendTaskSuccess` (événement de gestion) et de `DeleteObject` (événement de données) dans CloudTrail avec `approvedBy` du registre. Exécutez `python3 tools/verify_approval_chain.py ...` | Les enregistrements d'approbation et CloudTrail concordent. `BREAK` signifie que le registre ou un enregistrement a été réécrit | Retirez dans IAM les autorisations du rôle soupçonné et supprimez le jeton en attente d'approbation avec `aws ssm delete-parameter --name /<stack>/approvals/<runId>` (l'exécution se termine par expiration et rien n'est supprimé). Conservez le registre et `manifests/` (ligne suivante) |
+| Registre corrompu ou perdu | `aws dynamodb describe-continuous-backups --table-name <stack>-ledger --query 'ContinuousBackupsDescription.PointInTimeRecoveryDescription'` | `ENABLED` et la plage restaurable (`EarliestRestorableDateTime`, `LatestRestorableDateTime`). Quand `RecoveryPeriodInDays` n'est pas précisé, la période restaurable est par défaut de 35 jours. Le modèle ne le précise pas ([Point-in-time backups for DynamoDB](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Point-in-time-recovery.html), vérifié le 2026-12-08) | Avec `aws dynamodb restore-table-to-point-in-time`, restaurez vers une table portant un nouveau nom. Pour la réécriture vers la table d'origine, suivez la procédure arrêtée lors de l'exercice de restauration du registre. Pendant la restauration, ne démarrez pas de nouvelle exécution |
+| L'API REST ONTAP est injoignable, ou l'authentification échoue | Journal de `/aws/lambda/<stack>-ontap-rest`, trafic sortant de `OntapRestSecurityGroup` et trafic entrant côté FSx for ONTAP | Quand cela échoue par expiration, la cause est le chemin réseau (groupe de sécurité, routage des sous-réseaux) entre la fonction `ontap_rest` et le point de terminaison de gestion ONTAP. Quand l'authentification échoue, la valeur du secret diffère du mot de passe de l'utilisateur d'administration ONTAP | Ne multipliez pas les échecs d'authentification (un utilisateur d'administration ONTAP peut être configuré pour être verrouillé après des échecs d'authentification répétés ; vérifiez le nombre de tentatives dans la documentation ONTAP). Corrigez la valeur, puis relancez avec `maxFiles` à 1 |
+| Une tâche Fargate ne se termine pas ou échoue | `aws ecs list-tasks --cluster <stack>-archive --desired-status RUNNING`, journal de `/ecs/<stack>-archive-task` | Quand la tâche dépasse `FargateTimeoutSeconds` (7 200 secondes par défaut), elle s'arrête avec `States.Timeout`, puis, après une nouvelle tentative, l'élément passe à `FAILED` | Vérifiez la récupération de l'image (ECR), le chemin réseau et le manque de mémoire (journal). Après correction, recommencez avec un nouveau `runId` |
+| Une opération vers l'Access Point échoue avec `InvalidBucketState` (SVM joint à AD) | Point 8 de [Prérequis de déploiement et d'exploitation](#prérequis-de-déploiement-et-dexploitation) | Absence de joignabilité des contrôleurs de domaine (symptôme mesuré) | Rétablissez la règle du groupe de sécurité. Un `HeadBucket` réussi n'est pas une preuve de joignabilité |
+| Conservation des traces (après un incident) | Résultat de la requête du registre, copie de `manifests/`, export de `aws stepfunctions get-execution-history`, `aws cloudwatch describe-alarm-history --alarm-name <nom de l'alarme> --history-item-type StateUpdate`, journaux des fonctions | Les fichiers exportés se trouvent en dehors de la pile. L'historique de Step Functions n'est plus récupérable 90 jours après la fin, et l'historique des alarmes 30 jours | À faire avant de supprimer la pile ou de modifier la durée de conservation des journaux |
+
+### Reprise après une suppression interrompue
+
+Il arrive que `DELETING` ou `APPROVED` reste dans le registre, par exemple parce qu'une fonction Lambda s'est arrêtée en cours de suppression ou que les nouvelles tentatives sont épuisées. Même quand l'alarme revient à `OK`, l'état des fichiers ne change pas. Quand vous recevez une notification, vérifiez avec la commande suivante si `DELETING` ou `APPROVED` reste dans le registre pour ce `runId` (`status` et `key` sont des mots réservés de DynamoDB, ils sont donc remplacés par `#s` et `#k` dans l'expression). En changeant les valeurs de `:a` et `:b`, vous pouvez aussi chercher des éléments comme `FAILED`.
+
+```bash
+aws dynamodb query --table-name <stack>-ledger \
+  --key-condition-expression 'runId = :r' \
+  --filter-expression '#s IN (:a, :b)' \
+  --expression-attribute-names '{"#s":"status","#k":"key"}' \
+  --expression-attribute-values '{":r":{"S":"<runId>"},":a":{"S":"DELETING"},":b":{"S":"APPROVED"}}' \
+  --projection-expression '#k, #s'
+```
+
+Vous pouvez aussi savoir s'il en reste par `COMPLETED_WITH_ERRORS`, `stuckDeleting` et `notDeleted` du résultat, et par `FilesStuckDeletingAlarm`. Si vous lancez la machine d'état d'archivage avec le même `runId` en ajoutant `"resume": true`, `reconcile` remet de l'ordre comme suit et demande une nouvelle approbation pour les fichiers restants.
+
+| Registre | Access Point | Résultat du nettoyage |
+|---|---|---|
+| `DELETING` | Le fichier n'existe pas | `DELETED` (la suppression était faite. `reconciled: true`) |
+| `DELETING`, `APPROVED` | Le fichier existe, ETag et taille identiques au registre | Remis à `VERIFIED`. Une nouvelle approbation est nécessaire pour supprimer |
+| `DELETING`, `APPROVED` | Le fichier existe, différent du registre | `CHANGED` |
+| L'un ou l'autre | L'exécution qui détient l'élément est encore en cours | On n'y touche pas |
+
 ```bash
 aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
-  --input '{"olderThanDays": 365, "prefix": "projects/", "maxFiles": 20, "excludePatterns": ["*.vmdk"]}'
+  --input '{"runId": "<runId>", "olderThanDays": 0, "resume": true, "dryRun": false, "requestedBy": "<your IAM principal ARN>"}'
 ```
-Pour supprimer, passez `"dryRun": false` sous forme de booléen JSON et indiquez le principal qui lance l'exécution dans `requestedBy`. La chaîne `"false"` est une erreur d'entrée et rien n'est supprimé.
-## Structure du répertoire
+
+Même avec `ApprovalSigning=true` (par défaut), vous pouvez utiliser `"resume": true` avec le même `runId`. L'approbation de `resume` n'écrase pas le premier enregistrement de signature (`manifests/<runId>-approval-signed.json`) : elle s'ajoute, comme enregistrement de l'itération suivante, à `manifests/<runId>/resume-<n>-approval-signed.json` (`n` à partir de 2). Les enregistrements précédents subsistent et la chaîne de signatures se poursuit. Les approbations d'un même `runId` sont limitées à 50. Si vous la dépassez, refaites la sélection avec un nouveau `runId`. Ce comportement n'a été vérifié que par des tests unitaires (moto), pas sur un environnement réel.
+
+Si vous devez restaurer un élément resté `DELETING`, la machine d'état de restauration le restaure depuis la copie du compartiment d'archivage.
+
+### Réapplication des attributs
+
+À la fin de la restauration, `manifests/<runId>-reapply.sh` est écrit. Seuls les fichiers `RESTORE_VERIFIED` sont concernés. Les fichiers restaurés ont pour propriétaire 0:1 (vu en NFSv3 ; 0:2 en NFSv4.x), pour mode 644 et pour date de modification l'heure de la restauration : le script réapplique donc les valeurs d'origine. Exécutez le script en tant que root sur un hôte qui monte le volume en NFS.
+
+```bash
+MOUNT_ROOT=/mnt/<volume> sh reapply.sh
+```
+
+Le script ne contient que `chown`, `chmod` et `touch -d` ; les valeurs du registre sont contrôlées selon un format strict et les clés sont protégées par des guillemets d'interpréteur en un seul mot. Une valeur qui ne respecte pas le format devient un commentaire et n'est pas exécutée. La définition du propriétaire, du groupe, du mode et de la date de modification par l'API REST ONTAP n'a pas été essayée ; ce chemin n'est donc pas inclus.
+
+- Avant d'exécuter, vérifiez `superuser` de la règle de la stratégie d'export qui s'applique à cet hôte. La valeur par défaut de `-superuser` d'une règle de stratégie d'export ONTAP est `none` ; avec `none`, les requêtes uid 0 sont associées à l'utilisateur anonyme et `chown` échoue ([vserver export-policy rule create](https://docs.netapp.com/us-en/ontap-cli/vserver-export-policy-rule-create.html), vérifié le 2026-12-08). Connectez-vous en SSH au point de terminaison de gestion du SVM et exécutez `vserver export-policy rule show -policyname <nom de la stratégie> -fields clientmatch,rorule,rwrule,superuser`. Je n'ai pas consigné les valeurs de la stratégie d'export de l'environnement vérifié
+- Sur un volume de style NTFS, les ACL et le propriétaire d'origine ne sont pas restitués. `reapply.sh` ne traite que uid, gid, mode et mtime POSIX. Si vous faites d'un utilisateur Windows l'utilisateur de l'Access Point, le propriétaire du fichier restauré est cet utilisateur, et l'ACL était une seule ligne héritée (Everyone, contrôle total) (mesure avec `PutObject`. ONTAP 9.19.1P4D1, 2026-11-30, [note](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-access-points-write-read-over-nfs-versions.md) du Playbook (JA)). Je n'ai pas d'enregistrement d'une lecture de l'ACL après une restauration par `CopyObject`. Si les droits d'accès d'origine sont une exigence de la migration, il faut un travail séparé pour réappliquer les ACL après la restauration
+- Un client NFS qui a recherché une fois le nom d'un fichier avant sa restauration et obtenu « inexistant » peut continuer à ne pas voir ce fichier pendant environ 30 secondes après la restauration (29,6 à 29,9 secondes avec les montages par défaut en NFSv3, v4.0 et v4.1, 5 fois chacun. Note du Playbook)
+
+### Mise à jour, retrait et recréation
+
+| Opération | Ce qui reste | Ce qui disparaît | Procédure |
+|---|---|---|---|
+| La mise à jour a échoué (`sam deploy`) | L'état avant la mise à jour (la valeur par défaut de `samconfig.toml.example` est `disable_rollback = false`) | Les ressources que la mise à jour avait commencé à créer | Lisez la cause de l'échec avec `aws cloudformation describe-stack-events --stack-name <stack>`, corrigez les paramètres et relancez. Ne mettez pas à jour tant qu'il y a des exécutions en attente d'approbation |
+| Suppression de la pile | Le compartiment d'archivage, la table du registre et la clé de signature (tous `Retain`) | Les fonctions Lambda, les machines d'état, les alarmes, la rubrique de notification, les groupes de journaux, les clés KMS de notification et de jeton de tâche (après une attente de suppression de 7 jours), l'alias de la clé de signature | Avant la suppression, conservez la clé publique de la clé de signature, exportez les journaux et le registre, et vérifiez qu'aucune exécution n'est en cours. La conservation avant le retrait figure dans « Modification et retrait » de « Points à vérifier avant la mise en production » |
+| Recréation avec le même nom de pile | La table du registre `<stack>-ledger` et le compartiment d'archivage | Aucun | La création devrait échouer parce que le nom de la table du registre entre en conflit avec celle qui reste (d'après le nom fixe et `Retain`, sans avoir vérifié en recréant). Jusqu'à ce que vous décidiez de reprendre le registre, créez avec un autre nom de pile. Conservez l'ancien registre en lecture, pour restaurer les fichiers de l'ancienne pile |
+
+Si des valeurs saisies avec une ancienne version du modèle ne respectent pas les contraintes de la nouvelle version, la mise à jour échoue avant le déploiement. Exemples : `ArchiveBucketKmsKeyArn` qui est l'ARN d'un alias (une valeur dont la déclaration IAM ne correspondait pas à l'exécution et qui était refusée), `ArchivePrefix` qui ne se termine pas par `/`, `VpcId` laissé vide alors que les 3 paramètres de l'API REST ONTAP ou `FargateImageUri` sont renseignés, `SecondCopyBucketName` identique à `ArchiveBucketName`, ainsi que `FargateImageUri` sans étiquette ni condensat, `AuditPrincipalArn` qui est la racine du compte ou l'ARN d'une session, `ArchivePrefix` qui contient des espaces ou des caractères non ASCII comme du japonais, et une combinaison `FargateCpu` et `FargateMemory` qui ne convient pas. Avant la mise à jour, lisez les valeurs actuelles avec `aws cloudformation describe-stacks --stack-name <stack> --query "Stacks[0].Parameters"` et confrontez-les à la colonne « Contrainte » du tableau des paramètres.
+
+Quand vous montez de version ce pattern, appliquez le modèle et le code des fonctions dans la même mise à jour. Si seul l'un des deux est mis à jour, toutes les suppressions deviennent `NOT_VERIFIED` et toutes les ingestions avec signature deviennent `NOT_APPROVED` (dans les deux cas, cela penche du côté de ne pas supprimer et de ne pas copier). Quand `version` de l'enregistrement de signature est autre que `1`, `delete` et `ingest` refusent avec `unsupported payload version`. Faites la mise à jour quand aucune exécution n'est en cours.
+
+```bash
+aws stepfunctions list-executions --state-machine-arn <ArchiveStateMachineArn> --status-filter RUNNING
+```
+
+#### Paramètres à ne pas modifier après le déploiement
+
+| Paramètre | Ce qui se passe si vous le modifiez | Conditions où la modification est acceptable |
+|---|---|---|
+| `ArchiveBucketName`, `ArchivePrefix` | Seul le compartiment ou le préfixe de la nouvelle valeur est autorisé dans l'IAM de la restauration, et les éléments copiés avec l'ancienne valeur ne peuvent plus être restaurés. Si vous modifiez après l'approbation, la suppression des éléments pas encore supprimés est aussi refusée avec `NOT_VERIFIED` (la vérification juste avant la suppression construit le compartiment et la clé à partir du réglage actuel). Si vous changez le nom du compartiment, un nouveau compartiment est créé et le compartiment d'origine reste (`UpdateReplacePolicy: Retain`) | Ne les modifiez pas. Si vous avez besoin d'un autre emplacement, créez une pile sous un autre nom de pile et conservez la pile d'origine pour les restaurations |
+| `AccessPointAlias`, `AccessPointArn` | Les variables d'environnement des fonctions et IAM sont remplacés. Une exécution en attente d'approbation tente la suppression sur le nouvel Access Point | Quand aucune exécution n'est en cours ni en attente d'approbation |
+| `ApprovalSigning` | `true` → `false` : la vérification de signature avant suppression disparaît. `false` → `true` : un élément `APPROVED` sans enregistrement de signature n'est pas supprimé (`NOT_APPROVED`). La clé de signature subsiste dans les deux cas | Quand aucune exécution n'est en cours et qu'aucun élément n'est `APPROVED` |
+| `RequireSeparateApprover` | Avec `false`, la comparaison entre la personne qui lance et l'approbateur disparaît | Quand une autre personne a approuvé la modification |
+| `ApprovalTimeoutHours` | `watchdog` supprime les jetons plus anciens que la nouvelle valeur plus 1 heure. Si vous diminuez la valeur, le jeton d'une exécution en attente d'approbation est supprimé plus tôt | Quand aucune exécution n'est en attente d'approbation |
+| `ApprovalValidityHours` | À partir de l'appel suivant de `delete`, la décision se fait avec la nouvelle durée de validité | Quand aucun élément `APPROVED` ne subsiste |
+| `RestorePollMinutes`, `RestoreMaxWaitHours`, `MapConcurrency` | S'appliquent aux exécutions qui démarrent ensuite (la valeur entre dans le plan au démarrage de l'exécution) | Libre. Toutefois, dans la plage de « Intervalle d'attente de la restauration » |
+| `ExcludePatterns`, `ExcludePrefixes` | S'appliquent aux nouvelles exécutions. Si vous les videz, la protection par défaut disparaît | Ne les videz pas |
+| `IngestSourceBucketName` | Vide → valeur : les fonctions, la machine d'état et les rôles d'ingestion sont créés. Valeur → vide : ils sont supprimés. Les éléments `direction: INGEST` du registre restent | Quand aucune exécution d'ingestion n'est en cours |
+| `VpcId`, `SubnetIds`, `OntapSecretArn`, `OntapManagementIp`, `VolumeUuid` | La fonction `ontap_rest` est créée ou supprimée | Quand aucune exécution n'est en cours |
+| `FargateImageUri` | Une nouvelle révision de la définition de tâche est créée et la définition de la machine d'état est mise à jour. Les exécutions en cours continuent d'utiliser l'ancienne définition | Quand aucune exécution n'est en cours |
+
+Lisez le jeu de modifications avant la mise à jour. S'il y a un remplacement du compartiment, de la table du registre ou de la clé KMS, n'exécutez pas.
+
+```bash
+aws cloudformation describe-change-set --change-set-name <nom> --stack-name <stack> \
+  --query "Changes[?ResourceChange.Replacement=='True'].ResourceChange.[LogicalResourceId,ResourceType]"
+```
+
+## Success Metrics
+
+### Outcome
+
+Déplacer les fichiers rarement lus vers une classe S3 Glacier après vérification et approbation d'une personne, afin de réduire l'utilisation du volume. Les fichiers déplacés se retrouvent dans le registre et peuvent être restaurés.
+
+### Metrics
+
+Les valeurs cibles sont décidées par l'utilisateur. Aucune valeur n'est donnée ici.
+
+| Catégorie | Indicateur | Définition |
+|---|---|---|
+| Business Outcome | Capacité libérée | Différence d'utilisation du volume avant et après l'exécution (après le nettoyage des snapshots). Notez la valeur d'avant l'exécution, avant de l'exécuter, avec `aws fsx describe-volumes`, par exemple. `bytesDeleted` (`-result.json`) est la somme des tailles des fichiers supprimés, pas la capacité libérée. Tant que des snapshots subsistent, l'utilisation du volume ne baisse pas, et pour des données compressées et dédupliquées, la capacité libérée est inférieure à la taille logique. Le nombre et la taille des fichiers concernés sont connus avant l'exécution par `count` et `totalBytes` du manifeste du dry run |
+| Business Outcome | Économie mensuelle estimée sur la facturation du stockage | (Différence de tarif × Go déplacés depuis le pool de capacité) − (stockage de la classe d'archivage, part ajoutée par objet, frais de récupération). Pour les tarifs, voir [Estimation des coûts](#estimation-des-coûts). Seules les données placées dans le pool de capacité relèvent de cette formule. Pour les données placées sur SSD, la capacité SSD allouée ne diminue pas sur un système de fichiers de 1re génération ; les déplacer ne réduit donc pas la facturation du SSD ([Conditions favorables et défavorables](#conditions-favorables-et-défavorables)) |
+| Technical KPI | Taux de concordance de la vérification | `VERIFIED` ÷ (`VERIFIED` + `MISMATCH`) |
+| Technical KPI | Nombre d'éléments non supprimés | Somme de `CHANGED`, `MISMATCH` et `FAILED` |
+| Technical KPI | Taux de concordance de la vérification de restauration | `RESTORE_VERIFIED` ÷ (`RESTORE_VERIFIED` + `RESTORE_MISMATCH`) |
+| Quality KPI | Nombre d'éléments supprimés sans approbation | Doit être 0. Compte les éléments `DELETED` dont `approvedBy` ou `approvedAt` est vide |
+| Cost KPI | Coût de chaque exécution : Lambda, Fargate, DynamoDB, requêtes S3, transitions d'état, stockage de la classe d'archivage | Avec la formule de [Estimation des coûts](#estimation-des-coûts), à partir de mesures avec `dryRun=true` et un petit `maxFiles` |
+| Go / No-Go | Conditions techniques : lors d'une exécution de bout en bout sur un environnement réel, tous les fichiers copiés sont `VERIFIED`, un `CHANGED` provoqué volontairement n'est pas supprimé, l'auto-approbation par la personne qui lance est refusée, et la restauration aboutit à `RESTORE_VERIFIED`. Conditions métier : l'économie estimée dépasse le coût d'exploitation (temps d'approbation, traitement des demandes de restauration), le point d'entrée des demandes de restauration et le délai de réponse visé (durée de récupération de la classe comprise) sont fixés, l'information des utilisateurs est faite, et l'existence et la durée de conservation des sauvegardes sont conformes à la politique | Tant que ce n'est pas rempli, n'utilisez pas `dryRun=false` sur un volume de production. Décidez d'abord qui juge (propriétaire des données, approbateur, responsable de l'exploitation). Les points à vérifier figurent dans [Points à vérifier avant la mise en production](#points-à-vérifier-avant-la-mise-en-production) |
+
+Le plan de PoC et les points à vérifier avant la production figurent dans la [liste de contrôle de revue avant production](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/playbooks/04-build/checklists/pre-production-review.md) (JA) et l'[inventaire avant migration](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/playbooks/01-assess/checklists/inventory.md) (JA) du FSx for ONTAP Adoption Playbook. Pour le PoC de ce pattern, en augmentant `maxFiles` à 20, 200 puis 2 000 et en notant la durée de l'exécution parente, le nombre de transitions d'état et le nombre de secondes de Fargate, vous obtenez les valeurs par fichier. Le tableau du plan de PoC figure dans [Démarrer dans votre environnement](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/archive-use-cases-and-integrations.md#%E8%87%AA%E7%92%B0%E5%A2%83%E3%81%A7%E3%81%AE%E5%A7%8B%E3%82%81%E6%96%B9) (JA) du Playbook.
+
+### Measurement Method
+
+Historique et journaux d'exécution de Step Functions (`/aws/vendedlogs/states/<stack>-archive`, `-restore` ; sans les données d'exécution), `manifests/<runId>-result.json`, `manifests/<runId>-approval.json`, métriques EMF de CloudWatch (`FilesVerified`, `FilesDeleted`, `FilesMismatch`, `FilesChanged`, `FilesFailed`, `FilesStuckDeleting`, `BytesVerified`, `BytesDeleted`, `RestoreVerified`, `RestoreMismatch`, `ApprovalPendingHours`) et registre.
+
+Cherchez les alarmes avec `aws cloudwatch describe-alarms --alarm-name-prefix <stack>- --query 'MetricAlarms[].[AlarmName,StateValue]' --output table` (le nom que CloudFormation attribue est `<stack>-<ID logique>-<aléatoire>`). Toutes les notifications arrivent dans la rubrique de notification.
+
+| Alarme | Condition de déclenchement | État après le déclenchement | Où regarder en premier |
+|---|---|---|---|
+| `ArchiveExecutionsFailedAlarm`, `RestoreExecutionsFailedAlarm` | Au moins 1 échec, expiration ou interruption d'exécution en 5 minutes | Revient à `OK` en environ 5 minutes | « Notification d'échec d'exécution » de « Traitement des incidents » |
+| `ApprovalPendingAlarm` | Une demande d'approbation attend une réponse depuis plus de `ApprovalAlarmHours` (24 par défaut) | Revient à `OK` quand le jeton disparaît (approbation, refus, expiration) | Idem « Alarme d'attente d'approbation » |
+| `WatchdogHeartbeatAlarm` | La fonction `watchdog` n'a pas émis `ApprovalPendingHours` depuis 45 minutes (3 cycles de 15 minutes) | Revient à `OK` dès qu'elle recommence à l'émettre | Idem « Alarme d'attente d'approbation » (journal de `watchdog` et planification) |
+| `FilesStuckDeletingAlarm` | `DELETING` ou `APPROVED` subsiste à la fin d'une exécution | Revient à `OK` en environ 5 minutes. Les fichiers restent | Idem « Suppression en attente » |
+| `FilesFailedAlarm` | À la fin d'une exécution, il y a des éléments `FAILED` (l'exécution se termine par `COMPLETED_WITH_ERRORS`) | Revient à `OK` en environ 5 minutes | Idem « Élément en échec » |
+| `ApprovalSignatureInvalidAlarm` | La signature ne correspond pas et un élément n'a pas été supprimé | Revient à `OK` en environ 5 minutes | `tools/verify_approval_chain.py` (avant `resume`) |
+| `FilesMismatchAlarm`, `RestoreMismatchAlarm` | La copie ou le fichier restauré ne correspondait pas au registre | Revient à `OK` en environ 5 minutes. Les éléments discordants restent | Idem « Discordance de copie » et « Discordance de restauration » |
+| `IngestMismatchAlarm` (seulement si l'ingestion est déployée) | Le fichier ingéré ne correspondait pas à la source | Revient à `OK` en environ 5 minutes | `filesByStatus` du résultat de l'ingestion |
+| `IngestFailedAlarm` (seulement si l'ingestion est déployée) | À la fin d'une exécution d'ingestion, il y a des éléments `FAILED` (une exception s'est produite à l'étape de copie. L'exécution est considérée comme terminée) | Revient à `OK` en environ 5 minutes | Idem « Éléments non copiés par l'ingestion » |
+| `IngestNotCopiedAlarm` (seulement si l'ingestion est déployée) | Des éléments listés ou approuvés restent sans avoir été copiés. Y compris les éléments dont l'approbation a expiré pendant l'attente de la récupération (`APPROVAL_EXPIRED`) et ceux dont la signature ne correspondait pas | Revient à `OK` en environ 5 minutes | Idem « Éléments non copiés par l'ingestion » |
+
+Les alarmes ne notifient que lorsque leur état change ([Using Amazon CloudWatch alarms](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html), vérifié le 2026-12-08). Les métriques de `FilesStuckDeletingAlarm`, `FilesFailedAlarm`, `ApprovalSignatureInvalidAlarm`, `FilesMismatchAlarm`, `RestoreMismatchAlarm` et `IngestMismatchAlarm` ne sont émises qu'une fois, à la fin de l'exécution : elles reviennent donc à `OK` en environ 5 minutes. Même quand elles reviennent à `OK`, l'état des fichiers n'a pas changé. Quand vous recevez une notification, vérifiez les éléments de ce `runId` avec la requête du registre de « Reprise après une suppression interrompue ». Si vous configuriez les alarmes pour rester longtemps en `ALARM`, un problème suivant survenant pendant ce temps ne serait pas notifié, car l'état ne changerait pas. Ce pattern privilégie l'acheminement de la notification et laisse l'état au registre.
+
+`outcome` du résultat d'une exécution devient `COMPLETED_WITH_ERRORS` quand `DELETING` ou `APPROVED` subsiste, ou quand `FAILED` ou `MISMATCH` subsiste (si seul `CHANGED` subsiste, c'est `COMPLETED`).
+
+La rubrique de notification est chiffrée avec une clé KMS gérée par le client. La clé gérée par AWS (`alias/aws/sns`) ne permet pas de modifier la stratégie de clé, et pour qu'EventBridge et les alarmes CloudWatch publient dans une rubrique chiffrée, il faut une clé gérée par le client qui autorise `kms:GenerateDataKey*` et `kms:Decrypt` aux principaux de service ([Gestion des clés d'Amazon SNS](https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html), consulté le 2026-11-26). Lors de l'exécution de bout en bout qui contrôle les exclusions et l'approbation (2026-11-26), j'ai vérifié que la notification d'échec d'EventBridge et la notification d'alarme arrivent.
+
+## Performance Considerations
+
+La valeur par défaut du parallélisme est fixée d'après les trois mesures suivantes (1 000 fichiers de 256 KiB, 1 fichier de 5,3 Go, 4 fichiers de 2 GiB). Le reste relève de facteurs de conception et n'a pas été mesuré.
+- Le fichier d'origine est lu deux fois. La première lecture, pour calculer le hachage, se fait depuis l'Access Point ; la seconde est faite côté serveur par `CopyObject`. Les frais de requêtes de lecture s'appliquent et, pour les données du pool de capacité, les frais de lecture du pool de capacité aussi
+- Le parallélisme est `MapConcurrency` (1 par défaut, pour l'archivage et la restauration). Dans une mesure, Lambda a lu 5,3 Go (environ 4,94 GiB) depuis l'Access Point en 69,8 secondes. Une lecture atteint environ 76 Mo/s, soit environ 60 % de la capacité de débit de 128 Mo/s de cet environnement. Avec 2 lectures, on obtient environ 152 Mo/s, ce qui dépasse la capacité d'après le calcul ; les fichiers sont lus deux fois et le même volume sert aussi les lectures et écritures de l'activité, d'où la valeur par défaut de 1. Les résultats de la lecture de gros fichiers avec un parallélisme élevé figurent dans l'élément suivant. Avec 1 000 fichiers de 256 KiB, la durée totale avec `MapConcurrency` 10 a été de 7 minutes 7 secondes, plus courte que celle de 69 minutes 10 secondes avec 1. Quand vous l'augmentez, observez `DataReadBytes` du système de fichiers et la latence des clients applicatifs pendant l'exécution
+- J'ai mesuré 4 fichiers de 2 GiB (`GLACIER`, dry run jusqu'au calcul du hachage et à la copie) en parallèle d'une sonde NFSv3 sur le même volume (depuis un autre client, une petite opération qui lit 4 KiB en `O_DIRECT` et écrit 4 KiB en `O_DSYNC` toutes les 0,5 seconde et mesure sa latence ; elle n'est pas incluse dans ce dépôt) (2026-12-06 UTC, `SINGLE_AZ_1` de 1re génération à 128 Mo/s, une mesure par réglage). Dans les deux cas, 16 GiB ont été lus, parce que chaque fichier est lu deux fois. Avec `MapConcurrency` 4, le calcul du hachage et la copie se sont terminés en 1 minute 19 secondes ; la lecture du système de fichiers a atteint environ 286 Mo/s pendant la minute la plus chargée, `NetworkThroughputUtilization` au plus 113 % et le CPU au plus 43 %. La latence de lecture de la sonde est montée à p90 6,0 ms, p99 554 ms et maximum 575 ms (p50 au repos : 0,9 ms). L'écriture a été de p99 8,3 ms. Avec `MapConcurrency` 1, la durée a été de 4 minutes 30 secondes, la lecture d'environ 72 Mo/s, l'utilisation d'au plus 58 %, le CPU d'au plus 18 %, et la lecture de la sonde de p99 2,7 ms, maximum 4,3 ms. Si vous lisez de gros fichiers sur un système de fichiers de 128 Mo/s avec un `MapConcurrency` supérieur à 1, la latence de lecture des autres clients peut atteindre plusieurs centaines de ms. Pendant l'exécution, observez `DataReadBytes`, `NetworkThroughputUtilization` et la latence des clients
+- La valeur par défaut de 5 GiB pour `LargeFileThresholdBytes` est fixée par la limite d'un seul `CopyObject`. Si une lecture reste constante à environ 76 Mo/s, on peut lire environ 63 GiB en 15 minutes (900 secondes) de Lambda d'après le calcul, mais c'est une mesure en un seul point
+- Le listage charge tous les résultats de `ListObjectsV2` dans la mémoire d'une seule Lambda. Au-delà de quelques millions d'éléments, découpez avec `prefix`
+- `selection=ATIME` parcourt les répertoires en profondeur d'abord. La limite du parcours est de 200 000 entrées (`ONTAP_SCAN_LIMIT`) ; au-delà, il renvoie le résultat partiel
+- La durée d'attente de la restauration dépend de la classe et du `tier`. Pour S3 Glacier Deep Archive, AWS indique jusqu'à 12 heures en standard et jusqu'à 48 heures pour les gros volumes. La valeur par défaut de `RestoreMaxWaitHours` est 72. Pour une classe à longue attente, augmenter `RestorePollMinutes` réduit les transitions d'état de l'interrogation. Dans les restaurations `Standard` et `Bulk` mesurées, le premier fichier est revenu en 3 heures 10 minutes et 5 heures 28 minutes, et avec la valeur par défaut `MapConcurrency` 1, les attentes s'accumulent fichier par fichier (section sur la restauration). Dans la restauration `Standard` mesurée avec ce pattern, le premier fichier de S3 Glacier Deep Archive est revenu en environ 8 heures 21 minutes (`MapConcurrency` 4, section sur la restauration)
+- Une tâche Fargate est interrompue à `FargateTimeoutSeconds` (7 200 secondes par défaut). Chaque Task a un `TimeoutSeconds`, et une expiration est reprise par une nouvelle tentative
+
+#### Échelle et durée
+
+| Nombre d'éléments | `MapConcurrency` 1 | `MapConcurrency` 10 |
+|---|---|---|
+| 1 000 | 69 min 10 s (mesuré) | 7 min 7 s (mesuré) |
+| 10 000 | Environ 11,5 heures (extrapolé à 4,15 s par élément) | Environ 1,2 heure (extrapolé à 0,43 s par élément) |
+| 100 000 (limite de `maxFiles`) | Environ 4,8 jours | Environ 11,9 heures |
+
+La ligne de 1 000 éléments correspond à des fichiers de 256 KiB, `GLACIER`, 2026-11-29 au 2026-11-30 UTC, une mesure chacune (attente d'approbation comprise). À partir de 10 000 éléments, il s'agit d'un calcul qui prolonge linéairement la valeur de 1 000 éléments, non mesuré (raison : coût et temps). Ces valeurs ne s'appliquent pas si les fichiers sont gros ou si l'attente d'approbation est longue. Pour un grand nombre d'éléments, découpez avec `prefix` et répétez des exécutions avec `maxFiles` fixé. Après l'approbation, limitez la suppression à un nombre d'éléments qui se termine dans `ApprovalValidityHours` (24 heures par défaut).
+
+L'étape de suppression traite un fichier par appel. L'enregistrement de signature (la liste de tous les fichiers approuvés) n'est lu depuis S3 qu'une fois par environnement d'exécution Lambda et vérifié avec KMS. Les fichiers traités ensuite dans le même environnement utilisent l'enregistrement déjà vérifié. La taille de l'enregistrement de signature est proportionnelle au nombre de fichiers approuvés. Si vous augmentez `MapConcurrency`, `kms:Verify` et les lectures de l'enregistrement de signature augmentent aussi du nombre d'environnements d'exécution. Je n'ai pas mesuré la durée de la seule étape de suppression, ni la lecture d'enregistrements de signature pour 10 000 éléments ou plus.
+
+## Estimation des coûts
+
+La facturation a été lue pour 2 exécutions de 1 000 fichiers de 256 KiB (tableau « Types d'utilisation » de cette section). Ce qui suit est la formule pour estimer à partir de l'utilisation mesurée et des tarifs publiés.
+
+Les transitions d'état par fichier, sur deux exécutions de bout en bout, ont été les suivantes (une valeur chacune).
+
+| Exécution | Transitions d'état par fichier | Source |
+|---|---|---|
+| Dry run d'archivage | 17 (119 ÷ 7), 18 (72 ÷ 4) | Exécution de bout en bout de 7 fichiers dont un de 5,5 GiB, exécution de bout en bout qui contrôle les exclusions et l'approbation |
+| Archivage réel (suppression comprise) | 18 (127 ÷ 7), 19,5 (78 ÷ 4) | Exécution de bout en bout de 7 fichiers dont un de 5,5 GiB, exécution de bout en bout qui contrôle les exclusions et l'approbation |
+| Restauration (`Expedited`. Pour l'exécution de bout en bout qui contrôle les exclusions et l'approbation, la vérification après restauration est comprise) | 18 (107 ÷ 6), 14 (56 ÷ 4) | Exécution de bout en bout de 7 fichiers dont un de 5,5 GiB, exécution de bout en bout qui contrôle les exclusions et l'approbation |
+
+Pour une classe à longue attente, les transitions d'état augmentent à chaque interrogation.
+
+Le nombre de requêtes d'une exécution de 1 000 fichiers figure dans « Utilisation » du « Journal des mesures ».
+
+Facturation d'une exécution de 1 000 fichiers (une journée, le 2026-11-30 UTC, ap-northeast-1, valeurs au niveau du compte dans Cost Explorer). S3, Lambda et Step Functions n'ont pas de données par ressource : ce ne sont pas des valeurs rattachées aux 2 exécutions. Les autres requêtes S3 du même jour comprennent d'autres travaux et ne sont pas indiquées.
+
+| Type d'utilisation | Quantité | Montant facturé |
+|---|---|---|
+| Transitions d'état de Step Functions | 32 975 | 0,82 $ |
+| Requêtes PUT vers S3 Glacier Flexible Retrieval | 2 031 | 0,07 $ |
+| Lambda | Moins de 0,001 $ par type d'utilisation | Moins de 0,001 $ |
+
+Pour 1 000 fichiers, les transitions d'état représentent environ 0,41 $ (environ 16,5 par fichier) et les PUT vers Glacier environ 0,035 $. Le stockage et la durée de stockage minimale ne sont pas inclus. Pour votre propre estimation, prenez sur les pages de tarification le tarif correspondant à la Région et à la date.
+
+Stockage supplémentaire par objet ([Comparaison des classes de stockage Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare), consulté le 2026-11-26) :
+
+| Classe | Durée de stockage minimale | Part ajoutée par objet, taille facturable minimale |
+|---|---|---|
+| S3 Glacier Instant Retrieval | 90 jours | Taille facturable minimale de 128 Ko |
+| S3 Glacier Flexible Retrieval | 90 jours | 40 Ko de métadonnées (32 Ko au tarif de cette classe, 8 Ko au tarif de S3 Standard) |
+| S3 Glacier Deep Archive | 180 jours | 40 Ko de métadonnées (32 Ko au tarif de cette classe, 8 Ko au tarif de S3 Standard) |
+
+Formule d'estimation : coût mensuel ≈ nombre d'éléments × transitions d'état par fichier × tarif d'une transition d'état + durée d'exécution de Lambda et de Fargate × tarif + nombre d'éléments × (tarif des requêtes comme `CopyObject`, `HeadObject` et `DeleteObject`) + stockage (données + nombre d'éléments × part ajoutée) × tarif de la classe + frais de récupération lors des restaurations. Les tarifs se trouvent sur [Tarification d'Amazon S3](https://aws.amazon.com/s3/pricing/) et [Tarification d'AWS Step Functions](https://aws.amazon.com/step-functions/pricing/) ; saisissez-les après avoir vérifié la Région et la date. Aucun tarif n'est écrit ici.
+
+### Surveillance des coûts et coûts fixes
+
+- La limite d'une exécution est `maxFiles` (1 000 par défaut, 100 000 au maximum). Pour un essai, choisissez entre 5 et 20
+- Quand vous créez la pile, les coûts fixes suivants subsistent. Deux clés KMS (notification et jeton de tâche), et, avec `ApprovalSigning=true` (par défaut), la clé de signature est la troisième. Chacune coûte 1 dollar US par mois ([Tarification d'AWS KMS](https://aws.amazon.com/kms/pricing/), vérifié le 2026-12-08). Les alarmes CloudWatch sont au nombre de 12 (les 3 alarmes d'ingestion seulement si l'ingestion est déployée) ; pour le tarif, vérifiez la Région et la date sur [Tarification d'Amazon CloudWatch](https://aws.amazon.com/cloudwatch/pricing/). Si vous utilisez Fargate ou une fonction Lambda dans le VPC, il faut aussi une passerelle NAT (facturée à l'heure et par Go traité). Je n'ai pas mesuré cette valeur
+- Cost Explorer ne permet pas d'obtenir le coût de chaque exécution, car S3, Lambda et Step Functions n'ont pas de données par ressource. Si vous exploitez plusieurs piles, étiquetez chaque pile et activez les étiquettes de répartition des coûts. Après activation, leur prise en compte prend du temps. Les budgets (AWS Budgets) et la détection d'anomalies de coûts sont à configurer par l'utilisateur. Cette pile ne les crée pas
+- Les transitions d'état de l'attente de restauration augmentent à chaque `RestorePollMinutes`. Une vérification compte 4 états (`WaitRestore`, `HeadRestore`, `CheckRestore`, `RestoreStateChoice`), chacun étant une transition (valeur comptée à partir de la définition de la machine d'état, pas une mesure de facturation). Les transitions d'attente par fichier sont 4 × arrondi supérieur (durée de récupération ÷ `RestorePollMinutes`). Pour S3 Glacier Deep Archive `Standard` (premier fichier mesuré à environ 8 heures 21 minutes), avec l'intervalle par défaut de 30 minutes, il y a environ 17 vérifications et environ 67 transitions ; avec un intervalle de 5 minutes, environ 101 vérifications et environ 401 transitions. Pour un `tier` dont l'attente dure plusieurs heures ou plus, augmentez `RestorePollMinutes`
+- Les requêtes de lecture et de copie via l'Access Point sont aussi soumises à la tarification des requêtes S3. Pour les conditions de facturation de S3 Access Points de FSx for ONTAP, voir la [page de tarification de FSx for ONTAP](https://aws.amazon.com/fsx/netapp-ontap/pricing/). Le nombre de requêtes d'une exécution de 1 000 fichiers figure dans « Utilisation »
+- Pour une restauration, s'appliquent les frais de récupération S3 Glacier, les frais de demande de récupération, le stockage de la copie temporaire (`days` jours) et les transitions d'état de l'attente. Pour les tarifs par classe et par `tier`, voir [Tarification d'Amazon S3](https://aws.amazon.com/s3/pricing/)
+- Les copies d'un dry run sont aussi soumises à la facturation du stockage de la classe d'archivage et à sa durée de stockage minimale ([Nettoyage après un dry run](#nettoyage-après-un-dry-run)). Avec `EnableArchiveVersioning=true`, les versions écrasées et supprimées subsistent indéfiniment (ce modèle n'a pas de règle pour faire expirer les anciennes versions)
+
+## Governance Note
+
+> Ce pattern fournit des orientations d'architecture technique. Il ne constitue pas un avis juridique, de conformité ou réglementaire. Consultez des professionnels qualifiés au sein de votre organisation.
+- Les résultats de la vérification et l'approbation sont des signaux auxiliaires qui servent à la décision finale d'une personne. Aucune IA n'est utilisée
+- Si vous devez satisfaire une exigence de conservation et d'immuabilité, ce pattern ne la prend pas en charge. Il n'utilise pas Object Lock ni l'équivalent, de sorte qu'une personne autorisée peut supprimer
+- Classification de la sortie : le registre et le manifeste contiennent le chemin, la taille, le hachage et les attributs des fichiers. Les chemins peuvent contenir des noms de personnes et des identifiants de patients ou de dossiers ; `data_classification` de la sortie vaut donc `RESTRICTED` par défaut (« accès restreint » de `shared/data_classification.py`). Si la classification des données d'origine est plus stricte, alignez-vous sur elle avec le paramètre `DataClassification`. C'est à l'utilisateur de décider de la classification. Le contenu des fichiers va dans le compartiment d'archivage ; traitez-le avec la même classification que les données d'origine
+- Human Review : toute suppression passe par l'approbation d'une personne. Il n'y a pas d'approbation automatique fondée sur un niveau de confiance. L'ingestion ne supprime rien, et la valeur par défaut de `requireApproval` est `true`, mais `"requireApproval": false` permet de l'exécuter sans approbation. Par défaut, le pattern ne supprime pas si le principal qui a lancé l'exécution et celui qui a approuvé sont les mêmes. Cette comparaison porte sur des valeurs déclarées et ne prouve pas l'identité du principal. Le contrôle a posteriori se fait avec `userIdentity` de CloudTrail
+- IAM : seul le rôle de la fonction `delete` a `s3:DeleteObject` sur l'Access Point, et seuls la machine d'état de restauration et le rôle de tâche Fargate de restauration ont `s3:PutObject` sur l'Access Point. La tâche Fargate d'archivage ne fait que copier : elle n'a ni l'autorisation de supprimer le fichier d'origine ni celle de l'écraser. Personne n'a l'autorisation de supprimer un élément du registre. Si l'ingestion est déployée, le rôle de la machine d'état d'ingestion s'ajoute aux principaux qui ont `s3:PutObject` sur l'Access Point. L'ingestion ne supprime rien. Aucune fonction de cette pile n'a l'autorisation de supprimer des objets du compartiment d'archivage. Toutefois, d'autres principaux du même compte autorisés à faire `s3:DeleteObject` peuvent supprimer la copie. Juste avant la suppression, la fonction `delete` relit la copie, et si elle est absente ou différente du registre, elle ne supprime pas le fichier du volume (`NOT_VERIFIED`). Les principaux qui peuvent supprimer des objets du compartiment doivent être limités par l'utilisateur avec des stratégies IAM, des stratégies de contrôle de service et la stratégie du compartiment. Le versionnement (`EnableArchiveVersioning`) rend les écrasements et suppressions réversibles, mais ce n'est pas Object Lock, et une personne autorisée peut aussi supprimer les versions.
+- Audit : les approbations et suppressions sont consignées dans le registre (`approvedBy`, `approvedAt`, `requestedBy`, `deletedBy`, `deletedAt`), `manifests/<runId>-approval.json` et l'historique et les journaux d'exécution de Step Functions. Les suppressions ne sont consignées dans CloudTrail que si le journal de suivi active les événements de données S3. Lors de la vérification des chemins d'approbation et de restauration (2026-11-28), le journal de suivi qui avait `AWS::S3::AccessPoint` dans `resources.type` a enregistré 11 `DeleteObject`, tous du rôle de la fonction `delete`
+- Nombre de copies : si vous ne configurez pas de seconde copie, après la suppression, l'objet du compartiment d'archivage est l'unique copie. La notification d'approbation l'indique
+- Voici où subsistent des informations sur les fichiers quand une demande de suppression (par exemple une demande d'effacement de données personnelles) arrive. Ce pattern ne les supprime pas automatiquement. C'est à l'organisation de l'utilisateur de décider lesquelles supprimer et quand. Ce document n'est pas un avis juridique
+
+  | Emplacement | Informations conservées | Durée de conservation |
+  |---|---|---|
+  | Compartiment d'archivage (et les anciennes versions avec `EnableArchiveVersioning=true`) | Contenu des fichiers | Jusqu'à suppression par un principal autorisé |
+  | Compartiment de la seconde copie | Contenu des fichiers | Jusqu'à suppression par un principal autorisé |
+  | Registre (DynamoDB) | Chemin, taille, somme de contrôle, uid, gid, mode, mtime, atime, enregistrement d'approbation | Les éléments n'ont pas d'expiration (TTL) et subsistent après la suppression de la pile |
+  | `manifests/` | Liste comprenant les chemins, enregistrements d'approbation, résultats | Jusqu'à suppression par un principal autorisé |
+  | Snapshots du volume, destinations SnapMirror, sauvegardes du volume | Contenu des fichiers supprimés | Selon le réglage de conservation de chacun |
+  | Événements de données CloudTrail | Noms des clés | Selon la configuration du journal de suivi |
+  | Historique des exécutions Step Functions | Peut contenir les clés des fichiers | 90 jours après la clôture de l'exécution |
+  | Journaux des fonctions | Peuvent contenir les clés des fichiers (le journal de la fonction `delete` affiche les 12 premiers caractères du SHA-256 à la place de la clé) | `LogRetentionInDays` (90 jours par défaut). Supprimés avec la pile |
+  | Historique des alarmes | Nom et état de l'alarme | 30 jours |
+
+- Décidez à l'avance avec la personne qui gère les enregistrements de la durée de conservation du registre, de `manifests/`, des copies de dry run et des journaux. Tant que ce n'est pas décidé, ne supprimez ni le registre ni `manifests/`
+- Quand vous éliminez des objets archivés (par exemple en les supprimant avec le cycle de vie S3), ils ne passent pas par le circuit d'approbation de ce pattern. Obtenez l'approbation de l'élimination séparément. Si vous supprimez des objets du compartiment avec le cycle de vie S3, le registre reste `DELETED` et continue de noter qu'une copie existe. Le comportement d'une restauration lancée ensuite n'a pas été mesuré
+
+## Contraintes et points non vérifiés
+
+- La copie directe d'un Access Point vers un compartiment d'une autre Région a donné `AccessDenied` (une fois, avec un Access Point). La seconde copie ne vise que des compartiments de la même Région
+- Vérification sur un volume de style UNIX. Une modification du contenu qui ne change ni la taille ni mtime n'est pas détectée par la vérification de l'ETag et de la taille (« Comportements confirmés par les exécutions de bout en bout » du « Journal des mesures »). `chown` et `chmod` n'ont modifié ni l'ETag ni `LastModified` (fichier de 64 KiB, identique 30 secondes plus tard, 2026-12-06 UTC, une fois). Par conséquent, les modifications du propriétaire et du mode ne sont pas non plus détectées par la vérification de l'ETag et de la taille
+- La lecture des attributs utilise le listage de répertoire. Pour un seul fichier, tout le répertoire parent est lu ; c'est donc lent pour un grand répertoire
+- Le versionnement du compartiment d'archivage n'est pas Object Lock. Les versions subsistent, mais une personne autorisée peut aussi les supprimer
+- Les fichiers de plus de 50 GiB ne sont pas sélectionnés par défaut. Si vous les incluez avec `allowOversize: true`, la restauration demande la récupération S3 Glacier mais ne copie pas vers l'Access Point, et le registre passe à `RESTORED_IN_BUCKET`. Vous téléchargez directement depuis la clé du compartiment
+- `requestedBy` et `approver` sont des valeurs déclarées. Vérifiez la séparation par principal avec IAM et CloudTrail
+- L'ingestion ne vise qu'un seul compartiment source par pile (`IngestSourceBucketName`). Une exécution traite 1 000 éléments au plus, et le `HeadObject` du listage est fait par une seule Lambda. Il n'y a pas de mécanisme pour poursuivre une exécution interrompue ; pour ingérer à nouveau le même contenu, utilisez un nouveau `runId`. Les clés déjà copiées deviennent `EXISTS`
+- Ce que l'ingestion n'a pas mesuré. Catégories de raison : techniquement difficile, ou hors du périmètre de cette vérification. `INGEST_MISMATCH` quand le contenu copié diffère de la source (tests unitaires seulement ; il n'y a pas de moyen de le provoquer volontairement), un compartiment source SSE-KMS, l'ingestion avec S3 Glacier Deep Archive en `Standard` et `Bulk`, une exécution de 1 000 éléments et la modification de `MapConcurrency`, la vérification de signature par `tools/verify_approval_chain.py` sur les enregistrements d'approbation de l'ingestion (le principal utilisé pour la vérification n'était pas `AuditPrincipalArn`. La concordance de la tête de la chaîne a été vérifiée), l'ingestion avec `ApprovalSigning=false`
+- Une fenêtre subsiste entre le contrôle de non-écrasement et l'écriture. S3 Access Points de FSx for ONTAP ne prend pas en charge les écritures conditionnelles (Limitations de « Access point compatibility » du FSx for ONTAP User Guide, vérifié le 2026-12-08) ; si un fichier du même nom est créé entre le contrôle et la fin de l'écriture, il est écrasé. Pour un fichier de taille inférieure ou égale au seuil (5 GiB par défaut), la fenêtre va du contrôle à la fin de `CopyObject`. Pour un fichier plus grand, elle va du contrôle de la tâche Fargate à la fin de la copie multipart. Je n'ai pas mesuré la durée de la fenêtre. Si vous prenez un snapshot du volume avant la restauration, vous pouvez récupérer depuis le snapshot le contenu précédent qui aurait été écrasé
+- Fenêtre avant la suppression : `DeleteObject` de l'Access Point ne prend pas en charge la suppression conditionnelle ; si le fichier est modifié entre la vérification par `HeadObject` et la suppression, ce n'est pas détecté. Cette fenêtre correspond à un aller-retour d'appel d'API
+- La restauration et l'ingestion ne restituent pas les ACL ni le propriétaire NTFS (« Réapplication des attributs »)
+- N'incluez pas de répertoires de données tabulaires dans l'ingestion (il n'y a pas de motifs d'exclusion). La synchronisation continue n'est pas possible (« Choisir l'usage de l'ingestion »)
+
+## Journal des mesures
+
+Le fonctionnement de ce pattern a été vérifié par des tests unitaires et par des vérifications sur un environnement AWS réel. Les vérifications réelles ont eu lieu du 2026-11-24 au 2026-12-07 sur FSx for ONTAP (ONTAP 9.19.1P4D1) à ap-northeast-1, une fois par élément. Sauf mention contraire, le système de fichiers est de 1re génération `SINGLE_AZ_1` (128 Mo/s). Le `MULTI_AZ_2` de 2e génération (384 Mo/s) n'a été utilisé qu'une fois. Le SVM joint à AD n'a été utilisé qu'une fois. Il a été créé sur le même système de fichiers (1re génération) que le SVM de comparaison non joint à AD (élément Active Directory de « Comportements confirmés par les exécutions de bout en bout »). Les conclusions sont : (1) le flux de copie, vérification, approbation, suppression, restauration et ingestion a fonctionné ; (2) une suppression sans approbation, une discordance de vérification des copies et une modification pendant l'attente d'approbation n'ont pas supprimé les fichiers ; (3) ce qui n'a pas été mesuré est écrit dans « Ce qui n'a pas été vérifié » et « Contraintes et points non vérifiés ». Si vous avez besoin des éléments qui fondent les chiffres, ouvrez le volet repliable suivant.
+
+<details>
+<summary>Liste des vérifications, résultats par étape, utilisation, comportements confirmés sur un environnement réel, résultats de la vérification des signatures et de l'ingestion (environ 200 lignes)</summary>
+
+### Liste des vérifications
+
+Sous le titre de chaque élément figurent l'environnement, les conditions et le contenu vérifié. Sauf mention contraire, l'environnement est le même que celui du premier élément (vérification du comportement d'AWS sur lequel s'appuie le pattern).
+
+#### Vérification du comportement d'AWS sur lequel s'appuie le pattern (2026-11-24, 2026-11-26)
+
+Conditions : le comportement d'AWS sur lequel s'appuie ce pattern a été vérifié une fois chacun sur un environnement réel (consigné dans le document de comparaison cité dans la vue d'ensemble ; 2026-11-24 et 2026-11-26, ap-northeast-1, `SINGLE_AZ_1` de 1re génération, ONTAP 9.19.1P4D1, volume de style UNIX, utilisateur de l'Access Point : root UNIX)
+
+- Avec `ChecksumAlgorithm=SHA256` sur `CopyObject`, `ChecksumSHA256` du compartiment correspondait au SHA-256 du fichier en `FULL_OBJECT` (jusqu'à 8 MiB).
+- Pour un multipart de 5,5 GiB, le SHA-256 est `COMPOSITE`, et le CRC64NVME correspondait en `FULL_OBJECT`.
+- `--copy-source-if-match` avec un ETag périmé donne `PreconditionFailed`.
+- `DeleteObject` de l'Access Point ne prend pas en charge `If-Match`.
+- L'intégration SDK de Step Functions a pu passer l'alias de l'Access Point dans `Bucket`
+
+#### Tests unitaires et tests de structure
+
+Conditions : vérifié dans ce dépôt
+
+- Tests unitaires avec moto, et tests de structure de la machine d'état et d'IAM.
+- Aucune connexion à AWS.
+- Les autorisations et réglages de [Prérequis de déploiement et d'exploitation](#prérequis-de-déploiement-et-dexploitation) sont contrôlés par les tests
+
+#### Exécution de bout en bout de 7 fichiers dont un de 5,5 GiB (2026-11-26)
+
+Conditions : vérifié une fois chacun lors de l'exécution de bout en bout de 7 fichiers dont un de 5,5 GiB (2026-11-26, ap-northeast-1, `SINGLE_AZ_1` de 1re génération, ONTAP 9.19.1P4D1, volume de style UNIX, utilisateur de l'Access Point : root UNIX, `selection=ATIME`, `GLACIER`, 7 fichiers)
+
+- Avec l'API REST ONTAP, la sélection par `accessed_time` et la lecture de uid, gid, mode, mtime et atime ont fonctionné. La racine est la racine du volume, et le chemin ne commence pas par une barre oblique. `unix_permissions` est revenu sous la forme de l'entier `640`
+- `ItemReader` et `ResultWriter` du Distributed Map ont fonctionné
+- Fargate a fait la copie multipart de 5,5 GiB (avec `CopySourceIfMatch`), et le CRC64NVME correspondait au registre
+- Lambda a calculé le hachage de 5,3 Go (environ 4,94 GiB) en 69,8 secondes (mémoire 2048 Mo, 152 Mo utilisés)
+- La seconde copie a été créée et a réussi la vérification
+- Après l'approbation, les 6 fichiers approuvés sont passés à `DELETED`
+- Le fichier modifié par NFS pendant l'attente d'approbation est passé à `CHANGED` et n'a pas été supprimé
+- Quand l'approbation a été refusée, rien n'a été supprimé
+- La restauration `Expedited` (5,5 GiB compris) a réussi, et le SHA-256 des 6 fichiers restaurés correspondait. Sur les 7 fichiers, le fichier restant avait été modifié et n'a été ni supprimé ni restauré
+- Avec `reapply.sh`, uid, gid, mode et mtime sont revenus aux valeurs d'origine
+
+#### Exécution de bout en bout qui contrôle les exclusions et l'approbation (2026-11-26)
+
+Conditions : vérifié une fois chacun lors de l'exécution de bout en bout qui contrôle les exclusions et l'approbation (2026-11-26, ap-northeast-1, `SINGLE_AZ_1` de 1re génération, ONTAP 9.19.1P4D1, volume de style UNIX, utilisateur de l'Access Point : root UNIX, `GLACIER`, avec seconde copie. Le dry run est en `selection=ATIME`, l'exécution réelle en `selection=MTIME` avec lecture des attributs par l'API REST ONTAP. Fichiers de 64 octets à 1 MiB et fichier creux de 51 GiB)
+
+Cette exécution a vérifié des points que l'exécution de bout en bout de 7 fichiers dont un de 5,5 GiB n'avait pas vérifiés.
+
+- Avec la sélection `maxFiles=50`, 3 fichiers de 64 octets et 1 fichier de 131 071 octets ont été écartés par la taille minimale, et 131 073 octets sont restés
+- Les fichiers `*.vmdk` et les fichiers du préfixe indiqué pour la conservation légale ont été écartés de la sélection
+- Le fichier creux de 51 GiB a été consigné dans le registre comme `SKIPPED_TOO_LARGE` et n'a pas été copié
+- Un `runId` déjà utilisé et une entrée d'exécution réelle sans `requestedBy` se sont arrêtés sur une erreur d'entrée
+- Une approbation avec le même ARN que le principal qui a lancé l'exécution est devenue `APPROVAL_REFUSED`, et rien n'a été supprimé
+- Un appel direct de la fonction `delete` sans approbation a donné `NOT_APPROVED`, sans suppression
+- Avec l'approbation d'un autre principal, 3 fichiers ont été supprimés, et le fichier modifié pendant l'attente d'approbation est resté `CHANGED`
+- À la vérification après la restauration, 3 fichiers sont passés à `RESTORE_VERIFIED`
+- Une alarme a pu publier dans une rubrique chiffrée par KMS
+
+#### Vérification de l'appel direct de la fonction de suppression (2026-11-26)
+
+Conditions : vérifié une fois chacun lors de la vérification de l'appel direct (2026-11-26, même Access Point du même compte, `selection=MTIME`, `GLACIER`, sans Fargate, 8 fichiers de 256 KiB, `MapConcurrency=1`)
+
+- Quand l'exécution a été arrêtée juste après l'approbation, les éléments `APPROVED` sont restés.
+- L'appel direct de la fonction `delete` pour ces éléments a donné `NOT_APPROVED` (`approval not current`) avec le `claim` d'une autre exécution, et `NOT_APPROVED` (`claiming execution is not running`) même avec le `claim` portant l'ARN de l'exécution arrêtée elle-même. Rien n'a été supprimé dans les deux cas.
+- `reconcile` a remis les éléments restants à `VERIFIED`.
+- Lors de la suppression normale d'une exécution en cours, tous les éléments approuvés sont passés à `DELETED`.
+- Après l'approbation et après le refus, le paramètre du jeton de tâche avait disparu.
+- Le jeton était chiffré avec la clé KMS de la pile
+
+#### Vérification des chemins d'approbation et de restauration (2026-11-28)
+
+Conditions : vérifié une fois chacun lors de la vérification des chemins d'approbation et de restauration (2026-11-28, ap-northeast-1, `SINGLE_AZ_1` de 1re génération, ONTAP 9.19.1P4D1, volume de style UNIX, utilisateur de l'Access Point : root UNIX, `GLACIER`, avec seconde copie, avec Fargate, `ApprovalTimeoutHours=1`, `ApprovalValidityHours=1`, `ApprovalAlarmHours=1`)
+
+- Avec l'approbation par un rôle IAM temporaire réservé à l'approbation, 3 fichiers (dont un de 5,5 GiB) sont passés à `DELETED`.
+- L'approbation par le même principal que celui qui a lancé l'exécution a donné `APPROVAL_REFUSED`.
+- Dans CloudTrail, `userIdentity` de `SendTaskSuccess` (événement de gestion) était le rôle d'approbation pour l'approbation acceptée, et le principal qui avait lancé l'exécution pour l'approbation refusée.
+- Les 11 événements `DeleteObject` (journal de suivi d'événements de données avec `resources.type` égal à `AWS::S3::AccessPoint`) venaient tous du rôle de la fonction `delete`, et `resources` contenait `AWS::FSx::Volume`, `AWS::S3::AccessPoint` et `AWS::S3::Object`.
+- Pour la restauration du fichier de 5,5 GiB, la tâche Fargate a fait la copie et la vérification après restauration, et l'élément est passé à `RESTORE_VERIFIED` (le SHA-256 correspondait à la valeur enregistrée au préalable par NFS).
+- La nouvelle tentative de suppression avec le `claim` d'une exécution en cours a fait passer à `DELETED` (`already gone on retry`) un fichier déjà supprimé.
+- Quand une exécution terminée en `COMPLETED_WITH_ERRORS` a été relancée avec `"resume": true`, `reconcile` a fait passer à `DELETED` l'élément qui avait disparu et à `VERIFIED` l'élément restant, et après l'approbation cet élément a été supprimé.
+- Un élément `APPROVED` dont l'approbation datait de plus d'une heure était `NOT_APPROVED` (`approval not current`) même avec le `claim` d'une exécution en cours, alors que le témoin avec l'heure d'approbation juste avant était `DELETED`.
+- Quand l'attente d'approbation a duré environ 69 minutes, `ApprovalPendingAlarm` est passée à `ALARM` et la notification est arrivée.
+- Quand un autre fichier avait été placé par NFS sur le chemin supprimé avant la restauration, le résultat était `EXISTS`, et le SHA-256 du fichier NFS n'a pas changé.
+- Quand la copie du compartiment d'archivage a été remplacée par une version de contenu différent avant la restauration, le résultat était `RESTORE_MISMATCH` et `RestoreMismatchAlarm` est passée à `ALARM`.
+- Quand la version d'origine a été remise comme la plus récente et la restauration refaite avec `"retryMismatched": true`, le résultat était `RESTORE_VERIFIED`.
+- Les dry runs `selection=ATIME` exécutés 12 secondes et environ 5 minutes après avoir mis atime en 2020 avec `touch -d` ont tous deux sélectionné 2 fichiers
+
+#### Vérification de la signature d'approbation (2026-11-29)
+
+Conditions : vérifié une fois chacun lors de la vérification de la signature d'approbation (2026-11-29, ap-northeast-1, `SINGLE_AZ_1` de 1re génération, ONTAP 9.19.1P4D1, volume de style UNIX, utilisateur de l'Access Point : root UNIX, `selection=MTIME`, `GLACIER`, sans seconde copie, sans Fargate, fichiers de 256 KiB, `ApprovalSigning=true`)
+
+- J'ai vérifié la création de l'enregistrement d'approbation signé, la vérification avant suppression, l'exécution de l'outil d'audit et le rapprochement avec CloudTrail. Les résultats figurent dans « [Résultats de la vérification des signatures d'approbation](#résultats-de-la-vérification-des-signatures-dapprobation) »
+
+#### Vérifications complémentaires (2026-11-29 au 2026-11-30 UTC)
+
+Conditions : vérifié une fois chacun lors des vérifications complémentaires (2026-11-29 au 2026-11-30 UTC, sauf mention contraire ap-northeast-1, `SINGLE_AZ_1` de 1re génération, ONTAP 9.19.1P4D1, volume de style UNIX, utilisateur de l'Access Point : root UNIX, `GLACIER`, `ApprovalSigning=true`, `ApprovalTimeoutHours=1`, sauf mention contraire `MapConcurrency=1`)
+
+- J'ai vérifié qu'une attente d'approbation se termine par `States.Timeout` et que la fonction `watchdog` supprime les jetons de tâche restants
+- J'ai mesuré les durées d'attente des restaurations `Standard` et `Bulk`
+- J'ai mesuré une exécution de 1 000 fichiers de 256 KiB avec `MapConcurrency` 1 et 10
+- J'ai vérifié que les fichiers supprimés peuvent être lus depuis un snapshot du volume, et la capacité qui revient après la suppression
+- J'ai exécuté 10 fois un dry run `selection=ATIME` environ 10 secondes après `touch -a` et vérifié s'ils étaient sélectionnés
+- J'ai vérifié la détection en remplaçant, restaurant et supprimant l'enregistrement signé et la tête de la chaîne du registre
+- J'ai vérifié les résultats de l'archivage, de la suppression et de la restauration sur un Multi-AZ de 2e génération, sur un utilisateur UNIX autre que root, et sur un volume de style NTFS avec un utilisateur Windows local
+- J'ai copié un fichier de 51 GiB d'un Access Point vers un compartiment
+- Les résultats figurent dans les sections ci-dessous et dans « [Résultats de la vérification des signatures d'approbation](#résultats-de-la-vérification-des-signatures-dapprobation) »
+
+#### Vérification avec des réglages modifiés (2026-12-06 UTC)
+
+Conditions : vérifié une fois chacun (2026-12-06 UTC. L'environnement est celui du premier élément, avec un système de fichiers de 128 Mo/s, et sauf mention contraire `ApprovalSigning=true`)
+
+- Sans stratégie sur l'Access Point, avec seulement les rôles IAM de la pile du même compte, l'exécution est allée de l'approbation à la suppression (2 fichiers de 256 KiB, `DEEP_ARCHIVE`)
+- J'ai restauré 2 fichiers de 256 KiB placés dans S3 Glacier Deep Archive en `Standard` avec `MapConcurrency` 4. Les deux étaient `RESTORE_VERIFIED` (le SHA-256 lu par NFS correspondait au registre), avec pour propriétaire 0:1, pour mode 644 et pour résultat `COMPLETED`
+- J'ai exécuté un dry run de 4 fichiers de 2 GiB (`GLACIER`) avec `MapConcurrency` 4 puis 1, et mesuré la latence de la sonde NFSv3 sur le même volume
+- J'ai vérifié qu'on peut restaurer depuis une destination SnapMirror (dans le même SVM, `MirrorAllSnapshots`) et pendant combien de temps les fichiers supprimés restent sur la destination
+- Sur un SVM joint à Active Directory (AWS Managed Microsoft AD, volume de style NTFS), j'ai vérifié que l'archivage et la restauration fonctionnent de bout en bout, et l'erreur quand les contrôleurs de domaine sont injoignables
+- Avec `allowOversize: true`, la sélection, le calcul du hachage, la copie et la suppression après approbation d'un fichier de 51 GiB ont réussi
+- J'ai lu dans Cost Explorer la facturation des 2 exécutions de 1 000 fichiers du 2026-11-30 UTC
+- Les résultats figurent dans les sections ci-dessous
+
+#### Vérification du sens ingestion (2026-12-07 UTC)
+
+Conditions : vérifié une fois chacun (2026-12-07 UTC. L'environnement est celui du premier élément, avec un système de fichiers de 128 Mo/s, un nouveau volume de style UNIX créé pour cette vérification, `ApprovalSigning=true`, `RestorePollMinutes=1`)
+
+- J'ai ingéré 64 octets et 1 MiB de S3 Standard, sans approbation puis avec approbation
+- Que l'approbation soit refusée, donnée par la personne qui a lancé l'exécution, ou expirée, rien n'a été copié
+- J'ai ingéré 256 KiB de S3 Glacier Flexible Retrieval avec `Expedited`
+- Quand l'Access Point avait la même clé, le résultat était `EXISTS` et le fichier n'a pas été écrasé
+- J'ai ingéré un objet avec des métadonnées POSIX et exécuté `reapply.sh` par NFS
+- J'ai ingéré 10 MiB placés avec un SHA-256 en plusieurs parties (inutilisable comme valeur globale)
+- J'ai ingéré des objets de plus de 50 GiB (environ 50,8 GiB) et de plus de 5 GiB avec Fargate (environ 5,08 GiB)
+- Les résultats figurent dans « [Résultats de la vérification de l'ingestion](#résultats-de-la-vérification-de-lingestion) »
+
+### Environnement de l'exécution de bout en bout et résultats par étape
+
+L'environnement est ap-northeast-1, FSx for ONTAP `SINGLE_AZ_1` de 1re génération, ONTAP 9.19.1P4D1, volume de style de sécurité UNIX, et utilisateur du système de fichiers de l'Access Point : root UNIX. La date d'exécution est le 2026-11-26 (heure du Japon), et chaque étape n'a été exécutée qu'une fois. La configuration est `selection=ATIME`, `GLACIER`, avec seconde copie, et Fargate en arm64 avec 2 vCPU et 8 GiB. Les données sont 6 petits fichiers (3 de 64 octets, 3 de 8 MiB ; propriétaire 1234:5678, mode 640, mtime et atime au 2020-01-02) et 1 fichier de 5 905 580 032 octets.
+
+| Étape | Résultat | Durée |
+|---|---|---|
+| 1. Déploiement | Réussi | |
+| 2. dry run (`dryRun=true`) | Réussi. Les 7 fichiers sont `VERIFIED` (SHA-256 concordant : 6, CRC64NVME concordant : 1), et la seconde copie aussi est `VERIFIED`. 0 octet supprimé, et les 7 fichiers sont restés sur NFS | 244 secondes (dont environ 70 secondes d'attente de l'approbation) |
+| 3. Modification pendant l'attente d'approbation | Un fichier a été écrasé de 4 KiB par NFS sans changer de taille (mtime mis à jour). Après l'approbation, il est passé à `CHANGED` (ETag ou taille discordants) et n'a pas été supprimé | |
+| 4. Exécution réelle (`dryRun=false`) et approbation | 6 fichiers `DELETED`, 1 fichier `CHANGED`. `bytesDeleted` : 5 922 357 440. Sur NFS, 6 fichiers ont disparu et seul le fichier modifié est resté | 310 secondes (172 secondes jusqu'à la demande d'approbation, environ 6 secondes de l'approbation à la fin) |
+| 5. Restauration (`tier=Expedited`, `days=1`) | 6 fichiers `RESTORED` (dont 5,5 GiB). Le SHA-256 des 6 fichiers correspond à la valeur enregistrée par NFS avant l'étape 1. Le fichier `CHANGED` est hors du périmètre | 287 secondes (environ 2,5 minutes pour les 5 petits fichiers, 2 minutes 38 secondes pour la copie Fargate de 5,5 GiB) |
+| 6. Refus de l'approbation (`send-task-failure`) | L'exécution se termine par `REJECTED_OR_TIMED_OUT`, et les 3 fichiers restent `VERIFIED`. `deletedBy` est vide, et les 3 fichiers sont restés sur NFS | 16 secondes |
+| Supplément : hachage de 5,3 Go (environ 4,94 GiB) par Lambda | `VERIFIED` (SHA-256 concordant avec la valeur NFS), la seconde copie aussi `VERIFIED` | Fonction `record` : 69,8 secondes (mémoire réglée à 2048 Mo, 152 Mo utilisés) |
+| Supplément : demande de récupération en double | La deuxième donne HTTP 409 `RestoreAlreadyInProgress`. L'intégration SDK de Step Functions la renvoie sous la forme `S3.S3Exception` | |
+
+Le retrait a supprimé toutes les ressources, et je l'ai vérifié en relisant.
+
+### Utilisation (une exécution. Ce n'est pas le montant facturé)
+
+| Exécution | Nombre de fichiers | Durée | Transitions d'état (parent + exécutions Map enfants) | Tâches Fargate |
+|---|---|---|---|---|
+| dry run | 7 | 244 secondes | 12 + 107 = 119 | 2 (hachage et copie 96 secondes, seconde copie 35 secondes) |
+| Exécution réelle | 7 | 310 secondes | 13 + 114 = 127 | 2 (94 secondes, 35 secondes) |
+| Restauration | 6 | 287 secondes | 4 + 103 = 107 | 1 (156 secondes) |
+| Refus | 3 | 16 secondes | 10 + 45 = 55 | 0 |
+
+- Total de la durée d'exécution de Lambda (CloudWatch ; inclut les exécutions en échec, n'inclut pas l'exécution de 4,94 GiB) : `select` 13 fois, 5,9 secondes ; `ontap_rest` 11 fois, 13,4 secondes (2 échecs) ; `record` 17 fois, 11,7 secondes ; `ledger` 34 fois, 9,1 secondes ; `approval` 6 fois, 4,3 secondes ; `delete` 7 fois, 5,6 secondes ; `summarize` 5 fois, 5,1 secondes ; `restore` 26 fois, 9,2 secondes
+- Fargate : 5 tâches pour un total d'environ 416 secondes (2 vCPU, 8 GiB, arm64). DynamoDB (à la demande) : lecture de 68,5 RCU, écriture de 74 WCU (total de toutes les exécutions). Les secondes de Fargate de la restauration dans ce tableau (156 secondes) et la durée de la copie de 5,5 GiB du tableau des étapes (2 minutes 38 secondes) diffèrent de 2 secondes. Je n'ai pas consigné la façon dont chaque valeur a été prise, et je ne peux donc pas décider laquelle est exacte
+- Le nombre de requêtes S3 n'a été mesuré que pour les 2 exécutions de 1 000 fichiers ci-dessous. Je n'ai pas mesuré les autres exécutions (les métriques de requêtes n'étaient pas activées)
+Les transitions d'état de l'exécution de bout en bout qui contrôle les exclusions et l'approbation (2026-11-26, petits fichiers, avec seconde copie, `MapConcurrency=2`) sont les suivantes. Ce sont des valeurs d'une mesure chacune, qui varient selon la taille des fichiers et le chemin.
+
+| Exécution | Fichiers concernés | Durée | Transitions d'état (parent + exécutions Map enfants) | Par fichier |
+|---|---|---|---|---|
+| dry run | 4 | 66 s (dont environ 20 s d'attente de l'approbation) | 12 + 60 = 72 | 18 |
+| Réelle (3 supprimés, 1 `CHANGED`) | 4 | 45 s (dont l'attente de l'approbation) | 14 + 64 = 78 | 19,5 |
+| Restauration (Expedited, avec vérification, 1 `EXISTS`) | 4 | 192 s | 4 + 52 = 56 | 14 |
+
+1 000 fichiers de 256 KiB, exécution réelle avec approbation (2026-11-29 au 2026-11-30 UTC, `selection=MTIME`, `GLACIER`). Une exécution par réglage.
+
+| `MapConcurrency` | Du début à la demande d'approbation | Durée totale |
+|---|---|---|
+| 1 | 36 min | 69 min 10 s |
+| 10 | 3 min 37 s | 7 min 7 s |
+
+Par exécution, les invocations Lambda ont été de 1 000 pour chacune des fonctions `record`, `ledger` et `delete`. Les événements de données CloudTrail de l'Access Point sont : `GetObject` 2 000, `HeadObject` 3 000 (2 997 dans l'exécution avec `MapConcurrency` 10, car certains fichiers journaux n'étaient pas encore arrivés au moment du comptage), `DeleteObject` 1 000, `CopyObject` 1 000 (comme source de copie) et `ListObjects` 2. Les métriques de requêtes du compartiment d'archivage ont été d'environ 1 012 PUT, de 1 010 à 1 142 HEAD et de 1 007 GET. Le montant facturé figure dans « Estimation des coûts ». La mesure avec `MapConcurrency` 10 porte sur des fichiers de 256 KiB. Les résultats de la lecture de gros fichiers avec un parallélisme élevé figurent dans « Performance Considerations ».
+
+### Comportements confirmés par les exécutions de bout en bout
+
+Ce sont les comportements que la conception du pattern suppose.
+- Avec `selection=ATIME`, les lectures de ce pattern lui-même mettent à jour `accessed_time` (l'atime lu par NFS après un dry run était l'heure de l'exécution ; 2026-11-26, une fois). Si vous exécutez une fois avec `dryRun=true`, la lecture du calcul de hachage met l'atime du fichier à l'heure de l'exécution, et une exécution avec `dryRun=false` et la même entrée peut ne pas le sélectionner. Il y a eu 0 élément dans 2 exécutions du 2026-11-26 (l'exécution réelle lancée juste après un dry run avec la même entrée, et l'exécution faite environ 10 secondes après avoir remis atime avec `touch -d`). Lors d'une autre exécution de bout en bout de 7 fichiers, sans enregistrement d'une remise d'atime après le dry run, l'exécution réelle immédiate a sélectionné les 7 fichiers. Je n'en ai pas identifié la cause. Si vous lancez une exécution réelle juste après un dry run avec les mêmes candidats, utilisez `selection=MTIME` (`LastModified` ne change pas à la lecture). La vérification qui lance un dry run `selection=ATIME` environ 10 secondes après `touch -a` a sélectionné 2 fichiers 10 fois sur 10 (les 2 cas à 0 élément ne se sont pas reproduits). La copie d'un dry run lit aussi le fichier : l'atime devient donc l'heure de la copie
+- Pour l'ETag, voici la documentation officielle et la mesure de cet environnement. La page officielle ([Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html), consultée le 2026-11-26) indique "The ETag reflects changes only to the contents of an object, not its metadata". Dans une mesure de cet environnement, 3 fichiers de même taille et de même mtime mais de contenu différent ont renvoyé le même ETag. Ce pattern considère donc qu'une modification de contenu qui ne change ni la taille ni mtime n'est pas détectée par la vérification de l'ETag et de la taille avant suppression. Une modification pendant l'attente d'approbation qui a laissé la taille identique mais mis à jour mtime a été détectée (étape 3 de l'exécution de bout en bout de 7 fichiers dont un de 5,5 GiB, exécution réelle de l'exécution de bout en bout qui contrôle les exclusions et l'approbation)
+- Quand vous supprimez le dernier fichier via l'Access Point, le répertoire parent devenu vide disparaît aussi (vérifié dans l'exécution de bout en bout qui contrôle les exclusions et l'approbation). Le `CopyObject` de la restauration recrée le répertoire parent
+- Les fichiers restaurés avaient pour propriétaire 0:1, pour mode 644 et pour date de modification l'heure de la restauration. Quand le `reapply.sh` généré a été exécuté en root sur un hôte qui monte le volume en NFS, les valeurs d'origine uid, gid, mode et mtime (1234:5678, 640, 2020-01-02 03:04:05) sont revenues, et le SHA-256 du contenu n'a pas changé
+- La machine d'état de restauration sélectionne aussi les fichiers restés `CHANGED` s'ils ont une copie dans le compartiment d'archivage. Si la même clé existe sur l'Access Point, elle reste `EXISTS` sans écrasement (1 élément vérifié lors de la restauration de l'exécution de bout en bout qui contrôle les exclusions et l'approbation)
+- Pour les 5,5 GiB de la restauration, la demande `Expedited` a été acceptée et la fin est arrivée en environ 4 minutes ou moins
+- Pour l'exécution non approuvée, avec `ApprovalTimeoutHours=1`, l'attente d'approbation s'est terminée par `States.Timeout` au bout de 1 heure 0 minute 11 secondes, est passée au `summarize` de refus et s'est terminée en `SUCCEEDED`. Les éléments sont restés `VERIFIED`, les fichiers sont restés sur le volume, et `summarize` avait supprimé le paramètre du jeton de tâche
+- Pour l'exécution arrêtée pendant l'attente d'approbation, le jeton de tâche est resté. La fonction `watchdog` l'a supprimé 2 heures 14 minutes après son enregistrement (le délai d'expiration de l'approbation de 1 heure plus 1 heure, avec une planification toutes les 15 minutes). Je l'ai vérifié avec l'événement `DeleteParameter` de CloudTrail (par le rôle de la fonction `watchdog`)
+- Si vous prenez un snapshot du volume avant la suppression, les fichiers supprimés pouvaient être lus par NFS dans `.snapshot/<name>/<path>`, et via l'Access Point avec la clé `.snapshot/<name>/<path>`. Avec `cp -p` par NFS, le propriétaire, le mode et mtime ont été conservés. Avec `CopyObject` depuis la clé `.snapshot/...` via l'Access Point, le propriétaire est devenu l'utilisateur de l'Access Point (0:1, 644) et mtime l'heure de la copie. Le SHA-256 correspondait dans les deux cas.
+- Sans snapshot pris après l'écriture du fichier, la suppression d'un fichier de 1 GiB a rendu la capacité en 10 secondes ou moins. Avec ce snapshot, l'utilisation du snapshot était de 1 253 MiB, au-dessus de la réserve de snapshot de 1 024 MiB, et environ 229 MiB empiétaient sur l'utilisation du volume. Cela correspond aux environ 240 MiB d'utilisation qui sont restés
+- Quand l'utilisateur du système de fichiers de l'Access Point est un utilisateur UNIX autre que root (`pcuser`, uid 65534), les fichiers des répertoires qu'il possède ont été supprimés. Dans un répertoire 755 appartenant à root, la copie a réussi mais `DeleteObject` a donné `AccessDenied` : l'élément est resté `DELETING`, l'exécution s'est terminée en `SUCCEEDED`, le résultat de `summarize` était `COMPLETED_WITH_ERRORS` et le fichier est resté
+- Sur un Multi-AZ de 2e génération (`MULTI_AZ_2`, 1 paire HA, 384 Mo/s, ONTAP 9.19.1P4D1), l'archivage, l'approbation, la suppression et la restauration `Expedited` de 3 fichiers ont réussi et le résultat était `RESTORE_VERIFIED`. Sur un volume de style NTFS (Access Point avec un utilisateur Windows local d'un serveur CIFS en groupe de travail, non joint à Active Directory), l'archivage, la suppression et la restauration `Expedited` de 3 fichiers ont réussi et le SHA-256 correspondait à celui des fichiers d'origine.
+- J'ai copié un fichier de 51 GiB (54 760 833 024 octets) d'un Access Point vers un compartiment à usage général avec `aws s3 cp` (copie multipart de 6 528 parties `UploadPartCopy` de 8 MiB). Cela a pris 3 minutes 9 secondes, 25 Mo seulement ont transité par la carte réseau du client, et le SHA-256 de la copie correspondait. Ce n'est pas une vérification qui passe par le pattern. Sans `allowOversize`, le pattern exclut les fichiers de plus de 50 GiB
+- Même sans stratégie sur l'Access Point (`NoSuchAccessPointPolicy`), dans le même compte, l'approbation, la sélection, la copie, `HeadObject` et la suppression ont réussi avec seulement les rôles IAM de la pile (2 fichiers de 256 KiB, `DEEP_ARCHIVE`, 2026-12-06 UTC, une fois). La stratégie que produit `tools/render_access_point_policy.py` n'est donc pas indispensable dans un même compte : c'est une restriction supplémentaire qui réduit les autorisations
+- Destination SnapMirror (dans le même SVM, politique `MirrorAllSnapshots`, volume DP). Même après que le pattern a supprimé 3 fichiers, ces 3 fichiers sont restés sur la destination jusqu'à la mise à jour suivante. Avec `cp -p` par NFS, le propriétaire, le mode et mtime ont été conservés et le SHA-256 correspondait. Après une mise à jour, les fichiers supprimés n'étaient plus dans le système de fichiers actif de la destination. Ils étaient dans le snapshot SnapMirror précédent et pas dans le nouveau. Les observations s'arrêtent à ces deux points (une fois). L'état après 2 mises à jour ou plus et le comportement avec une politique de conservation n'ont pas été mesurés. Je pense que, pour que les fichiers supprimés restent sur la destination, il faut un mécanisme qui conserve les snapshots contenant ces fichiers (par exemple des snapshots conservés côté source) (non vérifié)
+- Sur un SVM joint à Active Directory (AWS Managed Microsoft AD, `FileSystemAdministratorsGroup` : "Domain Admins", avec OU intermédiaire, volume de style NTFS, utilisateur de l'Access Point : utilisateur de domaine), l'archivage, l'approbation, la suppression et la restauration `Expedited` de 3 fichiers ont réussi, avec `RESTORE_VERIFIED` et un SHA-256 concordant. Quand toutes les règles entrantes du groupe de sécurité des contrôleurs du répertoire ont été révoquées pour rendre les contrôleurs de domaine injoignables, les opérations ont continué à réussir pendant environ 3 à 5 minutes, puis `ListObjectsV2`, `GetObject` et `PutObject` vers cet Access Point ont échoué avec `InvalidBucketState` ("The request is not valid for the current state of the bucket") au lieu de `AccessDenied`, et `HeadBucket` a renvoyé alternativement un succès et `409 Conflict`. L'Access Point d'un SVM non joint à AD sur le même système de fichiers a continué à fonctionner (témoin). Après avoir rétabli les règles, la situation est revenue à la normale en moins de 5 minutes. Observé 2 fois dans une session (ONTAP 9.19.1P4D1)
+- Avec `allowOversize: true`, j'ai fait passer un fichier de 51 GiB (54 760 833 024 octets) dans le pattern (Fargate arm64, 2 vCPU, 8 GiB, `GLACIER`). La sélection, le calcul du hachage et la copie ont été faits par Fargate, et il s'est écoulé 13 minutes entre le début et la demande d'approbation. Le SHA-256 du registre correspondait à la valeur calculée par NFS, l'objet du compartiment d'archivage avait la même longueur et un CRC64NVME, et il est passé à `DELETED` après l'approbation (une fois). La restauration de ce fichier en `Standard` (`GLACIER`) s'est terminée environ 3 heures 5 minutes après la demande (une fois)
+
+### Ce qui n'a pas été vérifié
+
+- La nouvelle tentative après réception d'un HTTP 503 `SlowDown` de S3 (non survenu sur un environnement réel). Le modèle de service S3 n'a pas de type d'erreur `SlowDown`, et les deux erreurs absentes du modèle observé sur un environnement réel (409 de demande de récupération en double et 412 de condition préalable non satisfaite) ont toutes deux été renvoyées sous la forme `S3.S3Exception`. C'est pourquoi les tâches de l'intégration SDK S3 réessaient `S3.S3Exception` en plus de `S3.SlowDownException` (le 412 est lui aussi retenté jusqu'à 3 fois avant que le fichier passe à `CHANGED`). Catégorie de raison : techniquement difficile (impossible à provoquer volontairement)
+- La limitation de débit de `kms:Verify`. Catégorie de raison : techniquement difficile (il faudrait un taux de requêtes dépassant le quota KMS)
+- SMB depuis un client Windows. Catégorie de raison : hors périmètre (ce pattern n'utilise pas SMB)
+- Les chemins d'approbation autres que SNS et Parameter Store. Catégorie de raison : hors périmètre (le pattern ne les implémente pas)
+
+### Résultats de la vérification de l'ingestion
+
+L'environnement est le 2026-12-07 (UTC), ap-northeast-1, `SINGLE_AZ_1` de 1re génération (128 Mo/s), ONTAP 9.19.1P4D1, un volume de style UNIX créé pour cette vérification (utilisateur de l'Access Point : root UNIX), `ApprovalSigning=true`, `ApprovalTimeoutHours=1`, `RestorePollMinutes=1` et `MapConcurrency=1`. Fargate est en arm64 avec 2 vCPU et 8 GiB. Chaque cas n'a été exécuté qu'une fois. Les durées sont celles de l'historique d'exécution de Step Functions.
+
+| Cas | Résultat | Durée |
+|---|---|---|
+| `requireApproval: false`, 64 octets et 1 MiB de S3 Standard | Les 2 éléments sont `INGEST_VERIFIED`. La valeur attendue est le CRC64NVME de la source. Le SHA-256 lu par NFS correspond à celui du fichier source | Exécution entière 9,3 secondes (1,9 seconde et 2,4 secondes par fichier) |
+| Les 2 mêmes éléments en omettant `requireApproval` (par défaut `true`) | Pendant l'attente d'approbation, la destination sur l'Access Point contient 0 élément et le registre est `INGEST_LISTED`. Approuvé 27 secondes après le lancement, les 2 éléments sont `INGEST_VERIFIED` | Exécution entière 38,1 secondes (enregistrement de l'approbation 2,2 secondes, copie et vérification 7,4 secondes) |
+| Refus de l'approbation (`send-task-failure`) | `REJECTED_OR_TIMED_OUT`. L'Access Point contient 0 élément et le registre reste `INGEST_LISTED` | 0,7 seconde du refus à la fin |
+| Approbation par le même principal que celui déclaré comme ayant lancé l'exécution | `APPROVAL_REFUSED`. L'Access Point contient 0 élément et le registre reste `INGEST_LISTED` | 1,7 seconde de l'approbation à la fin |
+| Expiration de l'approbation (`ApprovalTimeoutHours=1`) | L'attente d'approbation s'est terminée par `States.Timeout` 1 heure 0 minute 0 seconde après la demande, avec `REJECTED_OR_TIMED_OUT`. L'Access Point contient 0 élément et le registre reste `INGEST_LISTED`. Le paramètre du jeton de tâche avait disparu | 1,6 seconde de l'expiration à la fin (exécution entière 3 602,5 secondes) |
+| 256 KiB de S3 Glacier Flexible Retrieval, `tier: Expedited` | `Expedited` a été accepté et il n'a pas fallu passer à `Standard`. La demande de récupération a été faite 0,8 seconde après le début de l'exécution. Avec un intervalle de 1 minute, la 1re vérification (61 secondes après) n'était pas terminée et la 2e (122 secondes après) l'était : `INGEST_VERIFIED` | Exécution entière 128,2 secondes |
+| L'Access Point a déjà la même clé (64 octets sur l'Access Point, 128 octets à la source) | `EXISTS`. Le fichier de l'Access Point est resté à 64 octets. Le résultat est `COMPLETED` | Exécution entière 5,0 secondes |
+| Avec métadonnées POSIX (`file-owner` 1234, `file-group` 5678, `file-permissions` 0100640, `file-mtime` 2020-01-02 03:04:05 UTC) | `INGEST_VERIFIED` et `reapply.sh`. Juste après la copie, vu par NFS : 0:1, mode 644. Après l'exécution de `reapply.sh` en root : 1234:5678, mode 640, date de modification 2020-01-02 03:04:05 UTC. Le SHA-256 n'a pas changé | Exécution entière 5,9 secondes |
+| 10 MiB placés avec un SHA-256 en plusieurs parties (inutilisable comme valeur globale) | Avant la copie, la fonction `ingest` a lu la source et calculé le SHA-256 et le CRC64NVME (0,6 seconde). `INGEST_VERIFIED`. Le SHA-256 NFS correspond à la source | Exécution entière 6,3 secondes |
+| 54 525 952 000 octets (environ 50,8 GiB, S3 Standard) | `RESTORED_IN_BUCKET`. L'Access Point contient 0 élément. `s3Uri` figure dans le résultat, et `outcome` est `COMPLETED_WITH_ERRORS` | Exécution entière 5,1 secondes |
+| 5 452 595 200 octets (environ 5,08 GiB, S3 Standard, Fargate) | La copie et la relecture se font par Fargate. `INGEST_VERIFIED`. Le SHA-256 NFS correspond à la source. Propriétaire 0:1, mode 644 | Exécution entière 257,8 secondes (tâche de copie 150 secondes, tâche de relecture 102 secondes) |
+
+Dans cette vérification, un nouvel objet placé dans S3 par `PutObject` avait un CRC64NVME même sans somme de contrôle indiquée (`ChecksumType` de `HeadObject` : `FULL_OBJECT`). Le chemin qui lit la source avant la copie pour calculer la somme de contrôle n'a donc été utilisé que pour un seul cas, le SHA-256 en plusieurs parties.
+
+### Résultats de la vérification des signatures d'approbation
+
+Environnement : ap-northeast-1, 2026-11-29 (le 11-30 en heure du Japon), une pile avec `ApprovalSigning=true`, 2 ou 3 fichiers de 256 KiB par exécution, classe de stockage d'archivage S3 Glacier Flexible Retrieval, FSx for ONTAP S3 Access Points sur un volume NFS. Dans les cas où j'ai vérifié le refus, j'ai appelé directement la fonction `delete` alors que l'exécution approuvée était encore en cours.
+
+| Ce qui a été vérifié | Résultat |
+|---|---|
+| Exécution normale | L'enregistrement signé a été écrit. `aws kms verify --message-type DIGEST` sur son `payloadSha256` a renvoyé `SignatureValid: true`, et avec un condensat entièrement à 0, `KMSInvalidSignatureException` |
+| `approvedBy` du registre réécrit après l'approbation | `NOT_APPROVED` (`approval signature invalid`). Le fichier est resté sur le volume |
+| Taille d'un élément augmentée de 1 dans l'enregistrement signé | Refus, de même. Le fichier est resté |
+| Enregistrement signé supprimé | Refus, de même. Après avoir remis l'enregistrement, le même fichier a été supprimé |
+| Outil d'audit (`--key-id` et `--offline-public-key`) | `OK` sur une chaîne de 6 enregistrements. Après réécriture de l'enregistrement du milieu, il a affiché `BREAK` (`payloadSha256 does not match the payload`) et s'est terminé avec le code 1. Les enregistrements avant et après sont `OK` |
+| CloudTrail | Les 6 événements `SendTaskSuccess` étaient tous du fait de l'approbateur et correspondaient à `approvedBy`. Les 6 événements `kms:Sign` du rôle de la fonction `approval` correspondaient aux 6 enregistrements signés. Les 8 événements de données `DeleteObject` du rôle de la fonction `delete` correspondaient aux 8 éléments `DELETED`, et il n'y avait aucun événement pour les fichiers refusés. `validate-logs` a indiqué que les fichiers de condensat et les fichiers journaux du journal de suivi des événements de données étaient valides |
+| Enregistrement signé d'une exécution remplacé par la copie d'un enregistrement valide d'une autre exécution | L'outil d'audit a signalé `BREAK` (`prevSignature` n'est pas la signature de l'enregistrement précédent ; la tête de la chaîne diffère) avec le code 1. En remettant l'enregistrement de signature à l'objet de la version précédente, il est revenu à `OK`. On ne peut revenir à la version précédente que si le versionnement du compartiment d'archivage est activé ; avec la valeur par défaut (`EnableArchiveVersioning=false`), ce n'est pas possible. Le réglage du versionnement lors de cette vérification n'a pas été consigné |
+| Élément en tête de la chaîne du registre supprimé | L'outil d'audit a signalé `BREAK` (l'élément en tête de la chaîne est absent) avec le code 1 |
+| Approbation suivante après cette suppression | Acceptée, et le fichier a été supprimé (la fonction `delete` ne vérifie pas la continuité de la chaîne). Le `prevSignature` de cet enregistrement est vide, et l'outil d'audit a signalé `BREAK` pour cet enregistrement |
+
+J'ai lu les événements `kms:Sign` et `SendTaskSuccess` dans l'historique des événements de CloudTrail, parce que le journal de suivi qui enregistre les événements de gestion de ce compte avait la validation de l'intégrité des fichiers journaux désactivée. L'étape 1 du rapprochement exige l'activation de cette validation.
+
+Ce qui n'a été vérifié que par des tests unitaires (moto) : réécriture de `approvedAt`, de la taille, de l'ETag et des sommes de contrôle du registre, signature faite avec une autre clé, échec et injoignabilité de `kms:Verify`, `ApprovalSigning=false`, approbations simultanées, suppression de l'enregistrement du milieu ou du dernier. Ce qui n'a pas été vérifié : la limitation de débit de `kms:Verify`, les exécutions de 4 fichiers ou plus. Les 3 lignes « Enregistrement signé d'une exécution remplacé par la copie d'un enregistrement valide d'une autre exécution », « Élément en tête de la chaîne du registre supprimé » et « Approbation suivante après cette suppression » ont été vérifiées dans le même environnement du 2026-11-29 au 2026-11-30 (UTC).
+
+</details>
+
+## Structure des répertoires et tests
+
 ```
 archive-verify-delete/
-├── template.yaml                # SAM: bucket, ledger, 9 Lambda functions, 2 state machines, Fargate (optional), alarms
+├── template.yaml                # SAM. Compartiment, registre, 10 fonctions Lambda, 3 machines d'état (archive, restore, ingest), Fargate (facultatif), 12 alarmes
 ├── functions/{select,ontap_rest,record,ledger,approval,delete,summarize,restore,watchdog,ingest}/handler.py
 ├── statemachine/{archive,restore,ingest}.asl.json
 ├── fargate/{Dockerfile,entrypoint.py,requirements.txt}
@@ -376,104 +1437,23 @@ archive-verify-delete/
 ├── docs/architecture.md, architecture.en.md
 └── samconfig.toml.example
 ```
-La logique métier (sommes de contrôle, validation des entrées, registre, vérification après restauration) se trouve dans [`shared/archive_verify/`](../../../shared/archive_verify/) et est testée dans `shared/tests/`. Les lectures et écritures vers l'Access Point passent par `shared/s3ap_helper.py`.
-## Tests locaux
+
+La logique métier (sommes de contrôle, contrôle des entrées, registre, vérification après restauration) se trouve dans [`shared/archive_verify/`](../../../shared/archive_verify/) et est testée dans `shared/tests/`. Les lectures et écritures vers l'Access Point passent par `shared/s3ap_helper.py`.
+
+### Tests locaux
+
 ```bash
 python3 -m pytest solutions/data-lifecycle/archive-verify-delete/tests/ -v
 python3 -m pytest shared/tests/test_archive_verify_*.py shared/tests/test_s3ap_helper_copy.py -v
 ```
-Pour confirmer qu'une décision de suppression défaillante est détectée, `test_does_not_delete_when_etag_changed` et `test_does_not_delete_when_size_differs_but_etag_equal` ont été exécutés une fois contre un bouchon dont la comparaison d'ETag était retirée ; les deux ont échoué avec `assert 'DELETED' == 'CHANGED'`. Le contrôle de l'enregistrement d'approbation et l'exclusion à 50 GiB ont été écrits en commençant par les tests et exécutés une fois contre le code précédent, avec les échecs `assert 'DELETED' != 'DELETED'` et `KeyError: 'skippedTooLarge'`, avant d'être implémentés.
-## Success Metrics
-### Outcome
-Déplacer les fichiers rarement lus vers des classes de stockage S3 Glacier après vérification et approbation humaine, réduire l'occupation du volume, et pouvoir retrouver et restaurer les fichiers déplacés à partir du registre.
-### Metrics
-Les cibles sont fixées par l'exploitant. Aucun chiffre n'est donné ici.
-| Catégorie | Indicateur | Définition |
-|---|---|---|
-| Business Outcome | Capacité libérée | Différence d'occupation du volume avant et après l'exécution (une fois les snapshots nettoyés). `bytesDeleted` (`-result.json`) est la taille totale des fichiers supprimés, pas l'espace libéré : tant que des snapshots subsistent, l'occupation du volume ne baisse pas, et pour des données compressées ou dédupliquées l'espace libéré est inférieur à la taille logique |
-| Business Outcome | Économie mensuelle de stockage attendue | (Go déplacés hors du pool de capacité × écart de prix) − (stockage de la classe d'archive, surcoût par objet, frais de récupération). Prix : voir « Estimation des coûts » ci-dessous |
-| Technical KPI | Taux de concordance de la vérification | `VERIFIED` ÷ (`VERIFIED` + `MISMATCH`) |
-| Technical KPI | Fichiers non supprimés | Total de `CHANGED`, `MISMATCH` et `FAILED` |
-| Technical KPI | Taux de concordance de la vérification après restauration | `RESTORE_VERIFIED` ÷ (`RESTORE_VERIFIED` + `RESTORE_MISMATCH`) |
-| Quality KPI | Fichiers supprimés sans approbation | Doit être 0. Compter les `DELETED` dont `approvedBy` ou `approvedAt` est vide |
-| Cost KPI | Par exécution : Lambda, Fargate, DynamoDB, requêtes S3, transitions d'état et stockage de la classe d'archive | Estimer avec la formule de « Estimation des coûts » à partir d'une exécution `dryRun=true` mesurée avec un `maxFiles` faible |
-| Go / No-Go | Technique : dans une exécution sur un environnement réel, tous les fichiers copiés passent à `VERIFIED`, un `CHANGED` créé volontairement n'est pas supprimé, une auto-approbation par la personne qui a lancé l'exécution est refusée, les fichiers restaurés sont `RESTORE_VERIFIED`. Métier : l'économie attendue dépasse le coût d'exploitation (effort d'approbation, traitement des demandes de restauration) ; le point d'entrée et le délai de réponse visé pour les demandes de restauration (y compris le temps de restauration de la classe) sont décidés ; les utilisateurs ont été informés | Ne pas utiliser `dryRun=false` sur un volume de production tant que tout cela n'est pas rempli. Désignez d'abord qui décide de chaque point (propriétaire des données, approbateur, responsable de l'exploitation) |
 
-La préparation d'un PoC et les vérifications avant la production se trouvent dans la [liste de vérification avant mise en production](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/playbooks/04-build/checklists/pre-production-review.md) et dans l'[inventaire avant migration](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/playbooks/01-assess/checklists/inventory.md) du FSx for ONTAP Adoption Playbook (tous deux en japonais). Pour le PoC de ce modèle, augmenter `maxFiles` à 20, 200 puis 2 000 en relevant la durée de l'exécution parente, les transitions d'état et les secondes Fargate donne des valeurs par fichier. Un tableau de plan de PoC se trouve dans [Démarrer dans votre propre environnement](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/archive-use-cases-and-integrations.md#自環境での始め方) du Playbook (en japonais).
-### Measurement Method
-Historique d'exécution et journaux de Step Functions (`/aws/vendedlogs/states/<stack>-archive` et `-restore`, sans les données d'exécution), `manifests/<runId>-result.json`, `manifests/<runId>-approval.json`, métriques EMF de CloudWatch (`FilesVerified`, `FilesDeleted`, `FilesMismatch`, `FilesChanged`, `FilesFailed`, `FilesStuckDeleting`, `BytesVerified`, `BytesDeleted`, `RestoreVerified`, `RestoreMismatch`, `ApprovalPendingHours`), et registre.
+Pour vérifier que le contrôle de la décision de suppression détecte une rupture, j'ai exécuté une fois `test_does_not_delete_when_etag_changed` et `test_does_not_delete_when_size_differs_but_etag_equal` avec un stub qui supprime la comparaison de l'ETag, et confirmé que les deux échouent avec `assert 'DELETED' == 'CHANGED'`. Pour le contrôle de l'enregistrement d'approbation et l'exclusion des 50 GiB, j'ai écrit les tests d'abord, les ai exécutés sur le code d'avant la modification, et confirmé qu'ils échouent avec `assert 'DELETED' != 'DELETED'` et `KeyError: 'skippedTooLarge'`, avant d'implémenter.
 
-Alarmes (toutes vers la rubrique de notification) :
-
-| Alarme | Condition |
-|---|---|
-| `ArchiveExecutionsFailedAlarm`, `RestoreExecutionsFailedAlarm` | Une exécution ou plus en échec, expirée ou interrompue en 5 minutes |
-| `ApprovalPendingAlarm` | Une demande d'approbation attend depuis plus de `ApprovalAlarmHours` (24 par défaut) |
-| `FilesStuckDeletingAlarm` | Une exécution s'est terminée avec des éléments `DELETING` ou `APPROVED` |
-| `FilesMismatchAlarm` | Une copie archivée ne concordait pas (`MISMATCH`) |
-| `RestoreMismatchAlarm` | Un fichier restauré ne concordait pas avec le registre |
-La rubrique de notification est chiffrée avec une clé KMS gérée par le client. La clé gérée par AWS (`alias/aws/sns`) a une politique de clé non modifiable, et EventBridge et les alarmes CloudWatch ne peuvent publier sur une rubrique chiffrée qu'avec une clé gérée par le client qui autorise les principaux de service pour `kms:GenerateDataKey*` et `kms:Decrypt` ([Amazon SNS key management](https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html), lu le 2026-11-26). La deuxième exécution a confirmé que les notifications d'échec d'EventBridge et les notifications d'alarme arrivent. [E-022]
-## Performance Considerations
-Le parallélisme par défaut s'appuie sur la seule mesure ci-dessous. Le reste relève de facteurs de conception et n'a pas été mesuré.
-- Le fichier source est lu deux fois : une fois par l'Access Point pour calculer le hachage, et une fois côté serveur par `CopyObject`. Les requêtes de lecture sont facturées, et pour les données situées dans le pool de capacité, la lecture du pool de capacité l'est aussi
-- Le parallélisme est `MapConcurrency` (1 par défaut, pour l'archivage et la restauration). Dans une mesure, une fonction Lambda a lu 5,3 Go (environ 4,94 GiB) par l'Access Point en 69,8 secondes, soit environ 76 Mo/s sur un seul flux, ce qui représente environ 60 % de la capacité de débit de 128 Mo/s de cet environnement. Deux flux feraient environ 152 Mo/s, au-delà de cette capacité. Chaque fichier est lu deux fois et le même volume sert vos utilisateurs : la valeur par défaut est donc 1. Les gros fichiers avec un parallélisme plus élevé sont dans le point suivant. Avec 1 000 fichiers de 256 KiB, `MapConcurrency` 10 a pris 7 min 7 s au total contre 69 min 10 s avec 1. Avant de l'augmenter, surveillez `DataReadBytes` du système de fichiers et la latence des clients pendant une exécution
-- 4 fichiers de 2 GiB (`GLACIER`, un essai à blanc qui hache et copie) ont été mesurés avec une sonde NFSv3 sur le même volume qui lisait 4 KiB avec `O_DIRECT` et écrivait 4 KiB avec `O_DSYNC` toutes les 0,5 secondes (2026-12-06 UTC, `SINGLE_AZ_1` de première génération, 128 MBps, une exécution par réglage). Les deux exécutions ont lu 16 GiB, car chaque fichier est lu deux fois. Avec `MapConcurrency` 4, la phase de hachage et de copie s'est terminée en 1 min 19 s, les lectures du système de fichiers ont atteint environ 286 MB/s pendant la minute la plus chargée, `NetworkThroughputUtilization` est montée à 113 % et le CPU à 43 %. La latence de lecture de la sonde est montée à p90 6,0 ms, p99 554 ms et un maximum de 575 ms (p50 au repos 0,9 ms) ; le p99 d'écriture était de 8,3 ms. Avec `MapConcurrency` 1, la phase a pris 4 min 30 s, les lectures étaient d'environ 72 MB/s, l'utilisation a atteint 58 % et le CPU 18 %, et le p99 de lecture de la sonde était de 2,7 ms pour un maximum de 4,3 ms. Avec de gros fichiers sur un système de fichiers de 128 MBps, passer `MapConcurrency` au-dessus de 1 peut donner aux autres clients des latences de lecture de plusieurs centaines de millisecondes. Surveillez `DataReadBytes`, `NetworkThroughputUtilization` et la latence des clients pendant une exécution
-- La valeur par défaut de 5 GiB pour `LargeFileThresholdBytes` découle de la limite de `CopyObject` en une seule requête. À la vitesse ci-dessus, les 15 minutes de Lambda couvriraient environ 63 GiB, mais ce n'est qu'un point de mesure
-- Le listage charge tous les résultats de `ListObjectsV2` dans la mémoire d'une seule fonction Lambda. Au-delà de quelques millions d'objets, répartissez le travail avec `prefix`
-- `selection=ATIME` parcourt les répertoires en profondeur d'abord. La limite d'analyse est de 200 000 entrées (`ONTAP_SCAN_LIMIT`) ; au-delà, le résultat partiel est renvoyé
-- Le temps d'attente d'une restauration dépend de la classe et de `tier`. AWS indique pour S3 Glacier Deep Archive moins de 12 heures en Standard et moins de 48 heures en Bulk. La valeur par défaut de `RestoreMaxWaitHours` est 72. Pour les classes à longue attente, un `RestorePollMinutes` plus grand réduit le nombre de transitions d'interrogation. Dans les restaurations `Standard` et `Bulk` mesurées, le premier fichier a pris 3 h 10 min et 5 h 28 min, et avec la valeur par défaut 1 de `MapConcurrency` l'attente de chaque fichier s'additionne (voir la section sur la restauration). Dans une restauration `Standard` par le modèle, le premier fichier de S3 Glacier Deep Archive a pris environ 8 h 21 min (`MapConcurrency` 4, voir la section sur la restauration)
-- Les tâches Fargate sont bornées par `FargateTimeoutSeconds` (7200 s par défaut). Chaque Task a un `TimeoutSeconds`, et une expiration est relancée
-## Estimation des coûts
-La facture a été lue pour les deux exécutions de 1 000 fichiers de 256 KiB (le tableau ci-dessous). Voici des valeurs d'utilisation mesurées et les conditions publiées par objet pour estimer.
-Transitions d'état par fichier dans les deux exécutions (une exécution chacune) :
-
-| Exécution | Transitions d'état par fichier | Source |
-|---|---|---|
-| Archivage à blanc | 17 (119 ÷ 7), 18 (72 ÷ 4) | Exécution de sept fichiers incluant 5,5 GiB ; exécution sur les exclusions et l'approbation |
-| Archivage réel (suppressions comprises) | 18 (127 ÷ 7), 19,5 (78 ÷ 4) | Idem |
-| Restauration (`Expedited` ; l'exécution sur les exclusions et l'approbation avec vérification) | 18 (107 ÷ 6), 14 (56 ÷ 4) | Idem |
-Les classes à longue attente ajoutent des transitions à chaque sondage.
-Le nombre de requêtes des exécutions de 1 000 fichiers figure dans la section sur la consommation ci-dessus.
-
-Facture des exécutions de 1 000 fichiers (toute la journée du 2026-11-30 UTC, ap-northeast-1, valeurs au niveau du compte issues de Cost Explorer). Il n'y avait pas de données au niveau des ressources pour S3, Lambda ni Step Functions ; ces valeurs ne sont donc pas rattachées aux deux exécutions. Les autres requêtes S3 de ce jour incluent le travail d'autres sessions et ne sont pas listées.
-
-| Type d'utilisation | Quantité | Coût |
-|---|---|---|
-| Transitions d'état Step Functions | 32 975 | 0,82 USD |
-| Requêtes PUT vers S3 Glacier Flexible Retrieval | 2 031 | 0,07 USD |
-| Lambda | moins de 0,001 USD par type d'utilisation | moins de 0,001 USD |
-
-Pour 1 000 fichiers, cela fait environ 0,41 USD de transitions d'état (environ 16,5 par fichier) et environ 0,035 USD de requêtes PUT vers Glacier. Le stockage et la durée minimale de stockage s'y ajoutent. Pour votre propre estimation, prenez les prix sur les pages de tarification pour votre région et votre date.
-Conditions de stockage par objet ([Comparing the Amazon S3 storage classes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare), lu le 2026-11-26) :
-
-| Classe | Durée de stockage minimale | Surcoût par objet, taille facturable minimale |
-|---|---|---|
-| S3 Glacier Instant Retrieval | 90 jours | Taille d'objet facturable minimale de 128 KB |
-| S3 Glacier Flexible Retrieval | 90 jours | 40 KB de métadonnées (32 KB au tarif de cette classe, 8 KB au tarif de S3 Standard) |
-| S3 Glacier Deep Archive | 180 jours | 40 KB de métadonnées (même répartition) |
-Formule : coût mensuel ≈ fichiers × transitions par fichier × prix par transition + durée de Lambda et de Fargate × prix + fichiers × (prix des requêtes `CopyObject`, `HeadObject`, `DeleteObject` et similaires) + stockage (données + fichiers × surcoût) × prix de la classe + frais de récupération lors d'une restauration. Reprenez les prix de [Amazon S3 pricing](https://aws.amazon.com/s3/pricing/) et de [AWS Step Functions pricing](https://aws.amazon.com/step-functions/pricing/) pour votre région et la date voulue ; aucun n'est inscrit ici.
-## Governance Note
-> Ce modèle fournit des orientations d'architecture technique. Il ne constitue pas un avis juridique, de conformité ou réglementaire. Consultez des professionnels qualifiés au sein de votre organisation.
-- Le résultat de la vérification et l'approbation sont des signaux d'aide à la décision finale d'une personne. Aucune IA n'est utilisée
-- Ce modèle ne répond pas à des exigences de conservation ou d'immutabilité. Il n'utilise ni Object Lock ni équivalent : toute personne autorisée peut supprimer
-- Classification des sorties : le registre et les manifestes contiennent des chemins de fichiers, des tailles, des hachages et des attributs. Un chemin peut contenir le nom d'une personne ou un identifiant de patient ou de dossier ; les sorties portent donc par défaut `data_classification` `RESTRICTED` (« Restricted — Limited access » dans `shared/data_classification.py`). Lorsque la classification propre aux données est plus stricte, indiquez-la dans le paramètre `DataClassification`. C'est vous qui décidez de la classification. Le contenu des fichiers va dans le compartiment d'archive ; traitez-le avec la même classification que les données d'origine
-- Human Review : l'approbation est exigée pour chaque exécution. Il n'y a pas d'approbation automatique fondée sur un niveau de confiance. Par défaut, rien n'est supprimé lorsque la personne qui lance l'exécution et celle qui approuve sont le même principal. La comparaison porte sur des valeurs déclarées et ne prouve pas l'identité ; le contrôle a posteriori est `userIdentity` dans CloudTrail
-- IAM : seul le rôle de la fonction `delete` détient `s3:DeleteObject` sur l'Access Point, et seuls la machine d'états de restauration et le rôle de la tâche Fargate de restauration y détiennent `s3:PutObject`. La tâche Fargate d'archivage ne fait que copier et ne peut ni supprimer ni écraser les fichiers sources. Aucun principal ne peut supprimer des éléments du registre Lorsque l'ingestion est déployée, le rôle de la machine d'états d'ingestion détient aussi `s3:PutObject` sur l'Access Point. L'ingestion ne supprime rien.
-- Audit : les approbations et les suppressions sont consignées dans le registre (`approvedBy`, `approvedAt`, `requestedBy`, `deletedBy`, `deletedAt`), dans `manifests/<runId>-approval.json` et dans l'historique et les journaux de Step Functions. CloudTrail n'enregistre les suppressions que si un journal de suivi a les événements de données S3 activés. Lors de la vérification du chemin d'approbation et de restauration (2026-11-28), un journal de suivi avec `resources.type` `AWS::S3::AccessPoint` a enregistré 11 événements `DeleteObject`, tous issus du rôle de la fonction `delete`
-- Nombre de copies : sans deuxième copie, l'objet du compartiment d'archive est la seule copie après la suppression. La notification d'approbation le précise
-## Contraintes et points non vérifiés
-- Une copie directe d'un Access Point vers un compartiment d'une autre région a renvoyé `AccessDenied` (un Access Point, une fois). La deuxième copie ne vise que des compartiments de la même région
-- Vérifié sur un volume de style UNIX. Une modification du contenu qui conserve la taille et le mtime n'est pas détectée par la vérification de l'ETag et de la taille (voir « Comportements confirmés lors des exécutions de bout en bout »). On n'a pas vérifié si `chown` modifie l'ETag
-- La capture des attributs passe par le listage des répertoires : lire tout le répertoire parent pour un seul fichier est lent pour les grands répertoires
-- Le versionnement du compartiment d'archive n'est pas Object Lock. Les versions sont conservées, mais toute personne autorisée peut aussi les supprimer
-- Les fichiers de plus de 50 GiB ne sont pas sélectionnés par défaut. S'ils sont inclus avec `allowOversize: true`, une restauration demande la restauration S3 Glacier mais ne les copie pas vers l'Access Point, et le registre enregistre `RESTORED_IN_BUCKET` ; téléchargez-les depuis la clé du compartiment
-- `requestedBy` et `approver` sont des valeurs déclarées. Vérifiez la séparation par principal avec IAM et CloudTrail
-- L'ingestion lit un seul bucket source par pile (`IngestSourceBucketName`). Une exécution prend au plus 1 000 objets, et une seule fonction Lambda effectue les appels `HeadObject` de la liste. Il n'existe pas de reprise d'une exécution interrompue ; pour ingérer à nouveau le même contenu, utilisez un nouveau `runId`. Les clés déjà copiées reviennent en `EXISTS`
-- Non mesuré pour l'ingestion (raison : techniquement difficile, ou hors du périmètre de ce contrôle) : `INGEST_MISMATCH` lorsque la copie diffère de la source (tests unitaires uniquement ; aucun moyen d'altérer volontairement une copie), un bucket source en SSE-KMS, S3 Glacier Deep Archive et les niveaux `Standard` et `Bulk`, une exécution de 1 000 objets et un `MapConcurrency` modifié, la vérification de signature d'un enregistrement d'approbation d'ingestion avec `tools/verify_approval_chain.py` (le principal utilisé n'était pas `AuditPrincipalArn` ; la tête de chaîne correspondait), et l'ingestion avec `ApprovalSigning=false`
 ## Documents associés
-- [Architecture (EN)](docs/architecture.en.md)
+
+- [Architecture](docs/architecture.md) (JA)
 - [Notes de compatibilité de S3 Access Points](../../../docs/s3ap-compatibility-notes.md)
-- [Comparaison de 9 mécanismes de déplacement de fichiers vers des classes d'archive](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/reference/comparison/archive-tiering-library-options.md) (en japonais)
+- [Comparaison de 9 mécanismes de déplacement vers une classe d'archivage](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/reference/comparison/archive-tiering-library-options.md) (JA)
 
 ---
 

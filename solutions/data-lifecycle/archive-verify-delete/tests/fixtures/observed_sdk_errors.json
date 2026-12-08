@@ -21,6 +21,7 @@
     "S3.SdkClientException": "SDK integration client error on copyObject; none occurred",
     "S3.SlowDownException": "throttling answer of S3 (HTTP 503 SlowDown); not observed. SlowDown is not an error shape in the S3 service model, and the two unmodelled S3 errors seen in real runs (409 RestoreAlreadyInProgress, 412 PreconditionFailed) both arrived as S3.S3Exception, so a SlowDown is expected under that name too. The name stays in case the integration reports it differently; S3.S3Exception next to it is what is expected to match",
     "S3.RestoreAlreadyInProgressException": "the modelled name. The real run returned S3.S3Exception, so this entry never matched; it stays in front of the S3.S3Exception catch in case the integration returns the modelled name in another release",
-    "ECS.AmazonECSException": "documented error of ecs:runTask.sync; no Fargate task failed to start in the runs"
+    "ECS.AmazonECSException": "documented error of ecs:runTask.sync; no Fargate task failed to start in the runs",
+    "ApprovalCheckUnavailable": "raised by the delete, ingest and approval functions (shared/archive_verify/approval_sign.py) when kms:Verify, S3 or states:DescribeExecution answers 'try again'. Exercised only with injected failures in the tests; no real run had a throttled call. Step Functions reports a Lambda function's own exception under its class name, as it did for InvalidInput"
   }
 }

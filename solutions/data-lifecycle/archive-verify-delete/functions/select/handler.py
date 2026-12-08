@@ -3,8 +3,9 @@
 Actions (``event["action"]``):
 
 * ``plan``            validate the input and return the configuration the state machine reads.
-                      Refuses a ``runId`` that already has ledger items unless ``resume`` is true
-                      (and refuses ``resume`` for a run that has none)
+                      Refuses a ``runId`` that already has ledger items, or that another execution has
+                      already started (a marker written with a conditional write), unless ``resume`` is
+                      true (and refuses ``resume`` for a run that has none)
 * ``list``            ``selection=MTIME``: list the Access Point and filter on ``LastModified``
 * ``from_candidates`` ``selection=ATIME``: take the candidate list written by the ONTAP REST
                       function, confirm each file through the Access Point, and select
@@ -123,6 +124,9 @@ def _plan(event: dict, context, cfg: RuntimeConfig, ledger: Ledger | None = None
             f"runId {plan.run_id!r} already has ledger items. Use a new runId, or pass "
             '"resume": true to continue this run (it settles interrupted items and asks for a new approval)'
         )
+    if not plan.resume and ledger.claim_run(plan.run_id, event.get("executionName", "")) == "taken":
+        # No item exists yet, but another execution has started this run id and is still listing.
+        raise InvalidInput(f"runId {plan.run_id!r} is already used by another execution. Use a new runId")
     if plan.resume and not has_items:
         raise InvalidInput(f"resume was requested but runId {plan.run_id!r} has no ledger items")
     return {

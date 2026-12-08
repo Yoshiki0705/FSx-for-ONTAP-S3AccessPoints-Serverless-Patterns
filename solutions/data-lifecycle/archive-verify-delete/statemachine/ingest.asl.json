@@ -154,7 +154,8 @@
         "itemsKey.$": "$.req.itemsKey",
         "manifestKey.$": "$.req.manifestKey",
         "executionArn.$": "$$.Execution.Id",
-        "executionStartTime.$": "$$.Execution.StartTime"
+        "executionStartTime.$": "$$.Execution.StartTime",
+        "manifestSha256.$": "$.req.manifestSha256"
       },
       "ResultPath": "$.recorded",
       "Retry": [
@@ -169,6 +170,15 @@
           ],
           "IntervalSeconds": 5,
           "MaxAttempts": 3,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        },
+        {
+          "ErrorEquals": [
+            "ApprovalCheckUnavailable"
+          ],
+          "IntervalSeconds": 10,
+          "MaxAttempts": 5,
           "BackoffRate": 2.0,
           "JitterStrategy": "FULL"
         }
@@ -251,6 +261,15 @@
                 ],
                 "IntervalSeconds": 5,
                 "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              },
+              {
+                "ErrorEquals": [
+                  "ApprovalCheckUnavailable"
+                ],
+                "IntervalSeconds": 10,
+                "MaxAttempts": 5,
                 "BackoffRate": 2.0,
                 "JitterStrategy": "FULL"
               }
@@ -453,7 +472,7 @@
               {
                 "Variable": "$.check.state",
                 "StringEquals": "READY",
-                "Next": "OversizeChoice"
+                "Next": "RecheckPrepare"
               },
               {
                 "Variable": "$.check.state",
@@ -462,6 +481,73 @@
               }
             ],
             "Default": "WaitRestore"
+          },
+          "RecheckPrepare": {
+            "Type": "Task",
+            "Resource": "${IngestFunctionArn}",
+            "Parameters": {
+              "action": "recheck",
+              "runId.$": "$.req.runId",
+              "item.$": "$.item",
+              "executionArn.$": "$.req.executionArn",
+              "requireApproval.$": "$.req.requireApproval"
+            },
+            "ResultPath": "$.recheck",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              },
+              {
+                "ErrorEquals": [
+                  "ApprovalCheckUnavailable"
+                ],
+                "IntervalSeconds": 10,
+                "MaxAttempts": 5,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ItemFailed"
+              }
+            ],
+            "Next": "RecheckChoice",
+            "TimeoutSeconds": 330
+          },
+          "RecheckChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.recheck.proceed",
+                "BooleanEquals": false,
+                "Next": "ItemSkippedOnRecheck"
+              }
+            ],
+            "Default": "OversizeChoice"
+          },
+          "ItemSkippedOnRecheck": {
+            "Type": "Pass",
+            "Parameters": {
+              "key.$": "$.item.key",
+              "outcome.$": "$.recheck.outcome"
+            },
+            "End": true
           },
           "ItemTimedOut": {
             "Type": "Task",

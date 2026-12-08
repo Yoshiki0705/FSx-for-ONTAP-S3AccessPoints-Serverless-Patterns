@@ -9,6 +9,9 @@ Actions:
 * ``prepare``     per object: with approval, the item must be ``INGEST_APPROVED`` by this execution within
                   the validity window; then ``EXISTS`` if the Access Point already has the key (never
                   overwritten), otherwise the copy plan
+* ``recheck``     ``prepare`` run again after the S3 Glacier restore wait and right before the copy: the wait
+                  lasts hours, the Access Point cannot refuse an overwrite itself, and the approval may have
+                  expired meanwhile
 * ``check``       read the ``Restore`` header of a ``HeadObject`` response: READY, WAITING or TIMEOUT
 * ``hash_source`` an object that carries no whole-object S3 checksum: hash the source before it is copied
 * ``bucket_only`` an object above the Access Point upload limit: nothing is copied, the ledger gets
@@ -32,6 +35,7 @@ from datetime import datetime, timedelta, timezone
 import boto3
 from botocore.exceptions import ClientError
 
+from shared.archive_verify import approval_sign as S
 from shared.archive_verify import ledger as L
 from shared.archive_verify.ingest import (
     record_source_digest,
@@ -40,7 +44,7 @@ from shared.archive_verify.ingest import (
     verify_ingested,
 )
 from shared.archive_verify.ledger import Ledger
-from shared.archive_verify.plan import copy_source
+from shared.archive_verify.plan import check_restore_poll_budget, copy_source
 from shared.archive_verify.reapply import reapply_script
 from shared.archive_verify.runtime import MANIFEST_PREFIX, RuntimeConfig, put_json
 from shared.exceptions import InvalidInput, S3ApHelperError, lambda_error_handler
@@ -70,19 +74,68 @@ def restore_state(head: dict, needs_restore: bool) -> str:
     return "WAITING" if 'ongoing-request="true"' in header else "READY"
 
 
-def approval_is_current(item: dict, execution_arn: str, validity_hours: float, now: datetime | None = None) -> bool:
-    """True when this execution recorded the approval of the item and it is inside the validity window."""
+REASON_NOT_APPROVED = "NOT_APPROVED_STATUS"
+REASON_OTHER_EXECUTION = "APPROVED_BY_ANOTHER_EXECUTION"
+REASON_TIME_UNREADABLE = "APPROVAL_TIME_UNREADABLE"
+REASON_EXPIRED = "APPROVAL_EXPIRED"
+REASON_SIGNATURE = "APPROVAL_SIGNATURE_INVALID"
+
+
+def approval_refusal(item: dict, execution_arn: str, validity_hours: float, now: datetime | None = None) -> str | None:
+    """Why this execution may not copy the item, or None when its approval is current.
+
+    ``APPROVAL_EXPIRED`` is the one a reader can cause with a slow restore: the approval time is taken
+    before the restore is requested, so a restore that takes longer than ``ApprovalValidityHours`` ends
+    with the approval already out of date when the copy is about to start.
+    """
     if item.get("status") != L.INGEST_APPROVED or item.get("direction") != L.DIRECTION_INGEST:
-        return False
+        return REASON_NOT_APPROVED
     if not item.get("approvalExecutionArn") or item["approvalExecutionArn"] != execution_arn:
-        return False
+        return REASON_OTHER_EXECUTION
     try:
         approved_at = datetime.fromisoformat(str(item.get("approvedAt")))
     except ValueError:
-        return False
+        return REASON_TIME_UNREADABLE
     if approved_at.tzinfo is None:
         approved_at = approved_at.replace(tzinfo=timezone.utc)
-    return (now or datetime.now(timezone.utc)) - approved_at <= timedelta(hours=validity_hours)
+    if (now or datetime.now(timezone.utc)) - approved_at > timedelta(hours=validity_hours):
+        return REASON_EXPIRED
+    return None
+
+
+def approval_is_current(item: dict, execution_arn: str, validity_hours: float, now: datetime | None = None) -> bool:
+    """True when this execution recorded the approval of the item and it is inside the validity window."""
+    return approval_refusal(item, execution_arn, validity_hours, now) is None
+
+
+# One verifier per container, as in the delete function: a signed record is read and verified once.
+_VERIFIERS: dict[tuple[str, str], S.ApprovalVerifier] = {}
+
+
+def signed_approval_holds(cfg: RuntimeConfig, run_id: str, row: dict) -> bool:
+    """True when the signed approval record covers this ledger item (the check the delete step makes).
+
+    The ledger is plain data. Without this, a principal that can write the table could mark an ingest item
+    ``INGEST_APPROVED`` and the copy would run with no person's approval. A throttled ``kms:Verify`` raises
+    ``ApprovalCheckUnavailable`` so that Step Functions retries; nothing is copied meanwhile.
+    """
+    cache_key = (cfg.approval_signing_key_id, cfg.archive_bucket)
+    verifier = _VERIFIERS.get(cache_key)
+    if verifier is None:
+        verifier = _VERIFIERS[cache_key] = S.ApprovalVerifier(
+            kms=boto3.client("kms"), key_id=cfg.approval_signing_key_id, bucket=cfg.archive_bucket
+        )
+    try:
+        verifier.check(run_id, row)
+    except S.ApprovalSignatureError as e:
+        logger.warning("refusing to copy: run=%s: %s", run_id, e)
+        return False
+    except S.ApprovalCheckUnavailable:
+        raise
+    except Exception:  # noqa: BLE001 - fail closed: an approval that cannot be checked is not shown valid
+        logger.exception("refusing to copy: run=%s: the approval could not be checked", run_id)
+        return False
+    return True
 
 
 def _ledger_attrs(req: dict, item: dict) -> dict:
@@ -101,6 +154,7 @@ def _ledger_attrs(req: dict, item: dict) -> dict:
 
 
 def select(cfg: RuntimeConfig, event: dict, ledger: Ledger | None = None, s3=None) -> dict:
+    check_restore_poll_budget(cfg.restore_max_wait_hours, cfg.restore_poll_minutes)
     req = validate_ingest_input(
         event.get("input") or {},
         allowed_bucket=cfg.ingest_source_bucket,
@@ -110,6 +164,9 @@ def select(cfg: RuntimeConfig, event: dict, ledger: Ledger | None = None, s3=Non
     ledger = ledger or Ledger(cfg.ledger_table)
     if ledger.has_items(req["runId"]):
         raise InvalidInput(f"runId {req['runId']!r} already has ledger items. Use a new runId")
+    if ledger.claim_run(req["runId"], event.get("executionArn", "")) == "taken":
+        # No item exists yet, but another execution has started this run id and is still listing.
+        raise InvalidInput(f"runId {req['runId']!r} is already used by another execution. Use a new runId")
     s3 = s3 or boto3.client("s3")
     items, exclusions = select_candidates(s3, req, cfg.threshold_bytes)
     with ThreadPoolExecutor(max_workers=16) as pool:
@@ -146,7 +203,7 @@ def select(cfg: RuntimeConfig, event: dict, ledger: Ledger | None = None, s3=Non
             for i in items
         ],
     }
-    put_json(cfg.archive_bucket, manifest_key, manifest)
+    manifest_sha256 = put_json(cfg.archive_bucket, manifest_key, manifest)
     put_json(
         cfg.archive_bucket,
         items_key,
@@ -175,6 +232,7 @@ def select(cfg: RuntimeConfig, event: dict, ledger: Ledger | None = None, s3=Non
         "bucket": cfg.archive_bucket,
         "itemsKey": items_key,
         "manifestKey": manifest_key,
+        "manifestSha256": manifest_sha256,
         "executionArn": event.get("executionArn", ""),
         "pollSeconds": cfg.restore_poll_minutes * 60,
         "maxAttempts": max(1, cfg.restore_max_wait_hours * 60 // cfg.restore_poll_minutes),
@@ -190,8 +248,22 @@ def prepare(cfg: RuntimeConfig, event: dict, ledger: Ledger | None = None, helpe
     if row is None or row.get("direction") != L.DIRECTION_INGEST:
         return {"proceed": False, "outcome": "NO_LEDGER_ITEM"}
     if event.get("requireApproval"):
-        if not approval_is_current(row, event.get("executionArn", ""), cfg.approval_validity_hours):
-            return {"proceed": False, "outcome": "NOT_APPROVED", "status": row.get("status")}
+        reason = approval_refusal(row, event.get("executionArn", ""), cfg.approval_validity_hours)
+        if reason:
+            if reason == REASON_EXPIRED:
+                # Leave the item INGEST_APPROVED (nothing was copied) and say why in the ledger, so the run
+                # summary can tell a lapsed approval from a file nobody approved.
+                ledger.update(
+                    run_id,
+                    key,
+                    L.INGEST_APPROVED,
+                    only_if_status=L.INGEST_APPROVED,
+                    notCopiedReason=REASON_EXPIRED,
+                    notCopiedAt=L.now_iso(),
+                )
+            return {"proceed": False, "outcome": "NOT_APPROVED", "status": row.get("status"), "reason": reason}
+        if cfg.approval_signing and not signed_approval_holds(cfg, run_id, row):
+            return {"proceed": False, "outcome": "NOT_APPROVED", "status": S.INVALID_STATUS, "reason": REASON_SIGNATURE}
     elif row.get("status") != L.INGEST_LISTED:
         return {"proceed": False, "outcome": "NOT_LISTED", "status": row.get("status")}
     helper = helper or S3ApHelper(cfg.access_point)
@@ -230,6 +302,11 @@ def summarize_items(items: list[dict]) -> dict:
         "changed": [i["key"] for i in mine if i.get("status") == L.CHANGED],
         "failed": [i["key"] for i in mine if i.get("status") == L.FAILED],
         "notCopied": [i["key"] for i in mine if i.get("status") in _LISTED],
+        # Files whose approval lapsed while they waited for the restore. Start the run again, with a
+        # larger ApprovalValidityHours or tier Standard; the restore is already paid for.
+        "approvalExpired": [
+            i["key"] for i in mine if i.get("status") in _LISTED and i.get("notCopiedReason") == REASON_EXPIRED
+        ],
         "inBucketOnly": [
             {"key": i["key"], "s3Uri": f"s3://{i.get('sourceBucket', '')}/{i.get('sourceKey', '')}"}
             for i in mine
@@ -284,6 +361,8 @@ def summarize(
     metrics.put_metric("IngestVerified", counts.get(L.INGEST_VERIFIED, 0), "Count")
     metrics.put_metric("IngestMismatch", counts.get(L.INGEST_MISMATCH, 0), "Count")
     metrics.put_metric("IngestExists", counts.get(L.EXISTS, 0), "Count")
+    metrics.put_metric("IngestFailed", counts.get(L.FAILED, 0), "Count")
+    metrics.put_metric("IngestNotCopied", len(detail["notCopied"]), "Count")
     metrics.put_metric("IngestBytesCopied", detail["bytesCopied"], "Bytes")
     metrics.flush()
     if cfg.sns_topic_arn:
@@ -316,6 +395,8 @@ def handler(event, context):
         return select(cfg, event, ledger)
     if action == "prepare":
         return prepare(cfg, event, ledger)
+    if action == "recheck":
+        return prepare(cfg, event, ledger)  # the same checks, made again after the restore wait
     if action == "check":
         state = restore_state(event["head"], True)
         attempt = int(event.get("attempt", 0)) + 1

@@ -85,7 +85,10 @@ def test_the_state_machine_skips_the_copy_for_an_oversize_file():
     assert STATES["OversizeChoice"]["Choices"][0]["Next"] == "RecordInBucket"
     assert STATES["OversizeChoice"]["Default"] == "SizeChoiceR"
     assert STATES["NeedsRestoreChoice"]["Default"] == "OversizeChoice"
-    assert STATES["RestoreStateChoice"]["Choices"][0]["Next"] == "OversizeChoice"
+    # After the restore wait the "does the file exist now" check runs first (tests/test_recheck_before_copy.py),
+    # then the same size check.
+    assert STATES["RestoreStateChoice"]["Choices"][0]["Next"] == "RecheckExists"
+    assert STATES["RecheckChoice"]["Default"] == "OversizeChoice"
     assert STATES["RecordInBucket"]["Parameters"]["action"] == "bucket_only"
     assert STATES["RecordInBucket"]["Next"] == "ItemInBucket"
     assert STATES["ItemInBucket"]["Parameters"]["outcome"] == "RESTORED_IN_BUCKET"

@@ -8,6 +8,8 @@ Actions:
 * ``prepare``   per file: does the Access Point already have it (``EXISTS``), and does it need a restore request.
                The one exception is a file whose ledger status is ``RESTORE_MISMATCH`` in a run started with
                ``retryMismatched: true``: its existing, wrong copy on the Access Point is overwritten
+* ``recheck``   the same existence check, run again after the restore wait and right before the copy
+               (the wait lasts hours and the Access Point cannot refuse an overwrite by itself)
 * ``check``     read the ``Restore`` header from a ``HeadObject`` response: READY, WAITING or TIMEOUT
 * ``bucket_only`` a file above the Access Point upload limit: the Glacier restore was requested, the copy
                is skipped, the ledger gets ``RESTORED_IN_BUCKET`` and the operator downloads the file
@@ -35,7 +37,13 @@ import boto3
 
 from shared.archive_verify import ledger as L
 from shared.archive_verify.ledger import Ledger
-from shared.archive_verify.plan import ACCESS_POINT_UPLOAD_LIMIT_BYTES, RESTORE_TIERS, copy_source, valid_run_id
+from shared.archive_verify.plan import (
+    ACCESS_POINT_UPLOAD_LIMIT_BYTES,
+    RESTORE_TIERS,
+    check_restore_poll_budget,
+    copy_source,
+    valid_run_id,
+)
 from shared.archive_verify.reapply import reapply_script
 from shared.archive_verify.restore_verify import verify_restored
 from shared.archive_verify.runtime import MANIFEST_PREFIX, RuntimeConfig, put_json
@@ -150,6 +158,29 @@ def restore_state(head: dict, storage_class: str) -> str:
     return "WAITING" if 'ongoing-request="true"' in header else "READY"
 
 
+def target_state(cfg: RuntimeConfig, ledger: Ledger, event: dict) -> dict:
+    """``{"exists", "overwrite"}`` for the file a restore is about to write.
+
+    ``exists`` is True when the Access Point already has the key and the restore must not replace it.
+    ``overwrite`` is True for the one permitted replacement: a file whose ledger status is
+    ``RESTORE_MISMATCH`` in a run started with ``retryMismatched: true``.
+
+    The Access Point does not support conditional writes, so this check is the only guard against
+    overwriting. It runs in ``prepare`` and again (``recheck``) after the S3 Glacier restore wait, which
+    lasts hours, immediately before the copy. A check made before the wait does not cover the wait.
+    """
+    item = event["item"]
+    if item.get("overwrite") is True and _is_mismatch(ledger, event.get("runId"), item["key"]):
+        return {"exists": False, "overwrite": True}  # the existing copy is the one that failed verification
+    try:
+        S3ApHelper(cfg.access_point).head_object(item["key"])
+        return {"exists": True, "overwrite": False}
+    except S3ApHelperError as e:
+        if e.error_code not in _NOT_FOUND:
+            raise
+    return {"exists": False, "overwrite": False}
+
+
 @trace_lambda_handler
 @lambda_error_handler
 def handler(event, context):
@@ -158,6 +189,7 @@ def handler(event, context):
     action = event.get("action")
 
     if action == "select":
+        check_restore_poll_budget(cfg.restore_max_wait_hours, cfg.restore_poll_minutes)
         req = validate_restore_input(event.get("input") or {}, event.get("executionName", ""))
         items = select_items(ledger, req)
         key = f"{MANIFEST_PREFIX}{req['runId']}-restore-{req['restoreRunId']}-items.json"
@@ -172,19 +204,17 @@ def handler(event, context):
             "config": cfg.public(),
         }
 
+    if action == "recheck":
+        return target_state(cfg, ledger, event)
+
     if action == "prepare":
         item = event["item"]
-        if item.get("overwrite") is True and _is_mismatch(ledger, event.get("runId"), item["key"]):
-            pass  # the existing copy is the one that failed verification; the copy below replaces it
-        else:
-            try:
-                S3ApHelper(cfg.access_point).head_object(item["key"])
-                return {"exists": True}
-            except S3ApHelperError as e:
-                if e.error_code not in ("404", "NoSuchKey", "NotFound"):
-                    raise
+        target = target_state(cfg, ledger, event)
+        if target["exists"]:
+            return {"exists": True}
         return {
             "exists": False,
+            "overwrite": target["overwrite"],
             "needsRestore": item["storageClass"] in _NEEDS_RESTORE,
             "oversize": int(item.get("size", 0)) > ACCESS_POINT_UPLOAD_LIMIT_BYTES,
             "attempt": 0,

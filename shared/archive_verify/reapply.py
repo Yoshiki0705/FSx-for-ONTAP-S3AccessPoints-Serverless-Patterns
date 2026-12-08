@@ -70,6 +70,13 @@ def reapply_script(run_id: str, items: list[dict], *, subject: str = "restore") 
         "#!/bin/sh",
         f"# Reapply file attributes after {subject}. Run id: {run_id}",
         "# Run as root on a host that mounts the volume over NFS.",
+        "# If the export policy rule that matches this host has superuser set to none, ONTAP maps root to an",
+        "# anonymous user and chown can fail. Check the rule before running: vserver export-policy rule show",
+        "# MOUNT_ROOT is the NFS mount of the volume's junction path. Read the path with:",
+        "#   aws fsx describe-volumes --volume-ids <volume ID> --query 'Volumes[0].OntapConfiguration.JunctionPath'",
+        "# This script puts back uid, gid, mode and mtime only. A Windows ACL and the NTFS owner are not stored",
+        "# in the archive and are not restored: files on an NTFS-style volume keep the owner and ACL the Access",
+        "# Point gave them when they were written.",
         "set -eu",
         ': "${MOUNT_ROOT:?set MOUNT_ROOT to the NFS mount point that corresponds to the Access Point root}"',
     ]

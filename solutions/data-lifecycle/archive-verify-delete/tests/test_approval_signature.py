@@ -21,6 +21,7 @@ from avd_support import AP, ARCHIVE, PATTERN_DIR, REGION, load_handler
 from botocore.exceptions import ClientError
 
 from shared.archive_verify import ledger as L
+from shared.archive_verify.checksums import hash_stream
 from shared.archive_verify.runtime import RuntimeConfig
 
 approval = load_handler("approval")
@@ -51,11 +52,14 @@ def _put_verified(aws, ledger, key="docs/a.txt", body=b"hello", run="run1"):
         L.VERIFIED,
         size=len(body),
         etag=put["ETag"],
-        sha256=hashlib.sha256(body).hexdigest(),
         archiveBucket=ARCHIVE,
         archiveKey=f"data/{run}/{key}",
         secondCopyRequired=False,
+        isLarge=False,
+        **hash_stream([body]).as_ledger(),
     )
+    # A VERIFIED item has its copy in the archive bucket, and the delete step looks at it again.
+    aws.put_object(Bucket=ARCHIVE, Key=f"data/{run}/{key}", Body=body, ChecksumAlgorithm="SHA256")
 
 
 def _approve(aws, ledger, run="run1", keys=("docs/a.txt",), execution=CLAIM, approver=APPROVER):
@@ -348,7 +352,11 @@ def test_delete_refuses_when_kms_verify_fails(aws, ledger, signing, lambda_conte
     assert _exists(aws)
 
 
-def test_delete_refuses_when_kms_is_unreachable(aws, ledger, signing, lambda_context, monkeypatch):
+def test_delete_does_not_delete_when_kms_is_unreachable(aws, ledger, signing, lambda_context, monkeypatch):
+    """A throttled ``kms:Verify`` is not a verdict on the approval. The call raises so that Step Functions
+    retries it (see test_delete_hardening.py); the file stays, and the item stays APPROVED unmarked."""
+    from shared.archive_verify import approval_sign as S
+
     _approve(aws, ledger)
     real = botocore.client.BaseClient._make_api_call
 
@@ -358,8 +366,10 @@ def test_delete_refuses_when_kms_is_unreachable(aws, ledger, signing, lambda_con
         return real(self, operation_name, kwargs)
 
     monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", fail_verify)
-    assert _delete(lambda_context)["status"] == "approval signature invalid"
+    with pytest.raises(S.ApprovalCheckUnavailable):
+        _delete(lambda_context)
     assert _exists(aws)
+    assert ledger.get("run1", "docs/a.txt")["status"] == L.APPROVED
 
 
 def test_a_signature_made_by_another_key_is_refused(aws, ledger, signing, lambda_context, monkeypatch):
@@ -521,3 +531,198 @@ def test_the_audit_tool_reports_an_edited_manifest(aws, ledger, signing):
     aws.put_object(Bucket=ARCHIVE, Key="manifests/run1.json", Body=b'{"runId": "run1", "extra": 1}')
     ok, lines = _audit(signing[1])
     assert not ok and any(line.startswith("BREAK") and "manifest" in line for line in lines)
+
+
+# ---- resume: a run approved again by a new execution ---------------------------------------------
+CLAIM2 = "arn:aws:states:ap-northeast-1:123456789012:execution:avd-archive:exec-2"
+ROUND2 = "manifests/run1/resume-2-approval-signed.json"
+
+
+def _resume_approve(aws, ledger, execution=CLAIM2, run="run1"):
+    """What the second execution of ``resume`` finds: the item put back to VERIFIED, the manifests in place."""
+    ledger.update(run, "docs/a.txt", L.VERIFIED)
+    return approval.approve(
+        RuntimeConfig.from_env(),
+        {
+            "runId": run,
+            "approval": {"approved": True, "approver": APPROVER},
+            "requestedBy": STARTER,
+            "bucket": ARCHIVE,
+            "itemsKey": f"manifests/{run}-items.json",
+            "manifestKey": f"manifests/{run}.json",
+            "executionArn": execution,
+        },
+        ledger=ledger,
+    )
+
+
+def test_a_resumed_run_is_approved_again_in_a_new_round_of_the_same_chain(aws, ledger, signing, lambda_context):
+    _approve(aws, ledger)
+    first = _signed(aws)
+    out = _resume_approve(aws, ledger)
+    assert out["approved"] is True and out["marked"] == 1
+    second = json.loads(aws.get_object(Bucket=ARCHIVE, Key=ROUND2)["Body"].read())
+    assert second["payload"]["executionArn"] == CLAIM2
+    assert second["payload"]["prevSignature"] == first["signature"]
+    assert _signed(aws) == first  # the first round is untouched
+    item = ledger.get("run1", "docs/a.txt")
+    assert item["approvalSigKey"] == ROUND2 and item["approvalPayloadSha256"] == second["payloadSha256"]
+    assert ledger.get("#CHAIN", "head")["signature"] == second["signature"]
+    assert _delete(lambda_context, claim=CLAIM2)["outcome"] == "DELETED"
+    assert not _exists(aws)
+
+
+def test_a_retried_resume_approval_reuses_its_round(aws, ledger, signing):
+    _approve(aws, ledger)
+    _resume_approve(aws, ledger)
+    before = json.loads(aws.get_object(Bucket=ARCHIVE, Key=ROUND2)["Body"].read())
+    out = _resume_approve(aws, ledger)  # the same execution again
+    assert out["approved"] is True
+    assert json.loads(aws.get_object(Bucket=ARCHIVE, Key=ROUND2)["Body"].read()) == before
+    assert "Contents" not in aws.list_objects_v2(Bucket=ARCHIVE, Prefix="manifests/run1/resume-3")
+    assert ledger.get("#CHAIN", "head")["signature"] == before["signature"]
+
+
+def test_a_third_execution_takes_round_three(aws, ledger, signing):
+    _approve(aws, ledger)
+    _resume_approve(aws, ledger)
+    _resume_approve(aws, ledger, execution=CLAIM + "-3")
+    assert ledger.get("run1", "docs/a.txt")["approvalSigKey"] == "manifests/run1/resume-3-approval-signed.json"
+
+
+def test_the_old_round_does_not_cover_the_new_execution(aws, ledger, signing, lambda_context):
+    """The item names round 2 but carries execution 1's stamp: the signed record of round 2 disagrees."""
+    _approve(aws, ledger)
+    _resume_approve(aws, ledger)
+    ledger.update("run1", "docs/a.txt", L.APPROVED, approvalExecutionArn=CLAIM)
+    assert _delete(lambda_context, claim=CLAIM)["status"] == "approval signature invalid"
+    assert _exists(aws)
+
+
+@pytest.mark.parametrize(
+    "sig_key",
+    [
+        "manifests/run2-approval-signed.json",  # another run's first round
+        "manifests/run2/resume-2-approval-signed.json",  # another run's later round
+        "manifests/run1/resume-1-approval-signed.json",  # round 1 has one key only
+        "manifests/run1/resume-02-approval-signed.json",
+        "manifests/run1/resume-999-approval-signed.json",
+        "manifests/run1/../run2/resume-2-approval-signed.json",
+        "manifests/run1/resume-2-approval-signed.json.bak",
+    ],
+)
+def test_an_item_cannot_name_a_record_of_another_run_or_an_invented_round(
+    aws, ledger, signing, lambda_context, sig_key
+):
+    _approve(aws, ledger)
+    _approve(aws, ledger, run="run2", execution=CLAIM + "-b", keys=("docs/b.txt",))
+    other = json.loads(aws.get_object(Bucket=ARCHIVE, Key=SIGNED.format(run="run2"))["Body"].read())
+    aws.put_object(Bucket=ARCHIVE, Key=sig_key, Body=json.dumps(other).encode())
+    ledger.update(
+        "run1", "docs/a.txt", L.APPROVED, approvalSigKey=sig_key, approvalPayloadSha256=other["payloadSha256"]
+    )
+    assert _delete(lambda_context)["status"] == "approval signature invalid"
+    assert _exists(aws)
+
+
+def test_signed_key_rounds_cannot_collide_with_any_run_id():
+    from shared.archive_verify.approval_sign import is_signed_key_of, signed_key
+    from shared.archive_verify.plan import valid_run_id
+
+    assert signed_key("r1") == "manifests/r1-approval-signed.json"  # the bytes every older record has
+    assert signed_key("r1", 2) == "manifests/r1/resume-2-approval-signed.json"
+    assert is_signed_key_of("r1", signed_key("r1", 7)) and not is_signed_key_of("r2", signed_key("r1", 7))
+    # a run id has no "/", so the later rounds are outside every run id's first-round key space
+    with pytest.raises(Exception):
+        valid_run_id("r1/resume-2")
+
+
+def test_a_run_that_was_approved_fifty_times_must_use_a_new_run_id(aws, ledger, signing):
+    _approve(aws, ledger)
+    for n in range(2, 51):
+        _resume_approve(aws, ledger, execution=f"{CLAIM}-{n}")
+    with pytest.raises(Exception, match="new runId"):
+        _resume_approve(aws, ledger, execution=CLAIM + "-51")
+    assert ledger.get("run1", "docs/a.txt")["status"] == L.VERIFIED
+
+
+def test_the_audit_tool_accepts_a_chain_with_a_resume_round(aws, ledger, signing):
+    _approve(aws, ledger)
+    _approve(aws, ledger, run="run2", execution=CLAIM + "-b", keys=("docs/b.txt",))
+    _resume_approve(aws, ledger)
+    ok, lines = _audit(signing[1])
+    assert ok, lines
+    assert len(lines) == 4  # 3 records + the chain head
+
+
+# ---- transient errors on the signing side, and one read of the manifest --------------------------
+def _throttle(monkeypatch, operation, code):
+    real = botocore.client.BaseClient._make_api_call
+
+    def fail(self, operation_name, kwargs):
+        if operation_name == operation:
+            raise ClientError({"Error": {"Code": code, "Message": "slow"}}, operation)
+        return real(self, operation_name, kwargs)
+
+    monkeypatch.setattr(botocore.client.BaseClient, "_make_api_call", fail)
+
+
+def test_a_throttled_kms_sign_is_a_retryable_error_and_approves_nothing(aws, ledger, signing, monkeypatch):
+    from shared.archive_verify.approval_sign import ApprovalCheckUnavailable
+
+    _throttle(monkeypatch, "Sign", "ThrottlingException")
+    with pytest.raises(ApprovalCheckUnavailable):
+        _approve(aws, ledger)
+    assert ledger.get("run1", "docs/a.txt")["status"] == L.VERIFIED
+
+
+def test_a_slow_down_reading_the_existing_record_is_a_retryable_error(aws, ledger, signing, monkeypatch):
+    from shared.archive_verify.approval_sign import ApprovalCheckUnavailable, existing_record
+
+    _throttle(monkeypatch, "GetObject", "SlowDown")
+    with pytest.raises(ApprovalCheckUnavailable):
+        existing_record(ARCHIVE, "run1")
+
+
+def test_an_access_denied_signing_error_is_still_a_plain_error(aws, ledger, signing, monkeypatch):
+    from shared.archive_verify.approval_sign import ApprovalCheckUnavailable
+
+    _throttle(monkeypatch, "Sign", "AccessDeniedException")
+    with pytest.raises(ClientError) as e:
+        _approve(aws, ledger)
+    assert not isinstance(e.value, ApprovalCheckUnavailable)
+
+
+def test_the_manifest_is_read_once_and_the_digest_checked_is_the_digest_signed(aws, ledger, signing, monkeypatch):
+    from shared.archive_verify import approval_sign as S
+
+    _put_verified(aws, ledger)
+    body = json.dumps({"runId": "run1"}).encode()
+    aws.put_object(Bucket=ARCHIVE, Key="manifests/run1.json", Body=body)
+    aws.put_object(Bucket=ARCHIVE, Key="manifests/run1-items.json", Body=json.dumps([{"key": "docs/a.txt"}]).encode())
+    reads = []
+    real = S.manifest_sha256
+
+    def counting(bucket, key, session=None):
+        reads.append(key)
+        return real(bucket, key, session)
+
+    monkeypatch.setattr(S, "manifest_sha256", counting)
+    digest = hashlib.sha256(body).hexdigest()
+    out = approval.approve(
+        RuntimeConfig.from_env(),
+        {
+            "runId": "run1",
+            "approval": {"approved": True, "approver": APPROVER},
+            "requestedBy": STARTER,
+            "bucket": ARCHIVE,
+            "itemsKey": "manifests/run1-items.json",
+            "manifestKey": "manifests/run1.json",
+            "manifestSha256": digest,
+            "executionArn": CLAIM,
+        },
+        ledger=ledger,
+    )
+    assert out["approved"] is True
+    assert reads == ["manifests/run1.json"]
+    assert _signed(aws)["payload"]["manifestSha256"] == digest

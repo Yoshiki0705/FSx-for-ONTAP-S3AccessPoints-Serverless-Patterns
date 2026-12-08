@@ -556,11 +556,27 @@ def test_alarms_cover_failures_approval_wait_stuck_deletes_and_mismatches():
         "FilesStuckDeletingAlarm",
         "FilesMismatchAlarm",
         "RestoreMismatchAlarm",
+        "FilesFailedAlarm",
+        "ApprovalSignatureInvalidAlarm",
+        "IngestMismatchAlarm",
+        "IngestFailedAlarm",
+        "IngestNotCopiedAlarm",
+        "WatchdogHeartbeatAlarm",
     }
     for name, a in alarms.items():
         assert a["Properties"]["AlarmActions"] == [{"Ref": "NotificationTopic"}], name
     names = {a["Properties"].get("MetricName") for a in alarms.values()}
-    assert {"ApprovalPendingHours", "FilesStuckDeleting", "FilesMismatch", "RestoreMismatch"} <= names
+    assert {
+        "ApprovalPendingHours",
+        "FilesStuckDeleting",
+        "FilesMismatch",
+        "RestoreMismatch",
+        "FilesFailed",
+        "ApprovalSignatureInvalid",
+        "IngestMismatch",
+        "IngestFailed",
+        "IngestNotCopied",
+    } <= names
 
 
 def test_alarm_dimensions_match_what_the_functions_emit():

@@ -23,7 +23,13 @@ A file is deleted only when all of these hold:
 5. with ``ApprovalSigning`` on, the signed approval record named by the item verifies with KMS and
    covers the ledger item exactly (approver, time, execution, size, ETag, checksum). The ledger and the
    manifests are plain data; the signature is what a change to them cannot reproduce. Any failure
-   (record missing, ``kms:Verify`` failing or unreachable, a field that differs) is ``NOT_APPROVED``
+   (record missing, a signature that does not verify, a field that differs) is ``NOT_APPROVED``. A call
+   that failed in a way worth retrying (KMS or S3 throttling, ``DescribeExecution`` throttling) raises
+   ``ApprovalCheckUnavailable`` instead, so that Step Functions retries the task; nothing is deleted meanwhile
+6. the copy in the archive bucket (and the second copy, when one is required) still exists and still has the
+   checksum the ledger holds. The verification of the copy was made when it was written, hours or days
+   before; this is a ``HeadObject`` made now. The bucket and key are rebuilt from the configuration, not read
+   from the ledger. A copy that is gone or different is ``NOT_VERIFIED`` and the file stays
 
 The delete is idempotent. The function holds a claim (``DELETING`` plus ``claimedBy``, the
 execution that runs it). When a call fails after the file was deleted (a client timeout, a
@@ -36,15 +42,18 @@ execution ended.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import datetime, timedelta, timezone
 
 import boto3
+from botocore.exceptions import ClientError
 
 from shared.archive_verify import approval_sign as S
 from shared.archive_verify import ledger as L
+from shared.archive_verify.checksums import expected_algorithm, sha256_hex_to_b64, verify_head
 from shared.archive_verify.ledger import Ledger
-from shared.archive_verify.plan import etag_equal, parse_dry_run
+from shared.archive_verify.plan import archive_key, etag_equal, parse_dry_run
 from shared.archive_verify.runtime import RuntimeConfig
 from shared.exceptions import InvalidInput, S3ApHelperError, lambda_error_handler
 from shared.observability import trace_lambda_handler
@@ -54,6 +63,40 @@ logger = logging.getLogger(__name__)
 
 NOT_FOUND = ("404", "NoSuchKey", "NotFound")
 DEFAULT_APPROVAL_VALIDITY_HOURS = 24
+ARCHIVE_COPY_CHANGED = "archive copy missing or changed"
+
+# One verifier per (key, bucket) for the life of the container: a run of many files reads and verifies
+# the signed record once per container instead of once per file. See ``S.ApprovalVerifier``.
+_VERIFIERS: dict[tuple[str, str], S.ApprovalVerifier] = {}
+
+
+def log_key(key: str) -> str:
+    """A file key can hold a person's name or a case identifier; the log carries 12 hex digits of its SHA-256."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+
+
+def archive_copy_intact(s3, bucket: str, key: str, item: dict) -> tuple[bool, str]:
+    """Does ``bucket``/``key`` still hold the file the ledger describes? ``HeadObject`` with checksums.
+
+    Compared with the digests of the signed record (the SHA-256 is converted from the signed hex form), not
+    with fields the signature does not cover. A missing checksum is a mismatch. Throttling and 5xx answers
+    raise ``ApprovalCheckUnavailable`` so the task is retried; any other S3 error is a refusal.
+    """
+    try:
+        head = s3.head_object(Bucket=bucket, Key=key, ChecksumMode="ENABLED")
+    except ClientError as e:
+        if S.is_transient(e):
+            raise S.ApprovalCheckUnavailable(f"archive copy: {e.response['Error']['Code']}") from e
+        return False, f"{ARCHIVE_COPY_CHANGED}: {e.response.get('Error', {}).get('Code', 'error')}"
+    sha_hex = item.get("sha256")
+    ok, reason = verify_head(
+        head,
+        size=int(item["size"]),
+        sha256_b64=sha256_hex_to_b64(sha_hex) if sha_hex else "",
+        crc64nvme_b64=item.get("crc64nvme") or "",
+        algorithm=expected_algorithm(bool(item.get("isLarge"))),
+    )
+    return (True, "match") if ok else (False, f"{ARCHIVE_COPY_CHANGED}: {reason}")
 
 
 def approval_is_current(item: dict, claim: str, validity_hours: float, now: datetime | None = None) -> bool:
@@ -83,6 +126,7 @@ def delete_one(
     approval_validity_hours: float = DEFAULT_APPROVAL_VALIDITY_HOURS,
     execution_state=None,
     approval_verifier: S.ApprovalVerifier | None = None,
+    archive_check=None,
 ) -> dict:
     """Return ``{"key", "outcome", ...}``: DELETED, DRY_RUN, CHANGED, NOT_APPROVED or NOT_VERIFIED."""
     if parse_dry_run(dry_run):
@@ -113,11 +157,22 @@ def delete_one(
         try:
             approval_verifier.check(run_id, item)
         except S.ApprovalSignatureError as e:
-            logger.warning("refusing to delete %s: %s", key, e)
+            logger.warning("refusing to delete: run=%s key_sha256=%s: %s", run_id, log_key(key), e)
+            # The item stays APPROVED. The mark lets the run summary count it and an alarm fire.
+            ledger.update(run_id, key, L.APPROVED, only_if_status=L.APPROVED, approvalCheck="INVALID")
             return {"key": key, "outcome": "NOT_APPROVED", "status": S.INVALID_STATUS}
+        except S.ApprovalCheckUnavailable:
+            raise  # Step Functions retries the task; the file stays meanwhile
         except Exception:  # noqa: BLE001 - fail closed: an approval that cannot be checked is not shown valid
-            logger.exception("refusing to delete %s: the approval signature could not be checked", key)
+            logger.exception(
+                "refusing to delete: run=%s key_sha256=%s: the approval could not be checked", run_id, log_key(key)
+            )
             return {"key": key, "outcome": "NOT_APPROVED", "status": S.INVALID_STATUS}
+    if archive_check is not None:
+        ok, reason = archive_check(item)
+        if not ok:
+            logger.warning("refusing to delete: run=%s key_sha256=%s: %s", run_id, log_key(key), reason)
+            return {"key": key, "outcome": "NOT_VERIFIED", "status": reason}
     before = (L.DELETING,) if resuming else (L.APPROVED,)
     try:
         head = helper.head_object(key)
@@ -173,6 +228,11 @@ def execution_status(sfn, arn: str) -> str:
     """Status of an execution, or ``UNKNOWN`` when it cannot be read (the caller then refuses)."""
     try:
         return sfn.describe_execution(executionArn=arn)["status"]
+    except ClientError as e:
+        if S.is_transient(e):  # throttled: ask again later rather than report the approval as void
+            raise S.ApprovalCheckUnavailable(f"DescribeExecution: {e.response['Error']['Code']}") from e
+        logger.warning("could not read execution %s; refusing to delete under it", arn)
+        return "UNKNOWN"
     except Exception:  # noqa: BLE001 - fail closed: an unreadable execution is not shown to be running
         logger.warning("could not read execution %s; refusing to delete under it", arn)
         return "UNKNOWN"
@@ -251,11 +311,25 @@ def handler(event, context):
     sfn = boto3.client("stepfunctions")
     verifier = None
     if cfg.approval_signing:
-        verifier = S.ApprovalVerifier(
-            kms=boto3.client("kms"), key_id=cfg.approval_signing_key_id, bucket=cfg.archive_bucket
-        )
+        cache_key = (cfg.approval_signing_key_id, cfg.archive_bucket)
+        verifier = _VERIFIERS.get(cache_key)
+        if verifier is None:
+            verifier = _VERIFIERS[cache_key] = S.ApprovalVerifier(
+                kms=boto3.client("kms"), key_id=cfg.approval_signing_key_id, bucket=cfg.archive_bucket
+            )
+    s3 = boto3.client("s3")
+    run_id = event["runId"]
+
+    def archive_check(item: dict) -> tuple[bool, str]:
+        key = archive_key(cfg.archive_prefix, run_id, item["key"])
+        ok, reason = archive_copy_intact(s3, cfg.archive_bucket, key, item)
+        if ok and cfg.second_copy_bucket and item.get("secondCopyRequired"):
+            ok, reason = archive_copy_intact(s3, cfg.second_copy_bucket, key, item)
+            reason = f"second {reason}" if not ok else reason
+        return ok, reason
+
     return delete_one(
-        run_id=event["runId"],
+        run_id=run_id,
         key=event["key"],
         dry_run=event.get("dryRun"),
         claim=event.get("claim"),
@@ -264,4 +338,5 @@ def handler(event, context):
         approval_validity_hours=cfg.approval_validity_hours,
         execution_state=lambda arn: execution_status(sfn, arn),
         approval_verifier=verifier,
+        archive_check=archive_check,
     )

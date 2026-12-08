@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from dataclasses import dataclass
@@ -129,14 +130,13 @@ class RuntimeConfig:
         return {"data_classification": c.value, "data_classification_label": c.label}
 
 
-def put_json(bucket: str, key: str, body, session: boto3.Session | None = None) -> None:
-    """Write ``body`` as JSON to a regular (non Access Point) bucket."""
+def put_json(bucket: str, key: str, body, session: boto3.Session | None = None) -> str:
+    """Write ``body`` as JSON to a regular (non Access Point) bucket. Returns the SHA-256 (hex) of the bytes written."""
+    data = json.dumps(body, ensure_ascii=False, default=str).encode("utf-8")
     (session or boto3.Session()).client("s3").put_object(
-        Bucket=bucket,
-        Key=key,
-        Body=json.dumps(body, ensure_ascii=False, default=str).encode("utf-8"),
-        ContentType="application/json",
+        Bucket=bucket, Key=key, Body=data, ContentType="application/json"
     )
+    return hashlib.sha256(data).hexdigest()
 
 
 def get_json(bucket: str, key: str, session: boto3.Session | None = None):

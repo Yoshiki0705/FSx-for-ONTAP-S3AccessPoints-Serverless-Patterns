@@ -843,7 +843,12 @@
         "action": "prepare",
         "runId.$": "$.plan.runId",
         "dryRun.$": "$.plan.dryRun",
-        "storageClass.$": "$.plan.storageClass"
+        "storageClass.$": "$.plan.storageClass",
+        "olderThanDays.$": "$.plan.olderThanDays",
+        "selection.$": "$.plan.selection",
+        "prefix.$": "$.plan.prefix",
+        "maxFiles.$": "$.plan.maxFiles",
+        "filters.$": "$.plan.filters"
       },
       "ResultPath": "$.prepared",
       "Retry": [
@@ -1009,6 +1014,15 @@
                 "MaxAttempts": 3,
                 "BackoffRate": 2.0,
                 "JitterStrategy": "FULL"
+              },
+              {
+                "ErrorEquals": [
+                  "ApprovalCheckUnavailable"
+                ],
+                "IntervalSeconds": 10,
+                "MaxAttempts": 5,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
               }
             ],
             "Catch": [
@@ -1021,7 +1035,7 @@
               }
             ],
             "End": true,
-            "TimeoutSeconds": 180
+            "TimeoutSeconds": 930
           },
           "DeleteFailed": {
             "Type": "Pass",
@@ -1382,7 +1396,8 @@
         "itemsKey.$": "$.prepared.itemsKey",
         "manifestKey.$": "$.prepared.manifestKey",
         "executionArn.$": "$$.Execution.Id",
-        "executionStartTime.$": "$$.Execution.StartTime"
+        "executionStartTime.$": "$$.Execution.StartTime",
+        "manifestSha256.$": "$.prepared.manifestSha256"
       },
       "ResultPath": "$.recorded",
       "Retry": [
@@ -1397,6 +1412,15 @@
           ],
           "IntervalSeconds": 5,
           "MaxAttempts": 3,
+          "BackoffRate": 2.0,
+          "JitterStrategy": "FULL"
+        },
+        {
+          "ErrorEquals": [
+            "ApprovalCheckUnavailable"
+          ],
+          "IntervalSeconds": 10,
+          "MaxAttempts": 5,
           "BackoffRate": 2.0,
           "JitterStrategy": "FULL"
         }
