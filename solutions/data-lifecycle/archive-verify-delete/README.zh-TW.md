@@ -6,9 +6,9 @@
 
 ## 概述
 
-![兩層結構圖。封存方向：Amazon FSx for NetApp ONTAP 磁碟區上的檔案經 S3 Access Points 複製到 S3 儲存貯體，完成完整性檢查和核准後刪除原檔案。匯入方向：S3 儲存貯體中的物件經 S3 Access Points 複製到磁碟區，不刪除任何內容](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview@2x.png)
+![兩層結構圖。封存方向：Amazon FSx for NetApp ONTAP 磁碟區上的檔案經 S3 Access Points 複製到 S3 儲存貯體，完成完整性檢查和核准後刪除原檔案。匯入方向：S3 儲存貯體中的物件經 S3 Access Points 複製到磁碟區，不刪除任何內容](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview@2x.png)
 
-[深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-dark@2x.png)
+[深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-dark@2x.png)
 
 本方案把 Amazon FSx for NetApp ONTAP（以下簡稱 FSx for ONTAP）磁碟區上很少被讀取的檔案，轉移到 S3 Glacier 系列儲存類別的儲存貯體，並在核准之後刪除原檔案。它由 AWS SAM 範本和函式程式碼構成，建立 3 個 AWS Step Functions 狀態機器（`archive`、`restore`、`ingest`）和 10 個 AWS Lambda 函式。以下把這套機制稱為「本模式」。本模式也包含反方向的「匯入」（把 S3 儲存貯體中的物件複製到磁碟區上）。
 
@@ -476,9 +476,9 @@ aws cloudformation describe-stacks --stack-name <stack> \
 
 ### 封存
 
-![結構圖。AWS Step Functions 呼叫 AWS Lambda、AWS Fargate 和 Amazon DynamoDB，並請求核准。檔案從磁碟區經 S3 Access Points 複製到 S3 Glacier 儲存貯體，第 2 個儲存貯體為可選](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow@2x.png)
+![結構圖。AWS Step Functions 呼叫 AWS Lambda、AWS Fargate 和 Amazon DynamoDB，並請求核准。檔案從磁碟區經 S3 Access Points 複製到 S3 Glacier 儲存貯體，第 2 個儲存貯體為可選](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-direction-flow@2x.png)
 
-[深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-dark@2x.png)
+[深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-direction-flow-dark@2x.png)
 
 啟動時的輸入，見「參數的選擇」中的[啟動時的輸入](#封存archive-狀態機器)。`olderThanDays` 必須指定，`dryRun` 的預設值是 `true`。`dryRun=false` 的執行，在 `RequireSeparateApprover=true`（預設）時，必須把啟動者的主體 ARN 填入 `requestedBy`。
 
@@ -563,9 +563,9 @@ Iceberg、Delta、Hive 格式的表的資料檔案、使用中的資料庫檔案
 
 ### 匯入
 
-![結構圖。AWS Step Functions 請求核准，對匯入源 S3 儲存貯體的物件，如果是 S3 Glacier 則先還原，然後經 S3 Access Points 複製到磁碟區並讀回。已有的鍵不會被覆蓋](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket@2x.png)
+![結構圖。AWS Step Functions 請求核准，對匯入源 S3 儲存貯體的物件，如果是 S3 Glacier 則先還原，然後經 S3 Access Points 複製到磁碟區並讀回。已有的鍵不會被覆蓋](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket@2x.png)
 
-[深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
+[深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
 
 這是把儲存貯體中的物件，經 Access Point 複製到 FSx for ONTAP 磁碟區的方向。它與封存方向相反，不刪除源儲存貯體的物件，也不刪除 Access Point 的檔案。與封存不同，沒有排除模式。如果把表格式資料（Iceberg、Delta、Hudi）的目錄指定為 `prefix`，資料檔案和中繼資料檔案會被逐個檔案（一次執行最多 1,000 個）複製，所以可能出現只複製了表的一部分的狀態。請不要把表的目錄作為匯入的對象。要複製的物件，不是從台帳，而是從源儲存貯體的清單（`prefix`）或指定的鍵（`keys`）中選擇。這是與封存、恢復分開的狀態機器（堆疊的輸出 `IngestStateMachineArn`），只有在部署時把源儲存貯體名稱填入參數 `IngestSourceBucketName` 時才會建立。輸入的 `sourceBucket` 必須與這個儲存貯體相同，IAM 也只限於這個儲存貯體的讀取。如果把封存用儲存貯體指定為源，狀態機器會拒絕。
 

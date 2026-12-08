@@ -6,9 +6,9 @@
 
 ## Descripción general
 
-![Diagrama de dos filas. Archivado: los archivos del volumen de Amazon FSx for NetApp ONTAP se copian a un bucket de S3 a través de S3 Access Points; tras la comprobación de consistencia y la aprobación, se borran los originales. Ingesta: los objetos de un bucket de S3 se copian al volumen a través de S3 Access Points y no se borra nada.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
+![Diagrama de dos filas. Archivado: los archivos del volumen de Amazon FSx for NetApp ONTAP se copian a un bucket de S3 a través de S3 Access Points; tras la comprobación de consistencia y la aprobación, se borran los originales. Ingesta: los objetos de un bucket de S3 se copian al volumen a través de S3 Access Points y no se borra nada.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
 
-[Versión con fondo oscuro](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
+[Versión con fondo oscuro](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
 
 Este patrón mueve los archivos que casi no se leen de un volumen de Amazon FSx for NetApp ONTAP (en adelante, FSx for ONTAP) a un bucket con una clase de almacenamiento de la familia S3 Glacier, y borra los archivos originales después de una aprobación. Con una plantilla de AWS SAM y el código de las funciones, crea 3 máquinas de estados de AWS Step Functions (`archive`, `restore`, `ingest`) y 10 funciones de AWS Lambda. En adelante, esta solución se llama «este patrón». También incluye la «ingesta» en sentido inverso (copiar al volumen los objetos de un bucket de S3).
 
@@ -476,9 +476,9 @@ Está en la tabla «Ingesta» de «Flujo de procesamiento» (solo se puede usar 
 
 ### Archivado
 
-![Diagrama de arquitectura. AWS Step Functions llama a AWS Lambda, AWS Fargate y Amazon DynamoDB y solicita una aprobación. Los archivos se copian del volumen al bucket de S3 Glacier a través de S3 Access Points; el segundo bucket es opcional.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow@2x.png)
+![Diagrama de arquitectura. AWS Step Functions llama a AWS Lambda, AWS Fargate y Amazon DynamoDB y solicita una aprobación. Los archivos se copian del volumen al bucket de S3 Glacier a través de S3 Access Points; el segundo bucket es opcional.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-direction-flow@2x.png)
 
-[Versión con fondo oscuro](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-dark@2x.png)
+[Versión con fondo oscuro](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-direction-flow-dark@2x.png)
 
 Las entradas de inicio están en las [Entradas de inicio](#archivado-máquina-de-estados-archive) de «Seleccionar los parámetros». `olderThanDays` es obligatorio y el valor predeterminado de `dryRun` es `true`. Una ejecución con `dryRun=false` debe incluir en `requestedBy` el ARN de la identidad que inicia cuando `RequireSeparateApprover=true` (valor predeterminado).
 
@@ -563,9 +563,9 @@ Esperas de la restauración por nivel (S3 Glacier Flexible Retrieval, 2 archivos
 
 ### Ingesta
 
-![Diagrama de arquitectura. AWS Step Functions solicita una aprobación, recupera primero los objetos del bucket de S3 de origen si están en S3 Glacier, los copia al volumen a través de S3 Access Points y los vuelve a leer. No sobrescribe las claves que ya existen.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket@2x.png)
+![Diagrama de arquitectura. AWS Step Functions solicita una aprobación, recupera primero los objetos del bucket de S3 de origen si están en S3 Glacier, los copia al volumen a través de S3 Access Points y los vuelve a leer. No sobrescribe las claves que ya existen.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket@2x.png)
 
-[Versión con fondo oscuro](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
+[Versión con fondo oscuro](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
 
 Es la dirección en la que se copian objetos de un bucket al volumen de FSx for ONTAP a través del Access Point. Es la inversa del archivado y no borra ni los objetos del bucket de origen ni los archivos del Access Point. A diferencia del archivado, no hay patrones de exclusión. Si indica en `prefix` un directorio de datos tabulares (Iceberg, Delta, Hudi), los archivos de datos y de metadatos se copian uno a uno (hasta 1.000 por ejecución), por lo que la tabla puede quedar copiada solo en parte. No incluya directorios de tablas en la ingesta. Los objetos que se copian no se eligen del ledger, sino del listado del bucket de origen (`prefix`) o de las claves indicadas (`keys`). Es una máquina de estados distinta de las del archivado y la restauración (salida de la pila `IngestStateMachineArn`), y solo se crea si, al desplegar, pone el nombre del bucket de origen en el parámetro `IngestSourceBucketName`. La entrada `sourceBucket` debe ser igual a ese único bucket, y IAM también limita el permiso a leer ese bucket. Si indica el bucket de archivado como origen, la máquina de estados lo rechaza.
 

@@ -6,9 +6,9 @@
 
 ## 概述
 
-![两层结构图。归档方向：Amazon FSx for NetApp ONTAP 卷上的文件经 S3 Access Points 复制到 S3 存储桶，完成完整性检查和批准后删除原文件。导入方向：S3 存储桶中的对象经 S3 Access Points 复制到卷，不删除任何内容](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview@2x.png)
+![两层结构图。归档方向：Amazon FSx for NetApp ONTAP 卷上的文件经 S3 Access Points 复制到 S3 存储桶，完成完整性检查和批准后删除原文件。导入方向：S3 存储桶中的对象经 S3 Access Points 复制到卷，不删除任何内容](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview@2x.png)
 
-[深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-dark@2x.png)
+[深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-dark@2x.png)
 
 本方案把 Amazon FSx for NetApp ONTAP（以下简称 FSx for ONTAP）卷上很少被读取的文件，转移到 S3 Glacier 系列存储类别的存储桶，并在批准之后删除原文件。它由 AWS SAM 模板和函数代码构成，创建 3 个 AWS Step Functions 状态机（`archive`、`restore`、`ingest`）和 10 个 AWS Lambda 函数。以下把这套机制称为“本模式”。本模式也包含反方向的“导入”（把 S3 存储桶中的对象复制到卷上）。
 
@@ -476,9 +476,9 @@ aws cloudformation describe-stacks --stack-name <stack> \
 
 ### 归档
 
-![结构图。AWS Step Functions 调用 AWS Lambda、AWS Fargate 和 Amazon DynamoDB，并请求批准。文件从卷经 S3 Access Points 复制到 S3 Glacier 存储桶，第 2 个存储桶为可选](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow@2x.png)
+![结构图。AWS Step Functions 调用 AWS Lambda、AWS Fargate 和 Amazon DynamoDB，并请求批准。文件从卷经 S3 Access Points 复制到 S3 Glacier 存储桶，第 2 个存储桶为可选](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-direction-flow@2x.png)
 
-[深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-dark@2x.png)
+[深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-direction-flow-dark@2x.png)
 
 启动时的输入，见“参数的选择”中的[启动时的输入](#归档archive-状态机)。`olderThanDays` 必须指定，`dryRun` 的默认值是 `true`。`dryRun=false` 的执行，在 `RequireSeparateApprover=true`（默认）时，必须把启动者的主体 ARN 填入 `requestedBy`。
 
@@ -563,9 +563,9 @@ Iceberg、Delta、Hive 格式的表的数据文件、使用中的数据库文件
 
 ### 导入
 
-![结构图。AWS Step Functions 请求批准，对导入源 S3 存储桶的对象，如果是 S3 Glacier 则先还原，然后经 S3 Access Points 复制到卷并读回。已有的键不会被覆盖](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket@2x.png)
+![结构图。AWS Step Functions 请求批准，对导入源 S3 存储桶的对象，如果是 S3 Glacier 则先还原，然后经 S3 Access Points 复制到卷并读回。已有的键不会被覆盖](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket@2x.png)
 
-[深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
+[深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
 
 这是把存储桶中的对象，经 Access Point 复制到 FSx for ONTAP 卷的方向。它与归档方向相反，不删除源存储桶的对象，也不删除 Access Point 的文件。与归档不同，没有排除模式。如果把表格式数据（Iceberg、Delta、Hudi）的目录指定为 `prefix`，数据文件和元数据文件会被逐个文件（一次执行最多 1,000 个）复制，所以可能出现只复制了表的一部分的状态。请不要把表的目录作为导入的对象。要复制的对象，不是从台账，而是从源存储桶的清单（`prefix`）或指定的键（`keys`）中选择。这是与归档、恢复分开的状态机（堆栈的输出 `IngestStateMachineArn`），只有在部署时把源存储桶名称填入参数 `IngestSourceBucketName` 时才会创建。输入的 `sourceBucket` 必须与这个存储桶相同，IAM 也只限于这个存储桶的读取。如果把归档用存储桶指定为源，状态机会拒绝。
 

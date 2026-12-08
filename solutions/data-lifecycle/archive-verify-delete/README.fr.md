@@ -6,9 +6,9 @@
 
 ## Vue d'ensemble
 
-![Schéma en deux rangées. Archivage : les fichiers du volume Amazon FSx for NetApp ONTAP sont copiés via S3 Access Points vers un compartiment S3, vérifiés et approuvés, puis les originaux sont supprimés. Ingestion : les objets d'un compartiment S3 sont copiés via S3 Access Points vers le volume, sans suppression.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
+![Schéma en deux rangées. Archivage : les fichiers du volume Amazon FSx for NetApp ONTAP sont copiés via S3 Access Points vers un compartiment S3, vérifiés et approuvés, puis les originaux sont supprimés. Ingestion : les objets d'un compartiment S3 sont copiés via S3 Access Points vers le volume, sans suppression.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
 
-[Version sombre](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
+[Version sombre](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
 
 Ce pattern déplace les fichiers rarement lus d'un volume Amazon FSx for NetApp ONTAP (FSx for ONTAP) vers un compartiment S3 d'une classe de stockage S3 Glacier, puis supprime les fichiers d'origine après approbation par une personne. Un modèle AWS SAM et le code des fonctions créent 3 machines d'état AWS Step Functions (`archive`, `restore` et `ingest`) et 10 fonctions AWS Lambda. Dans la suite, cette solution est appelée « ce pattern ». Il couvre aussi le sens inverse, l'« ingestion » (copie des objets d'un compartiment S3 vers le volume).
 
@@ -476,9 +476,9 @@ Elle figure dans le tableau « Ingestion » de « Flux de traitement » (utilisa
 
 ### Archivage
 
-![Schéma d'architecture. AWS Step Functions appelle AWS Lambda, AWS Fargate et Amazon DynamoDB et demande l'approbation. Les fichiers sont copiés du volume vers le compartiment S3 Glacier via S3 Access Points ; le second compartiment est facultatif.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow@2x.png)
+![Schéma d'architecture. AWS Step Functions appelle AWS Lambda, AWS Fargate et Amazon DynamoDB et demande l'approbation. Les fichiers sont copiés du volume vers le compartiment S3 Glacier via S3 Access Points ; le second compartiment est facultatif.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-direction-flow@2x.png)
 
-[Version sombre](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-dark@2x.png)
+[Version sombre](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-direction-flow-dark@2x.png)
 
 Les entrées de lancement figurent dans [Entrées de lancement](#archivage-machine-détat-archive) de « Choix des paramètres ». `olderThanDays` est obligatoire et la valeur par défaut de `dryRun` est `true`. Une exécution avec `dryRun=false` doit, quand `RequireSeparateApprover=true` (par défaut), indiquer dans `requestedBy` l'ARN du principal qui la lance.
 
@@ -563,9 +563,9 @@ Attente de restauration par niveau (S3 Glacier Flexible Retrieval, 2 fichiers de
 
 ### Ingestion
 
-![Schéma d'architecture. AWS Step Functions demande l'approbation, récupère si nécessaire (S3 Glacier) les objets du compartiment S3 source de l'ingestion, les copie vers le volume via S3 Access Points, puis les relit. Une clé qui existe déjà n'est pas écrasée.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket@2x.png)
+![Schéma d'architecture. AWS Step Functions demande l'approbation, récupère si nécessaire (S3 Glacier) les objets du compartiment S3 source de l'ingestion, les copie vers le volume via S3 Access Points, puis les relit. Une clé qui existe déjà n'est pas écrasée.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket@2x.png)
 
-[Version sombre](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
+[Version sombre](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
 
 C'est le sens qui copie les objets d'un compartiment vers un volume FSx for ONTAP via un Access Point. Il est inverse de l'archivage, et ne supprime ni les objets du compartiment source ni les fichiers de l'Access Point. Contrairement à l'archivage, il n'y a pas de motifs d'exclusion. Si vous désignez dans `prefix` un répertoire de données tabulaires (Iceberg, Delta, Hudi), les fichiers de données et les fichiers de métadonnées sont copiés un par un (1 000 éléments au plus par exécution), et seule une partie de la table peut être copiée. N'incluez pas de répertoires de tables dans l'ingestion. Les éléments à copier se choisissent non pas dans le registre, mais dans la liste du compartiment source (`prefix`) ou parmi les clés indiquées (`keys`). C'est une machine d'état distincte de l'archivage et de la restauration (sortie de pile `IngestStateMachineArn`), créée seulement si vous avez renseigné le nom du compartiment source dans le paramètre `IngestSourceBucketName` au déploiement. `sourceBucket` en entrée doit être ce compartiment unique, et IAM se limite à la lecture de ce compartiment. Si vous désignez le compartiment d'archivage comme source, la machine d'état refuse.
 

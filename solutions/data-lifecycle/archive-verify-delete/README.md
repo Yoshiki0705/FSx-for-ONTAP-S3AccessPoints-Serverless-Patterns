@@ -6,9 +6,9 @@
 
 ## 概要
 
-![2 段の構成図。アーカイブの向きでは、Amazon FSx for NetApp ONTAP のボリュームのファイルを S3 Access Points 経由で S3 バケットへコピーし、整合性チェックと承認の後に元を削除する。取り込みの向きでは、S3 バケットのオブジェクトを S3 Access Points 経由でボリュームへコピーし、何も削除しない](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview@2x.png)
+![2 段の構成図。アーカイブの向きでは、Amazon FSx for NetApp ONTAP のボリュームのファイルを S3 Access Points 経由で S3 バケットへコピーし、整合性チェックと承認の後に元を削除する。取り込みの向きでは、S3 バケットのオブジェクトを S3 Access Points 経由でボリュームへコピーし、何も削除しない](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview@2x.png)
 
-[暗い背景の版](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-dark@2x.png)
+[暗い背景の版](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-dark@2x.png)
 
 Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある、めったに読まれないファイルを、S3 Glacier 系のストレージクラスのバケットへ移し、元のファイルを承認の後に消す仕組みです。AWS SAM のテンプレートと関数のコードで、AWS Step Functions のステートマシン 3 つ（`archive`、`restore`、`ingest`）と AWS Lambda 関数 10 個を作ります。以下、この仕組みを「このパターン」と呼びます。逆向きの「取り込み」（S3 バケットのオブジェクトをボリュームへ写す）も含みます。
 
@@ -476,9 +476,9 @@ aws cloudformation describe-stacks --stack-name <stack> \
 
 ### アーカイブ
 
-![構成図。AWS Step Functions が AWS Lambda、AWS Fargate、Amazon DynamoDB を呼び、承認を依頼する。ファイルはボリュームから S3 Access Points 経由で S3 Glacier のバケットへコピーされ、2 つ目のバケットは任意](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow@2x.png)
+![構成図。AWS Step Functions が AWS Lambda、AWS Fargate、Amazon DynamoDB を呼び、承認を依頼する。ファイルはボリュームから S3 Access Points 経由で S3 Glacier のバケットへコピーされ、2 つ目のバケットは任意](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-direction-flow@2x.png)
 
-[暗い背景の版](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-dark@2x.png)
+[暗い背景の版](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-direction-flow-dark@2x.png)
 
 起動時の入力は、「パラメーターの選択」の[起動時の入力](#アーカイブarchive-ステートマシン)にあります。`olderThanDays` が必須で、`dryRun` の既定は `true` です。`dryRun=false` の実行は、`RequireSeparateApprover=true`（既定）のとき、起動する主体の ARN を `requestedBy` に入れる必要があります。
 
@@ -563,9 +563,9 @@ Iceberg、Delta、Hive 形式の表のデータファイル、使用中のデー
 
 ### 取り込み
 
-![構成図。AWS Step Functions が承認を依頼し、取り込み元の S3 バケットのオブジェクトを、S3 Glacier なら復元してから S3 Access Points 経由でボリュームへコピーし、読み戻す。既にあるキーは上書きしない](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket@2x.png)
+![構成図。AWS Step Functions が承認を依頼し、取り込み元の S3 バケットのオブジェクトを、S3 Glacier なら復元してから S3 Access Points 経由でボリュームへコピーし、読み戻す。既にあるキーは上書きしない](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket@2x.png)
 
-[暗い背景の版](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
+[暗い背景の版](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
 
 バケットにあるオブジェクトを、Access Point 経由で FSx for ONTAP のボリュームへ写す向きです。アーカイブとは逆向きで、元のバケットのオブジェクトも、Access Point のファイルも消しません。アーカイブと違い、除外のパターンはありません。表形式のデータ（Iceberg、Delta、Hudi）のディレクトリを `prefix` に指定すると、データファイルとメタデータファイルを、1 ファイルずつ（1 回の実行で最大 1,000 件）コピーするので、表の一部だけがコピーされた状態になりえます。表のディレクトリは、取り込みの対象にしないでください。写す対象は台帳ではなく、元のバケットの一覧（`prefix`）か指定したキー（`keys`）から選びます。アーカイブ、戻しとは別のステートマシン（スタックの出力 `IngestStateMachineArn`）で、デプロイ時にパラメーター `IngestSourceBucketName` へ元のバケット名を入れたときだけ作られます。入力の `sourceBucket` はこの 1 つのバケットと同じでなければならず、IAM もこのバケットの読み取りに限っています。アーカイブ用バケットを元に指定すると、ステートマシンが拒否します。
 

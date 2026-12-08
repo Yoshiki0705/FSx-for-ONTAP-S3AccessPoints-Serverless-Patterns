@@ -6,9 +6,9 @@
 
 ## 개요
 
-![2단 구성도. 아카이브 방향에서는 Amazon FSx for NetApp ONTAP 볼륨의 파일을 S3 Access Points를 통해 S3 버킷으로 복사하고, 정합성 검사와 승인 후에 원본을 삭제한다. 가져오기 방향에서는 S3 버킷의 객체를 S3 Access Points를 통해 볼륨으로 복사하며, 아무것도 삭제하지 않는다.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
+![2단 구성도. 아카이브 방향에서는 Amazon FSx for NetApp ONTAP 볼륨의 파일을 S3 Access Points를 통해 S3 버킷으로 복사하고, 정합성 검사와 승인 후에 원본을 삭제한다. 가져오기 방향에서는 S3 버킷의 객체를 S3 Access Points를 통해 볼륨으로 복사하며, 아무것도 삭제하지 않는다.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
 
-[어두운 배경 버전](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
+[어두운 배경 버전](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
 
 Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽히지 않는 파일을 S3 Glacier 계열 스토리지 클래스의 버킷으로 옮기고, 원본 파일을 승인 후에 삭제하는 구성입니다. AWS SAM 템플릿과 함수 코드로 AWS Step Functions 상태 머신 3개(`archive`, `restore`, `ingest`)와 AWS Lambda 함수 10개를 만듭니다. 이하 이 구성을 "이 패턴"이라고 부릅니다. 반대 방향인 "가져오기"(S3 버킷의 객체를 볼륨으로 복사)도 포함합니다.
 
@@ -476,9 +476,9 @@ aws cloudformation describe-stacks --stack-name <stack> \
 
 ### 아카이브
 
-![구성도. AWS Step Functions가 AWS Lambda, AWS Fargate, Amazon DynamoDB를 호출하고 승인을 요청한다. 파일은 볼륨에서 S3 Access Points를 통해 S3 Glacier 버킷으로 복사되며, 두 번째 버킷은 선택 사항이다.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow@2x.png)
+![구성도. AWS Step Functions가 AWS Lambda, AWS Fargate, Amazon DynamoDB를 호출하고 승인을 요청한다. 파일은 볼륨에서 S3 Access Points를 통해 S3 Glacier 버킷으로 복사되며, 두 번째 버킷은 선택 사항이다.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-direction-flow@2x.png)
 
-[어두운 배경 버전](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-dark@2x.png)
+[어두운 배경 버전](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-direction-flow-dark@2x.png)
 
 시작 시의 입력은 "파라미터 선택"의 [시작 시의 입력](#아카이브archive-상태-머신)에 있습니다. `olderThanDays`가 필수이며, `dryRun`의 기본값은 `true`입니다. `dryRun=false` 실행은 `RequireSeparateApprover=true`(기본값)일 때 시작하는 주체의 ARN을 `requestedBy`에 넣어야 합니다.
 
@@ -563,9 +563,9 @@ Iceberg, Delta, Hive 형식의 표 데이터 파일, 사용 중인 데이터베�
 
 ### 가져오기
 
-![구성도. AWS Step Functions가 승인을 요청하고, 가져오기 원본 S3 버킷의 객체를 S3 Glacier이면 복원한 뒤 S3 Access Points를 통해 볼륨으로 복사하고 다시 읽는다. 이미 있는 키는 덮어쓰지 않는다.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket@2x.png)
+![구성도. AWS Step Functions가 승인을 요청하고, 가져오기 원본 S3 버킷의 객체를 S3 Glacier이면 복원한 뒤 S3 Access Points를 통해 볼륨으로 복사하고 다시 읽는다. 이미 있는 키는 덮어쓰지 않는다.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket@2x.png)
 
-[어두운 배경 버전](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
+[어두운 배경 버전](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
 
 버킷에 있는 객체를 Access Point를 통해 FSx for ONTAP 볼륨으로 복사하는 방향입니다. 아카이브와 반대 방향이며, 원본 버킷의 객체도 Access Point의 파일도 삭제하지 않습니다. 아카이브와 달리 제외 패턴은 없습니다. 표 형식 데이터(Iceberg, Delta, Hudi)의 디렉터리를 `prefix`에 지정하면 데이터 파일과 메타데이터 파일을 하나씩(1회 실행에서 최대 1,000건) 복사하므로, 표의 일부만 복사된 상태가 될 수 있습니다. 표의 디렉터리는 가져오기의 대상으로 하지 마십시오. 복사할 대상은 원장이 아니라 원본 버킷의 목록(`prefix`) 또는 지정한 키(`keys`)에서 선택합니다. 아카이브, 되돌리기와는 별개의 상태 머신(스택의 출력 `IngestStateMachineArn`)이며, 배포 시에 파라미터 `IngestSourceBucketName`에 원본 버킷 이름을 넣었을 때만 만들어집니다. 입력의 `sourceBucket`은 이 1개의 버킷과 같아야 하며, IAM도 이 버킷의 읽기로 한정하고 있습니다. 아카이브용 버킷을 원본으로 지정하면 상태 머신이 거부합니다.
 

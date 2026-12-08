@@ -6,9 +6,9 @@
 
 ## Overview
 
-![Two-row diagram. Archive: files on the Amazon FSx for NetApp ONTAP volume are copied through S3 Access Points to an S3 bucket. After a consistency check and an approval, the originals are deleted. Ingest: objects in an S3 bucket are copied through S3 Access Points to the volume, and nothing is deleted.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
+![Two-row diagram. Archive: files on the Amazon FSx for NetApp ONTAP volume are copied through S3 Access Points to an S3 bucket. After a consistency check and an approval, the originals are deleted. Ingest: objects in an S3 bucket are copied through S3 Access Points to the volume, and nothing is deleted.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
 
-[Dark-background version](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
+[Dark-background version](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
 
 This pattern moves rarely read files from an Amazon FSx for NetApp ONTAP (FSx for ONTAP) volume to an S3 bucket in an S3 Glacier storage class, and deletes the originals after a person approves. An AWS SAM template and function code create 3 AWS Step Functions state machines (`archive`, `restore`, and `ingest`) and 10 AWS Lambda functions. The pattern also works in the opposite direction, which it calls ingest: it copies objects from an S3 bucket to the volume.
 
@@ -476,9 +476,9 @@ The inputs are in the table in "Ingest" under "Processing flow". You can use the
 
 ### Archive
 
-![Architecture diagram. AWS Step Functions calls AWS Lambda, AWS Fargate, and Amazon DynamoDB, and asks for approval. Files are copied from the volume through S3 Access Points to an S3 Glacier bucket. A second bucket is optional.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-en@2x.png)
+![Architecture diagram. AWS Step Functions calls AWS Lambda, AWS Fargate, and Amazon DynamoDB, and asks for approval. Files are copied from the volume through S3 Access Points to an S3 Glacier bucket. A second bucket is optional.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-direction-flow-en@2x.png)
 
-[Dark-background version](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/archive-direction-flow-en-dark@2x.png)
+[Dark-background version](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-direction-flow-en-dark@2x.png)
 
 The start inputs are in [Archive (`archive` state machine)](#archive-archive-state-machine) under "Choosing parameter values". `olderThanDays` is required, and `dryRun` defaults to `true`. A run with `dryRun=false` must carry the ARN of the starting principal in `requestedBy` when `RequireSeparateApprover=true` (the default).
 
@@ -563,9 +563,9 @@ Restore waits by tier (S3 Glacier Flexible Retrieval, two 256 KiB files per run,
 
 ### Ingest
 
-![Architecture diagram. AWS Step Functions asks for approval. It restores objects in the ingest source S3 bucket first if they are in S3 Glacier, copies them through S3 Access Points to the volume, and reads them back. It does not overwrite a key that already exists.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-en@2x.png)
+![Architecture diagram. AWS Step Functions asks for approval. It restores objects in the ingest source S3 bucket first if they are in S3 Glacier, copies them through S3 Access Points to the volume, and reads them back. It does not overwrite a key that already exists.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket-en@2x.png)
 
-[Dark-background version](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/f33cd7bcc1e8579e376de6ff3fd0d7ea045e1050/docs/_assets/images/png/ingest-from-bucket-en-dark@2x.png)
+[Dark-background version](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket-en-dark@2x.png)
 
 Ingest copies objects in a bucket to an FSx for ONTAP volume through an Access Point. It runs in the opposite direction to the archive, and it deletes neither the objects in the source bucket nor the files on the Access Point. Unlike the archive, ingest has no exclusion patterns. If you give `prefix` the directory of a table format (Iceberg, Delta, or Hudi), the pattern copies the data files and the metadata files one file at a time. One run covers up to 1,000 files, so the copy can cover only part of the table. Do not ingest a table directory. The pattern chooses the files to copy from the listing of the source bucket (`prefix`) or from the keys that you give (`keys`), not from the ledger. Ingest is a separate state machine from archive and restore (the stack output `IngestStateMachineArn`). The stack creates it only when you set the source bucket name in the `IngestSourceBucketName` parameter at deployment. The input `sourceBucket` must equal that one bucket, and IAM also limits reads to that bucket. If you give the archive bucket as the source, the state machine rejects it.
 
