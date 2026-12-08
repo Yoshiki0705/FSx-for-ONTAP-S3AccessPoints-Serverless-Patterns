@@ -39,6 +39,18 @@ def aws_env(monkeypatch):
         monkeypatch.setenv(k, v)
 
 
+@pytest.fixture(autouse=True)
+def fresh_verifier_cache():
+    """The delete function keeps a signed-record verifier per container; a test must not inherit one."""
+    import sys
+
+    for name in ("avd_delete_handler", "avd_ingest_handler"):
+        module = sys.modules.get(name)
+        if module is not None and hasattr(module, "_VERIFIERS"):
+            module._VERIFIERS.clear()
+    yield
+
+
 @pytest.fixture
 def aws():
     """Buckets and the ledger table, inside moto."""

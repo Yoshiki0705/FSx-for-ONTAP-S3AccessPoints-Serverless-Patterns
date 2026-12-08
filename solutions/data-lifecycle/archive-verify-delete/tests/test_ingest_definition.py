@@ -216,8 +216,11 @@ def test_the_failure_rule_includes_the_ingest_machine():
 
 def test_fargate_copies_a_source_object_with_the_listed_etag_as_a_precondition():
     entry = load_fargate_entrypoint()
+    from shared.exceptions import S3ApHelperError
+
     helper = MagicMock()
     helper.bucket_param = "ap-alias"
+    helper.head_object.side_effect = S3ApHelperError("not found", error_code="404")  # the key is not there yet
     item = {"sourceBucket": "src", "sourceKey": "k/a b", "key": "imported/k/a b", "etag": '"abc"'}
     assert entry.run_ingest({"item": item}, helper, MagicMock()) == entry.EXIT_OK
     args, kwargs = helper.copy_between.call_args

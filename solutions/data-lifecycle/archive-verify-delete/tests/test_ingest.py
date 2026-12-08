@@ -282,7 +282,12 @@ def test_with_approval_nothing_is_copied_before_the_approval_is_recorded(src, le
     src.put_object(Bucket=SRC, Key="in/a", Body=b"a")
     req = _select(src)
     out = _prepare(ledger, req, _item(req))
-    assert out == {"proceed": False, "outcome": "NOT_APPROVED", "status": L.INGEST_LISTED}
+    assert out == {
+        "proceed": False,
+        "outcome": "NOT_APPROVED",
+        "status": L.INGEST_LISTED,
+        "reason": "NOT_APPROVED_STATUS",
+    }
     assert _approve(ledger, req)["approved"] is True
     plan = _prepare(ledger, req, _item(req))
     assert plan["proceed"] is True
@@ -303,10 +308,12 @@ def test_an_approval_of_another_execution_or_past_the_window_does_not_count(src,
     src.put_object(Bucket=SRC, Key="in/a", Body=b"a")
     req = _select(src)
     _approve(ledger, req)
-    assert _prepare(ledger, req, _item(req), executionArn="arn:other")["outcome"] == "NOT_APPROVED"
+    other = _prepare(ledger, req, _item(req), executionArn="arn:other")
+    assert (other["outcome"], other["reason"]) == ("NOT_APPROVED", "APPROVED_BY_ANOTHER_EXECUTION")
     old = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
     ledger.update("run1", "in/a", L.INGEST_APPROVED, approvedAt=old)
-    assert _prepare(ledger, req, _item(req))["outcome"] == "NOT_APPROVED"
+    late = _prepare(ledger, req, _item(req))
+    assert (late["outcome"], late["reason"]) == ("NOT_APPROVED", "APPROVAL_EXPIRED")
 
 
 def test_without_approval_the_listed_item_goes_straight_to_the_copy_plan(src, ledger):

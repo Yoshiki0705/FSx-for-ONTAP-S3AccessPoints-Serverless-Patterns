@@ -46,6 +46,9 @@ logger = logging.getLogger(__name__)
 # ``query_run`` returns it and no extra table is needed.
 CHAIN_RUN_ID = "#CHAIN"
 CHAIN_KEY = "head"
+# One marker per run id, in the same reserved-partition style, written once when the run is first planned.
+RUN_MARKER_PREFIX = "#RUN#"
+RUN_MARKER_KEY = "marker"
 
 SELECTED = "SELECTED"
 RECORDED = "RECORDED"
@@ -93,10 +96,66 @@ class Ledger:
     def __init__(self, table_name: str, session: boto3.Session | None = None):
         self._table = (session or boto3.Session()).resource("dynamodb").Table(table_name)
 
-    def put(self, run_id: str, key: str, status: str, **attrs: Any) -> None:
-        """Create or replace the item for ``(run_id, key)``."""
+    def put(
+        self, run_id: str, key: str, status: str, *, only_over: tuple[str, ...] | None = None, **attrs: Any
+    ) -> bool:
+        """Create or replace the item for ``(run_id, key)``.
+
+        With ``only_over`` the write happens only when no item exists or the existing item is in one of those
+        statuses; otherwise nothing is written and the result is False. This keeps a late writer from taking an
+        item that has moved on (``APPROVED``, ``DELETING``) back to an earlier status.
+        """
         item = {"runId": run_id, "key": key, "status": status, "updatedAt": now_iso(), **attrs}
-        self._table.put_item(Item={k: v for k, v in item.items() if v is not None})
+        kwargs: dict[str, Any] = {"Item": {k: v for k, v in item.items() if v is not None}}
+        if only_over is not None:
+            kwargs["ConditionExpression"] = "attribute_not_exists(runId) OR " + " OR ".join(
+                f"#s = :o{i}" for i in range(len(only_over))
+            )
+            kwargs["ExpressionAttributeNames"] = {"#s": "status"}
+            kwargs["ExpressionAttributeValues"] = {f":o{i}": s for i, s in enumerate(only_over)}
+        try:
+            self._table.put_item(**kwargs)
+            return True
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "ConditionalCheckFailedException":
+                return False
+            raise
+
+    def claim_run(self, run_id: str, owner: str) -> str:
+        """Record, once, that ``run_id`` is in use. Returns ``"new"``, ``"same"`` or ``"taken"``.
+
+        ``owner`` is the execution that starts the run. A second start with another owner gets ``"taken"``.
+        The same owner gets ``"same"``, so a retry of the task that claimed it is not refused. An empty owner
+        never matches an existing marker. The ledger itself stays empty until the listing ends, which can take
+        minutes, so reading it does not tell two simultaneous starts apart; this conditional write does.
+        """
+        try:
+            self._table.put_item(
+                Item={
+                    "runId": f"{RUN_MARKER_PREFIX}{run_id}",
+                    "key": RUN_MARKER_KEY,
+                    "status": "RUN",
+                    "owner": owner,
+                    "createdAt": now_iso(),
+                },
+                ConditionExpression="attribute_not_exists(runId)",
+                # The existing marker comes back with the failure, so the caller needs no ``GetItem`` (the
+                # function that plans a run has ``PutItem`` and ``Query`` on the table, not ``GetItem``).
+                ReturnValuesOnConditionCheckFailure="ALL_OLD",
+            )
+            return "new"
+        except ClientError as e:
+            if e.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+            existing = e.response.get("Item")
+        if existing is None:  # the service did not return it: read it, and when that is not allowed refuse
+            try:
+                existing = self.get(f"{RUN_MARKER_PREFIX}{run_id}", RUN_MARKER_KEY) or {}
+            except ClientError:
+                return "taken"
+        recorded = existing.get("owner")
+        recorded = recorded.get("S") if isinstance(recorded, dict) else recorded
+        return "same" if owner and recorded == owner else "taken"
 
     def get(self, run_id: str, key: str) -> dict | None:
         resp = self._table.get_item(Key={"runId": run_id, "key": key}, ConsistentRead=True)

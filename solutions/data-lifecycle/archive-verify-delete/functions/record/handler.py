@@ -31,6 +31,12 @@ from shared.s3ap_helper import S3ApHelper
 logger = logging.getLogger(__name__)
 
 
+# A file may be recorded again only from the statuses a file reaches before anything is approved or copied
+# out of it. An item that moved on (APPROVED, DELETING, DELETED...) is left as it is: this guards the
+# ledger when a second execution of the same run id reaches this step.
+_RECORDABLE_OVER = (L.SELECTED, L.RECORDED, L.FAILED, L.CHANGED, L.MISMATCH)
+
+
 def _copy_params(
     cfg: RuntimeConfig, bucket: str, run_id: str, key: str, etag: str, storage_class: str, metadata: dict
 ) -> dict:
@@ -78,10 +84,11 @@ def record_file(
 
     metadata = build_metadata(key, etag, item["lastModified"], attrs, run_id)
     second = bool(cfg.second_copy_bucket)
-    ledger.put(
+    written = ledger.put(
         run_id,
         key,
         L.RECORDED,
+        only_over=_RECORDABLE_OVER,
         size=size,
         etag=etag,
         lastModified=item["lastModified"],
@@ -93,6 +100,9 @@ def record_file(
         attrs=attrs or None,
         **digest_attrs,
     )
+    if not written:
+        logger.warning("run=%s: an item moved past RECORDED in another execution; not recorded again", run_id)
+        return {"status": "CONFLICT", "key": key, "reason": "the item is already past RECORDED"}
     out = {
         "status": L.RECORDED,
         "key": key,

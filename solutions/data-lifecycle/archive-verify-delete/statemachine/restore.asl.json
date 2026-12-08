@@ -1,5 +1,5 @@
 {
-  "Comment": "Restore archived files to the Access Point. Existing files are never overwritten.",
+  "Comment": "Restore archived files to the Access Point. Existing files are never overwritten: the check runs before the S3 Glacier restore request and again, after the wait, immediately before the copy.",
   "StartAt": "Select",
   "States": {
     "Select": {
@@ -142,6 +142,44 @@
             "Default": "NeedsRestoreChoice"
           },
           "ItemExists": {
+            "Type": "Task",
+            "Resource": "${RestoreFunctionArn}",
+            "Parameters": {
+              "action": "item_exists",
+              "runId.$": "$.req.runId",
+              "key.$": "$.item.key",
+              "restoreRunId.$": "$.req.restoreRunId"
+            },
+            "ResultPath": "$.recorded",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.recordError",
+                "Next": "ItemExistsResult"
+              }
+            ],
+            "Next": "ItemExistsResult",
+            "TimeoutSeconds": 330
+          },
+          "ItemExistsResult": {
             "Type": "Pass",
             "Parameters": {
               "key.$": "$.item.key",
@@ -317,7 +355,7 @@
               {
                 "Variable": "$.check.state",
                 "StringEquals": "READY",
-                "Next": "OversizeChoice"
+                "Next": "RecheckExists"
               },
               {
                 "Variable": "$.check.state",
@@ -326,6 +364,54 @@
               }
             ],
             "Default": "WaitRestore"
+          },
+          "RecheckExists": {
+            "Type": "Task",
+            "Resource": "${RestoreFunctionArn}",
+            "Parameters": {
+              "action": "recheck",
+              "runId.$": "$.req.runId",
+              "item.$": "$.item"
+            },
+            "ResultPath": "$.recheck",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "Lambda.ServiceException",
+                  "Lambda.AWSLambdaException",
+                  "Lambda.SdkClientException",
+                  "Lambda.TooManyRequestsException",
+                  "S3ApHelperError",
+                  "States.Timeout"
+                ],
+                "IntervalSeconds": 5,
+                "MaxAttempts": 3,
+                "BackoffRate": 2.0,
+                "JitterStrategy": "FULL"
+              }
+            ],
+            "Catch": [
+              {
+                "ErrorEquals": [
+                  "States.ALL"
+                ],
+                "ResultPath": "$.error",
+                "Next": "ItemFailed"
+              }
+            ],
+            "Next": "RecheckChoice",
+            "TimeoutSeconds": 330
+          },
+          "RecheckChoice": {
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.recheck.exists",
+                "BooleanEquals": true,
+                "Next": "ItemExists"
+              }
+            ],
+            "Default": "OversizeChoice"
           },
           "ItemTimedOut": {
             "Type": "Task",
@@ -480,7 +566,8 @@
           "BuildRestorePayload": {
             "Type": "Pass",
             "Parameters": {
-              "copy.$": "$.prep.copy"
+              "copy.$": "$.prep.copy",
+              "allowOverwrite.$": "$.prep.overwrite"
             },
             "ResultPath": "$.fargatePayload",
             "Next": "RestoreLarge"

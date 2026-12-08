@@ -36,6 +36,9 @@ def _client() -> OntapClient:
             management_ip=os.environ["ONTAP_MANAGEMENT_IP"],
             secret_name=os.environ["ONTAP_SECRET_ARN"],
             verify_ssl=os.environ.get("ONTAP_VERIFY_SSL", "true").lower() != "false",
+            # Used only when verification is on. The stack does not ship a certificate: the path must point
+            # at a file in the function package or a layer.
+            ca_cert_path=os.environ.get("ONTAP_CA_CERT_PATH") or None,
         )
     )
 

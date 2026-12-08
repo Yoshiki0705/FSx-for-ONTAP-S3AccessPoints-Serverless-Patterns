@@ -17,9 +17,19 @@ from shared.observability import EmfMetrics, trace_lambda_handler
 logger = logging.getLogger(__name__)
 
 
+# Statuses that mean a file was not archived or not deleted because something went wrong, as opposed to
+# ``CHANGED`` (the file was rewritten: leaving it alone is the intended result).
+_ERROR_STATUSES = (L.DELETING, L.APPROVED, L.FAILED, L.MISMATCH)
+
+
 def settle_outcome(outcome: str, by_status: Counter) -> str:
-    """A run whose delete step ended with items still ``DELETING`` or ``APPROVED`` did not complete."""
-    if outcome == "COMPLETED" and (by_status.get(L.DELETING) or by_status.get(L.APPROVED)):
+    """A run that ended with an item in an error status did not complete cleanly.
+
+    ``FAILED`` and ``MISMATCH`` count: the state machine tolerates failures of single files (a run is not
+    abandoned because one file failed), so without this a run in which every file failed would report
+    ``COMPLETED``.
+    """
+    if outcome == "COMPLETED" and any(by_status.get(status) for status in _ERROR_STATUSES):
         return "COMPLETED_WITH_ERRORS"
     return outcome
 
@@ -39,8 +49,28 @@ def build_summary(run_id: str, outcome: str, items: list[dict], extra: dict) -> 
         "failed": [i["key"] for i in items if i.get("status") == L.FAILED],
         "stuckDeleting": [i["key"] for i in items if i.get("status") == L.DELETING],
         "notDeleted": [i["key"] for i in items if i.get("status") == L.APPROVED],
+        "approvalSignatureInvalid": [
+            i["key"] for i in items if i.get("status") == L.APPROVED and i.get("approvalCheck") == "INVALID"
+        ],
         **extra,
     }
+
+
+def _message(cfg: RuntimeConfig, run_id: str, result_key: str, summary: dict) -> str:
+    text = f"Result: s3://{cfg.archive_bucket}/{result_key}\nFiles by status: {summary['filesByStatus']}\n"
+    counts = summary["filesByStatus"]
+    if counts.get(L.DELETING) or counts.get(L.APPROVED):
+        # The alarm on these counts returns to OK after one period; the files stay as they are until a
+        # resume settles them. The ledger is where to look.
+        text += (
+            f"{counts.get(L.DELETING, 0)} file(s) DELETING and {counts.get(L.APPROVED, 0)} APPROVED were left. "
+            "They stay until a run with resume=true settles them, whatever state the alarm is in. List them:\n"
+            f"  aws dynamodb query --table-name {cfg.ledger_table} --key-condition-expression 'runId = :r' "
+            '--filter-expression \'#s IN (:a, :b)\' --expression-attribute-names \'{"#s":"status","#k":"key"}\' '
+            f'--expression-attribute-values \'{{":r":{{"S":"{run_id}"}},":a":{{"S":"DELETING"}},'
+            '":b":{"S":"APPROVED"}}\' --projection-expression \'#k, #s\'\n'
+        )
+    return text
 
 
 @trace_lambda_handler
@@ -73,6 +103,7 @@ def handler(event, context):
     metrics.put_metric("FilesChanged", counts.get(L.CHANGED, 0), "Count")
     metrics.put_metric("FilesFailed", counts.get(L.FAILED, 0), "Count")
     metrics.put_metric("FilesStuckDeleting", counts.get(L.DELETING, 0) + counts.get(L.APPROVED, 0), "Count")
+    metrics.put_metric("ApprovalSignatureInvalid", len(summary["approvalSignatureInvalid"]), "Count")
     metrics.put_metric("BytesVerified", summary["bytesVerified"], "Bytes")
     metrics.put_metric("BytesDeleted", summary["bytesDeleted"], "Bytes")
     metrics.flush()
@@ -82,7 +113,7 @@ def handler(event, context):
         session.client("sns").publish(
             TopicArn=cfg.sns_topic_arn,
             Subject=f"Archive run {run_id}: {summary['outcome']}"[:100],
-            Message=f"Result: s3://{cfg.archive_bucket}/{key}\nFiles by status: {summary['filesByStatus']}",
+            Message=_message(cfg, run_id, key, summary),
         )
     try:
         session.client("ssm").delete_parameter(Name=f"/{cfg.stack_name}/approvals/{run_id}")

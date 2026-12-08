@@ -7,6 +7,11 @@
 #   4. Attach the Access Point policy (README: tools/render_access_point_policy.py, then
 #      aws s3control put-access-point-policy) and confirm the email subscription
 #
+# The parameters are listed in the order in which they are decided; the groups match the groups the
+# CloudFormation console shows (AWS::CloudFormation::Interface in template.yaml).
+#
+# Write an empty value as "Name=\"\"" (the TOML string Name="" ). A bare "Name=" is rejected by SAM CLI
+# ("is not a valid format", checked with 1.169.0) before the deploy starts.
 # samconfig.toml is in .gitignore.
 version = 0.1
 
@@ -19,46 +24,65 @@ confirm_changeset = true
 capabilities = "CAPABILITY_IAM"
 disable_rollback = false
 parameter_overrides = [
+    # --- 1. Required: the Access Point to archive from and who is notified ---
     # The Access Point is given in both forms. IAM needs the ARN form as well as the alias.
-    "AccessPointAlias=<YOUR_S3AP_ALIAS>-ext-s3alias",
+    # The alias is the whole value, ending in -ext-s3alias.
+    "AccessPointAlias=<YOUR_ACCESS_POINT_ALIAS>",
     "AccessPointArn=arn:aws:s3:ap-northeast-1:123456789012:accesspoint/<YOUR_S3AP_NAME>",
     "ArchiveBucketName=<YOUR_ARCHIVE_BUCKET_NAME>",
     "NotificationEmail=<YOUR_EMAIL>",
+    # --- 2. Archive bucket and second copy ---
     "ArchivePrefix=data/",
     "EnableArchiveVersioning=false",
-    "LogRetentionInDays=90",
-    "ApprovalTimeoutHours=72",
-    "ApprovalValidityHours=24",
-    "LargeFileThresholdBytes=5368709120",
-    "MapConcurrency=1",
+    # Optional. Leave empty to disable. A KMS key ARN (key/<id>), not an alias ARN.
+    "ArchiveBucketKmsKeyArn=\"\"",
+    # Optional. An existing bucket in the same Region, different from the archive bucket.
+    "SecondCopyBucketName=\"\"",
+    # --- 3. Which files are selected ---
     "MinFileSizeBytes=131072",
     # ExcludePatterns is left out on purpose: the template default excludes VM images, database files and
-    # table-format metadata directories. An empty value (ExcludePatterns=) removes that protection.
-    "ExcludePrefixes=",
+    # table-format metadata directories. A value written here REPLACES that whole list, and an empty value
+    # removes every default pattern. To add patterns, either write the default list from template.yaml
+    # followed by yours, or pass excludePatterns in the start input (which only adds).
+    "ExcludePrefixes=\"\"",
+    "LargeFileThresholdBytes=5368709120",
+    # --- 4. Approval and separation of duties ---
     "RequireSeparateApprover=true",
-    "FargateTimeoutSeconds=7200",
-    "DataClassification=RESTRICTED",
-    "StateMachineLogLevel=ERROR",
+    "ApprovalSigning=true",
+    # Optional. IAM role or user that may run tools/verify_approval_chain.py. Empty: only the delete function can verify.
+    "AuditPrincipalArn=\"\"",
+    "ApprovalTimeoutHours=72",
+    "ApprovalValidityHours=24",
     "ApprovalAlarmHours=24",
+    # --- 5. Parallelism and restore waiting ---
+    "MapConcurrency=1",
     "RestorePollMinutes=30",
     "RestoreMaxWaitHours=72",
-    # Optional. The one general purpose bucket the ingest state machine may read from. Empty does not deploy ingest.
-    "IngestSourceBucketName=",
-    # Optional. Leave empty to disable.
-    "ArchiveBucketKmsKeyArn=",
-    "SecondCopyBucketName=",
-    # Optional: selection=ATIME and attribute capture (ONTAP REST API) and the Fargate task.
-    "VpcId=",
-    "SubnetIds=",
-    "OntapSecretArn=",
-    "OntapManagementIp=",
-    "VolumeUuid=",
+    # --- 6. Logs and data classification ---
+    "DataClassification=RESTRICTED",
+    "LogRetentionInDays=90",
+    "StateMachineLogLevel=ERROR",
+    # --- 7. Optional: ingest direction (S3 bucket to volume) ---
+    # The one general purpose bucket the ingest state machine may read from. Empty does not deploy ingest.
+    "IngestSourceBucketName=\"\"",
+    # --- 8. Optional: network shared by the ONTAP REST function and the Fargate task ---
+    # Selection=ATIME and attribute capture (ONTAP REST API), and the Fargate task. VpcId is required when any
+    # ONTAP REST parameter or FargateImageUri is set. SubnetIds: subnets of that VPC, separated by commas without spaces.
+    "VpcId=\"\"",
+    "SubnetIds=\"\"",
+    # --- 9. Optional: ONTAP REST API. Set the next three together. ---
+    "OntapSecretArn=\"\"",
+    "OntapManagementIp=\"\"",
+    "VolumeUuid=\"\"",
+    "OntapPathPrefix=\"\"",
     "OntapVerifySsl=false",
-    "OntapPathPrefix=",
-    "FargateImageUri=",
+    # --- 10. Optional: Fargate for files above LargeFileThresholdBytes ---
+    # Image in your own ECR repository. A digest (<repository>@sha256:<digest>) is preferred to a tag.
+    "FargateImageUri=\"\"",
     "FargateAssignPublicIp=DISABLED",
     "FargateCpu=2048",
     "FargateMemory=8192",
+    "FargateTimeoutSeconds=7200",
 ]
 
 [default.build.parameters]
