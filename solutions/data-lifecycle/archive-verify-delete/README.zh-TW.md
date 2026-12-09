@@ -272,14 +272,14 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 | `ApprovalSigning` | 可預設 | String，`true` | AllowedValues: true, false | 這不是需要查詢的值 | 為 `true` 時，每次核准都用 KMS 的非對稱金鑰簽名，並在刪除之前驗證。可以在刪除之前檢測到對台帳和清單的改寫。費用是 1 個金鑰，以及 `Sign` 和 `Verify` 的請求（單價請在 [AWS KMS 的定價](https://aws.amazon.com/kms/pricing/)中確認）。`false` 不建立金鑰，也檢測不到核准記錄的篡改。正式環境是否設為 `false`，由組織決定。簽名金鑰即使刪除堆疊也會保留，月費會持續產生（[簽名金鑰的儲存](#簽名金鑰的儲存)）。`true` → `false` → `true` 切換後，會新建簽名金鑰，切換之前核准的匯入全部被 `APPROVAL_SIGNATURE_INVALID` 拒絕（2026-12-08，2 次執行的全部 10 個檔案）。請在沒有等待核准的執行時切換，已核准但尚未執行的匯入和刪除，要從核准重新開始（[簽名金鑰的儲存](#簽名金鑰的儲存)） | 安全負責人。`AuditPrincipalArn`、`RequireSeparateApprover` |
 | `AuditPrincipalArn` | 有條件 | String，空（可以驗證的只有 delete 函式的角色） | AllowedPattern: `^$\|^arn:aws[a-z-]*:iam::[0-9]{12}:(role\|user)/[A-Za-z0-9+=,.@_/-]+$` | `aws iam get-role --role-name <名稱> --query Role.Arn --output text` | 這是執行 `tools/verify_approval_chain.py` 的審計用 IAM 角色（或使用者）的 ARN。只允許 `kms:Verify` 和 `kms:GetPublicKey`，不附加 `kms:Sign`。不要傳入 assumed-role 的會話 ARN。金鑰策略會點名這個 ARN，所以要在部署之前建立角色（[核准者角色與啟動者角色的範例](#核准者角色與啟動者角色的範例)）。`ApprovalSigning=false` 時會被忽略 | 審計負責人。`ApprovalSigning` |
 | `ApprovalTimeoutHours` | 可預設 | Number，`72` | 1〜720 | 詢問核准者，最晚什麼時候可以響應 | 範圍為 1〜720。核准的等待超過該時間時，執行會以 `States.Timeout` 結束，不會刪除任何內容（用 1 小時確認過）。跨越連休的維運要設長，當天就要決定的維運要設短 | 核准者所在的組織。`ApprovalAlarmHours`（要比它小）、`NotificationEmail` |
-| `ApprovalValidityHours` | 可預設 | Number，`24` | 1〜720 | 根據數量和 `MapConcurrency`，估算核准之後的刪除所需時間（256 KiB 的檔案 1,000 個的執行，`MapConcurrency=1` 時整體為 69 分 10 秒，10 時為 7 分 7 秒。包含核准的等待，各 1 次的值） | 範圍為 1〜720。這是從核准到刪除完成的允許時間。太短時，核准會在刪除完成之前失效，剩下的會回到 `VERIFIED`，需要重新核准。太長時，核准之後停止執行的情況下，已核准的條目保持有效的時間會變長。匯入時，S3 Glacier 的還原等待也包含在這個時間中。預設的 24 對 S3 Glacier Deep Archive 的 `Bulk` 不夠。S3 Glacier Flexible Retrieval 的 `Standard`，以 `MapConcurrency=1` 匯入 5 個檔案時，要逐個檔案等待還原，可以算出約 16〜17.5 小時（是計算，不是觀測。按 AWS 記載的 5 小時一側是 25 小時，最後的檔案可能變為 `APPROVAL_EXPIRED`）。以 `Standard` 以下的取回方式匯入時，請提高 `MapConcurrency`，或者延長這個值。依據是 1 個環境的 1 次觀測和計算，不是一般規律（[匯入](#匯入)）。依據見「選擇依據與警告」的 `ApprovalValidityHours` | 安全負責人和維運負責人。`MapConcurrency`、`ApprovalTimeoutHours` |
+| `ApprovalValidityHours` | 可預設 | Number，`24` | 1〜720 | 根據數量和 `MapConcurrency`，估算核准之後的刪除所需時間（256 KiB 的檔案 1,000 個的執行，`MapConcurrency=1` 時整體為 69 分 10 秒，10 時為 7 分 7 秒。包含核准的等待，各 1 次的值） | 範圍為 1〜720。這是從核准到刪除完成的允許時間。太短時，核准會在刪除完成之前失效，剩下的會回到 `VERIFIED`，需要重新核准。太長時，核准之後停止執行的情況下，已核准的條目保持有效的時間會變長。匯入時，S3 Glacier 的還原等待也包含在這個時間中。預設的 24 對 S3 Glacier Deep Archive 的 `Bulk` 不夠。S3 Glacier Flexible Retrieval 的 `Standard`，以 `MapConcurrency=5` 匯入 5 個檔案時，還原在 3 小時 1 分〜3 小時 11 分完成，執行的整體為 3 小時 30 分 26 秒。此時 `ApprovalValidityHours=1` 為 5/5 `APPROVAL_EXPIRED`，24 為 5/5 `INGEST_VERIFIED`（2026-12-09，各 1 次）。以 `Standard` 以下的取回方式匯入時，請設為比還原所需時間加上 `RestorePollMinutes` 的延遲更長的時間。依據是 1 個環境的各 1 次觀測，不是一般規律（[匯入](#匯入)）。依據見「選擇依據與警告」的 `ApprovalValidityHours` | 安全負責人和維運負責人。`MapConcurrency`、`ApprovalTimeoutHours` |
 | `ApprovalAlarmHours` | 可預設 | Number，`24` | 1〜720 | 這不是需要查詢的值 | 範圍為 1〜720。核准請求等待回答超過該時間時，`ApprovalPendingAlarm` 會觸發。要比 `ApprovalTimeoutHours` 小（如果更大，會在警示之前因逾時而結束）。測量每 15 分鐘一次，因此即使設為不到 1 小時，也只會以 15 分鐘為單位響應 | 維運負責人。`ApprovalTimeoutHours`、`NotificationEmail` |
 
 #### 組 5：並行度與恢復的等待
 
 | 名稱 | 類別 | 型別與預設值 | 約束 | 查詢方法 | 選擇方法 | 決定者，以及需要一起決定的專案 |
 |---|---|---|---|---|---|---|
-| `MapConcurrency` | 可預設 | Number，`1` | 1〜1000 | 在執行期間檢視 CloudWatch 的檔案系統指標 `DataReadBytes` 和 `NetworkThroughputUtilization`，以及業務客戶端的延遲 | 這是同時處理的檔案數，封存和恢復都會使用。每個檔案會被讀取 2 次，並且同一個磁碟區還要承接業務的讀寫，所以預設為 1。提高之前，請先測量對業務的影響。實測值，以及達到 Lambda 併發執行數上限時的行為，見「選擇依據與警告」的 `MapConcurrency` 和[並行度的決定方法](#並行度的決定方法)。匯入時使用 S3 Glacier 的 `Standard` 以下的還原時，保持 1 的話會逐個檔案等待還原，5 個檔案可以算出約 16〜17.5 小時。提高之後，還原請求會同時發出（`MapConcurrency=4` 時 4 個請求在 0.2 秒內發出，3 小時 2 分〜3 小時 13 分完成。2026-12-08，1 次）。與核准有效期的關係，見 `ApprovalValidityHours` 的行 | 維運負責人和儲存管理員。`ApprovalValidityHours`、`RestorePollMinutes` |
+| `MapConcurrency` | 可預設 | Number，`1` | 1〜1000 | 在執行期間檢視 CloudWatch 的檔案系統指標 `DataReadBytes` 和 `NetworkThroughputUtilization`，以及業務客戶端的延遲 | 這是同時處理的檔案數，封存和恢復都會使用。每個檔案會被讀取 2 次，並且同一個磁碟區還要承接業務的讀寫，所以預設為 1。提高之前，請先測量對業務的影響。實測值，以及達到 Lambda 併發執行數上限時的行為，見「選擇依據與警告」的 `MapConcurrency` 和[並行度的決定方法](#並行度的決定方法)。匯入時使用 S3 Glacier 的 `Standard` 以下的還原時，保持 1 的話會逐個檔案等待還原（5 個檔案的序列沒有測量）。提高之後，還原請求會同時發出（`MapConcurrency=5` 時 5 個請求在 2 秒之內發出，3 小時 1 分〜3 小時 11 分完成。2026-12-09，2 個堆疊各 1 次）。與核准有效期的關係，見 `ApprovalValidityHours` 的行 | 維運負責人和儲存管理員。`ApprovalValidityHours`、`RestorePollMinutes` |
 | `RestorePollMinutes` | 可預設 | Number，`30` | 1〜720 | AWS 的記載：S3 Glacier Flexible Retrieval 的 `Expedited` 為 1〜5 分鐘，`Standard` 為 3〜5 小時，`Bulk` 為 5〜12 小時。S3 Glacier Deep Archive 的 `Standard` 在 12 小時以內，`Bulk` 在 48 小時以內（[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查閱） | 範圍為 1〜720。這是確認還原是否完成的間隔。太短會增加狀態轉換，太長會延遲發現完成。還原數分鐘即可完成的 `Expedited` 設短一些，需要數小時的 `Standard`、`Bulk` 和 S3 Glacier Deep Archive 則設為預設值以上。相對於 `RestoreMaxWaitHours` 過短的值，會在建立和更新堆疊的時點被拒絕（範本的 `Rules` 的 `RestorePollMinutes1FitsRestoreMaxWaitHours` 到 `RestorePollMinutes7FitsRestoreMaxWaitHours`。在 CloudFormation 本體中的評估，還沒有確認）。被拒絕的組合是：`1` 分鐘時 `RestoreMaxWaitHours` 為 24 以上，`2` 分鐘時為 48 以上，`3` 分鐘時為 72 以上，`4` 分鐘時為 96 以上，`5` 分鐘時為 120 以上，`6` 分鐘時為 143 以上，`7` 分鐘時為 167 以上。`8` 分鐘以上可以接受到 168 小時。以 `Expedited` 設短間隔時，也要降低 `RestoreMaxWaitHours`（例：`RestorePollMinutes=1` 和 `RestoreMaxWaitHours=6`）。在沒有 `Rules` 的版本的堆疊中，更新可以透過，最初的恢復（`restore` 的 `select`）會以 `InvalidConfiguration` 失敗。2026-12-08，用 `RestorePollMinutes=1` 和 `RestoreMaxWaitHours=72` 確認了 1 次，執行在開始 1 秒後失敗（`RestorePollMinutes=1 is too short for RestoreMaxWaitHours=72: the wait would add up to 60480 events`）。執行時的拒絕（`restore` 和 `ingest` 的 `select`），與 `Rules` 分開保留（[能放入歷史上限的最小值](#還原等待的間隔)）。實測的等待時間見「選擇依據與警告」的 `RestorePollMinutes` | 維運負責人。`RestoreMaxWaitHours`、`tier`（恢復的輸入） |
 | `RestoreMaxWaitHours` | 可預設 | Number，`72` | 1〜168 | 在 [Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)（2026-12-08 查閱）中，確認所用儲存類別和 `tier` 的還原時間 | 範圍為 1〜168。這是等待的上限，超過的條目會報告為 `RESTORE_TIMEOUT`。AWS 的記載是 S3 Glacier Deep Archive 的 `Standard` 在 12 小時以內，`Bulk` 在 48 小時以內，72 相當於在這 48 小時上加了餘量。不使用 Deep Archive 的 `Bulk` 時可以調低 | 維運負責人。`RestorePollMinutes`、`storageClass`（啟動時的輸入） |
 
@@ -330,7 +330,7 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 
 - `AccessPointAlias`：網路源用 `aws s3control get-access-point --account-id <12 位> --name <名稱> --query NetworkOrigin` 確認。VPC 源的 Access Point 會拒絕不經過該 VPC 的 VPC 端點的請求，所以在 VPC 之外執行的函式無法透過（[Configuring network access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/configuring-network-access-for-s3-access-points.html)，2026-12-08 查閱）。檔案系統使用者在建立之後不能更改。選擇方法見 [Access Point 的檔案系統使用者](#access-point-的檔案系統使用者)
 - `ExcludePatterns`：只寫 1 個，會使 VM 磁碟映像和資料庫檔案的保護失效。新增時，要接在 `template.yaml` 中預設清單的全部內容之後書寫，或者使用啟動時的輸入 `excludePatterns`（只能追加）。分隔符是逗號，不能寫含有逗號的名稱
-- `ApprovalValidityHours`：匯入會在還原完成時再次確認核准。還原的等待很長時，核准會過期，該檔案不會被複制（`NOT_APPROVED`，理由 `APPROVAL_EXPIRED`）。AWS 的記載是 S3 Glacier Deep Archive 的 `Bulk` 在 48 小時以內，`Standard` 在 12 小時以內（[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查閱）。匯入的 `tier` 預設為 `Bulk`，因此要把 `ApprovalValidityHours` 設為比 48 更長的值（例如 72），或者把匯入的 `tier` 設為 `Standard`。AWS 的記載是通常的耗時（`Bulk` 通常在 48 小時以內，`Standard` 通常在 12 小時以內），並不是上限的保證。該值是同時用於封存刪除有效期的共用參數，所以調高之後，核准之後停止執行的情況下，已核准的條目保持有效的時間也會變長。被拒絕的條目會保留在結果 JSON 的 `approvalExpired` 和台帳的 `notCopiedReason=APPROVAL_EXPIRED` 中。還原的費用已經付出，所以要調高 `ApprovalValidityHours`，重新進行匯入。S3 Glacier Flexible Retrieval 的 `Standard`，同時請求 4 個 256 KiB 的物件，3 小時 2 分〜3 小時 13 分還原完成（2026-12-08，ap-northeast-1，1 次。AWS 的記載是 3〜5 小時。[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查閱）。這個觀測只是到還原完成為止的時間。等待之後的複製，在這次執行中沒有觀測（「測量記錄」）。以 `MapConcurrency=1` 匯入 5 個檔案的話，可以算出約 16〜17.5 小時（是計算，不是觀測）。按 5 小時一側是 25 小時，預設的 24 時最後的檔案可能變為 `APPROVAL_EXPIRED`。匯入時使用 `Standard` 以下的取回方式的話，請提高 `MapConcurrency`，或者延長 `ApprovalValidityHours`。該值的依據是 1 個環境的觀測和計算，不是一般規律
+- `ApprovalValidityHours`：匯入會在還原完成時再次確認核准。還原的等待很長時，核准會過期，該檔案不會被複制（`NOT_APPROVED`，理由 `APPROVAL_EXPIRED`）。AWS 的記載是 S3 Glacier Deep Archive 的 `Bulk` 在 48 小時以內，`Standard` 在 12 小時以內（[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查閱）。匯入的 `tier` 預設為 `Bulk`，因此要把 `ApprovalValidityHours` 設為比 48 更長的值（例如 72），或者把匯入的 `tier` 設為 `Standard`。AWS 的記載是通常的耗時（`Bulk` 通常在 48 小時以內，`Standard` 通常在 12 小時以內），並不是上限的保證。該值是同時用於封存刪除有效期的共用參數，所以調高之後，核准之後停止執行的情況下，已核准的條目保持有效的時間也會變長。被拒絕的條目會保留在結果 JSON 的 `approvalExpired` 和台帳的 `notCopiedReason=APPROVAL_EXPIRED` 中。還原的費用已經付出，所以要調高 `ApprovalValidityHours`，重新進行匯入。S3 Glacier Flexible Retrieval 的 `Standard`，以 `MapConcurrency=5`、`RestorePollMinutes=30` 匯入 5 個 256 KiB 的物件時，從還原請求到完成為 3 小時 1 分〜3 小時 11 分（2026-12-09，ap-northeast-1，2 個堆疊各 1 次。AWS 的記載是 3〜5 小時。[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查閱）。執行發現完成的是每 30 分鐘的確認，最長在還原完成之後 28 分 34 秒。從核准到執行結束為 3 小時 30 分 26 秒，`ApprovalValidityHours=1` 時 5/5 為 `APPROVAL_EXPIRED`，24 時 5/5 為 `INGEST_VERIFIED`。還原的費用，在過期時也已經付出。以 `Standard` 以下的取回方式匯入時，請把 `ApprovalValidityHours` 設為比還原所需時間加上 `RestorePollMinutes` 的延遲更長的時間。`MapConcurrency=1` 的 5 個檔案的序列沒有測量（理由：時間）。該值的依據是 1 個環境的觀測，不是一般規律
 - `MapConcurrency`：在 128 MBps 的檔案系統上處理 4 個 2 GiB 的檔案，同時從另一個 NFS 客戶端對同一個磁碟區讀取 4 KiB，其延遲在 `MapConcurrency=4` 時為 p99 554 ms，在 1 時為 p99 2.7 ms（各 1 次）。256 KiB 的檔案很多時，設為 10 使整體耗時從 69 分鐘縮短到 7 分鐘。達到賬戶的 Lambda 併發執行數上限時，會對 `Lambda.TooManyRequestsException` 最多重試 3 次，用盡重試的條目變為 `FAILED`。匯入時等待 S3 Glacier 的還原的話，`MapConcurrency=1` 會逐個檔案依次等待，所以整體耗時約為還原時間乘以檔案數。`MapConcurrency=4` 時，4 個還原請求在 0.2 秒內發出，第 5 個檔案等待空出的名額（2026-12-08，S3 Glacier Flexible Retrieval 的 `Standard`，1 次）
 - `RestorePollMinutes`：實測的等待時間（均為 1 次）是，S3 Glacier Flexible Retrieval 的 `Standard` 第 1 個為 3 小時 10 分鐘，`Bulk` 為 5 小時 28 分鐘，S3 Glacier Deep Archive 的 `Standard` 約為 8 小時 21 分鐘。AWS 的記載是，S3 Glacier Flexible Retrieval 的 `Expedited` 為 1〜5 分鐘，`Standard` 為 3〜5 小時，`Bulk` 為 5〜12 小時，S3 Glacier Deep Archive 的 `Standard` 在 12 小時以內，`Bulk` 在 48 小時以內（[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查閱）
 - `SubnetIds`：即使把 Lambda 連線到公有子網，也無法存取網際網路（[Enable internet access for VPC-connected Lambda functions](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc-internet.html)，2026-12-08 查閱）。如果為了 Fargate 而選擇公有子網（`FargateAssignPublicIp=ENABLED`），同一子網中的 ONTAP REST 函式就無法到達 Secrets Manager 和 S3。這是因為連線到公有子網的 Lambda 的 ENI 不會分配公有 IP
@@ -406,6 +406,7 @@ Access Point 的檔案系統使用者在建立之後不能更改。需要重新�
 |---|---|---|
 | UNIX root | 可以讀取、複製、刪除所有者為 1234:5678、模式為 640 的檔案 | 不會發生基於所有者和模式的拒絕。權限的邊界只剩 AWS 一側（IAM 和 Access Point 的策略） |
 | 非 root 的 UNIX 使用者（`pcuser`、uid 65534，測量 1 次） | 自己所擁有的目錄中的檔案被刪除了。在 root 所有的 755 目錄中，複本建立成功，但 `DeleteObject` 為 `AccessDenied`，條目停留在 `DELETING`，結果為 `COMPLETED_WITH_ERRORS`，檔案保留了下來 | 請選擇可以寫入對象目錄的使用者。無法刪除的檔案會保留 |
+| LDAP 的 UNIX 使用者（UNIX 樣式。用 LDAP 和 ns-switch 解析名稱） | 用 `ldapuser1` 和 `ldapuser2`，建立分別為 3/3 和 1/1 `AVAILABLE`。匯入的檔案的所有者，是 LDAP 的 `uidNumber` 和主組的 `gidNumber`（NFSv3 中為 20001:20100 和 20002:20200） | 需要 SVM 的 LDAP 組態，以及 ns-switch 的 `passwd` 和 `group`。無法解析時，約 40 秒之後為 `FAILED`。即使停止 LDAP，已解析的使用者的資料操作也持續了 32 分 25 秒。步驟見 [LDAP 的 UNIX 使用者作為 Access Point 檔案系統使用者的步驟](#ldap-的-unix-使用者作為-access-point-檔案系統使用者的步驟) |
 | Windows 使用者（NTFS 樣式。未加入 AD 的 CIFS 伺服器的本地使用者，以及加入 AD 的 SVM 的域使用者） | 3 個檔案的封存、刪除和 `Expedited` 的恢復都透過了 | 加入 AD 的 SVM 需要能夠到達域控制器（[部署與維運的前提條件](#部署與維運的前提條件)的 8）。NTFS 的所有者和 ACL 不會恢復（[屬性的重新設定](#屬性的重新設定)）。匯入時，事先在存放位置的父目錄上設定 ACL，並包含 Access Point 的使用者（[對匯入的檔案應用權限與審計](#對匯入的檔案應用權限與審計)） |
 
 ### 網路的前提
@@ -614,7 +615,7 @@ Iceberg、Delta、Hive 格式的表的資料檔案、使用中的資料庫檔案
 
 匯入的條目不會與封存的條目混在一起。條目帶有 `direction: INGEST`，狀態名（`INGEST_LISTED`、`INGEST_APPROVED`、`INGESTED`、`INGEST_VERIFIED`、`INGEST_MISMATCH`、`EXISTS`）不重疊，也不會變為 `APPROVED`，所以 `delete` 函式不會選擇它們。為慎重起見，`delete` 函式會以 `NOT_APPROVED` 拒絕 `direction` 為 `INGEST` 的條目，恢復的選擇也會把它們排除。
 
-匯入中使用 S3 Glacier 的 `Standard` 以下的取回方式時，要決定還原的等待與核准有效期的關係。S3 Glacier Flexible Retrieval 的 `Standard`，同時請求 4 個 256 KiB 的物件，3 小時 2 分〜3 小時 13 分還原完成（2026-12-08，ap-northeast-1，1 次。AWS 的記載是 3〜5 小時）。`MapConcurrency=1` 時，下一個檔案的還原請求，在前一個檔案的執行結束之後才發出。5 個檔案可以算出約 16〜17.5 小時（是計算，不是觀測）。按 AWS 記載的 5 小時一側是 25 小時，在預設的 `ApprovalValidityHours=24` 下，最後的檔案可能變為 `APPROVAL_EXPIRED`。請提高 `MapConcurrency`，或者延長 `ApprovalValidityHours`。這個值是 1 個環境的觀測和計算，不是一般規律。等待之後的複製，在 `Standard` 下沒有觀測（因為在還原完成之後的簽名確認中被拒絕。「測量記錄」）。`Expedited` 的還原之後的複製走通了（2026-12-08，1 次）。
+匯入中使用 S3 Glacier 的 `Standard` 以下的取回方式時，要決定還原的等待與核准有效期的關係。S3 Glacier Flexible Retrieval 的 `Standard`，以 `MapConcurrency=5`、`RestorePollMinutes=30` 匯入 5 個 256 KiB 的物件時，5 個還原請求在 2 秒之內發出，從請求到還原完成為 3 小時 1 分〜3 小時 11 分（2026-12-09，ap-northeast-1，2 個堆疊各 1 次。AWS 的記載是 3〜5 小時）。執行發現完成的是每 30 分鐘的確認，因此是在還原結束之後最長 28 分 34 秒。從核准到執行結束，為 3 小時 30 分 26 秒。以 `ApprovalValidityHours=1` 匯入同樣的 5 個檔案，5/5 為 `APPROVAL_EXPIRED` 而沒有複製（`COMPLETED_WITH_ERRORS`），24 時 5/5 為 `INGEST_VERIFIED`（`COMPLETED`）。為 1 時，即使還原已經完成，再次確認是在核准的 3 小時 30 分之後，超過了有效期。還原的費用，在過期時也已經付出。`ApprovalValidityHours` 要設為比還原所需時間加上 `RestorePollMinutes` 的延遲（發現完成之前的最長時間）更長的時間。`MapConcurrency=1` 時，下一個檔案的還原請求，在前一個檔案的執行結束之後才發出，因此等待會按檔案數累積。這個序列的 5 個檔案沒有測量（理由：時間）。這個值是 1 個環境、每個設定 1 次的觀測，不是一般規律。`Expedited` 的還原之後的複製走通了（2026-12-08，1 次）。
 
 源物件帶有 POSIX 中繼資料（`file-owner`、`file-group`、`file-permissions`、`file-mtime`。[Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-posix-permissions.html) 和 [FSx for Lustre](https://docs.aws.amazon.com/fsx/latest/LustreGuide/posix-metadata-support.html) 的指南中的格式）時，會對 `INGEST_VERIFIED` 的檔案寫入與恢復相同形式的 `manifests/<runId>-reapply.sh`。用法與「屬性的重新設定」相同。模式只使用低 9 位，不繼承 setuid 等。沒有中繼資料時，所有者是 Access Point 的檔案系統使用者（在這個環境中為 0:1，模式 644，修改時間為複製的時刻）。
 
@@ -627,14 +628,15 @@ aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
 
 | 情形 | 適用的手段 | 手段一側的條件 |
 |---|---|---|
-| 僅此一次，1,000 個以下，希望留下核准和核對 | 本模式的匯入 | 一個堆疊只能有一個源儲存貯體。鍵已存在時以 `EXISTS` 保留，不覆蓋。即使源物件更新，第 2 次以後的執行也不會反映（不用於持續同步）。1,000 個檔案的執行耗時，對於 1 KiB 的物件 1,000 個（S3 Standard，`ApprovalSigning=true`，包含核准的等待 13 秒），`MapConcurrency=1` 為 37 分 46 秒，4 為 10 分 7 秒（2026-12-08，各 1 次。其他物件大小和包含還原的情況沒有測量。封存一側，256 KiB 的檔案 1,000 個，`MapConcurrency=1` 為 69 分 10 秒） |
+| 僅此一次，1,000 個以下，希望留下核准和核對 | 本模式的匯入 | 一個堆疊只能有一個源儲存貯體。鍵已存在時以 `EXISTS` 保留，不覆蓋。即使源物件更新，第 2 次以後的執行也不會反映（不用於持續同步）。1,000 個檔案的執行耗時，對於 1 KiB 的物件 1,000 個（S3 Standard，`ApprovalSigning=true`，包含核准的等待 13 秒），`MapConcurrency=1` 為 37 分 46 秒，4 為 10 分 7 秒（2026-12-08，各 1 次。向 NTFS 樣式的磁碟區（工作組的 CIFS 伺服器、WINDOWS 的 Access Point、父目錄上有明確的 ACL），以 `MapConcurrency=4` 匯入同樣的 1 KiB 的物件 1,000 個，用了 10 分 2 秒（2026-12-09，1 次）。因為與 UNIX 的測量是不同的檔案系統，所以不解讀為速度的差異。其他物件大小和包含還原的情況沒有測量。封存一側，256 KiB 的檔案 1,000 個，`MapConcurrency=1` 為 69 分 10 秒） |
 | 想對匯入的檔案應用 NTFS 的 ACL 和 ONTAP 的審計（NTFS 樣式的磁碟區） | 本模式的匯入。事先在存放位置的父目錄上設定 ACL | 不會繼承源物件的權限和中繼資料。步驟和測量的結果，在[對匯入的檔案應用權限與審計](#對匯入的檔案應用權限與審計)中 |
+| 想讓匯入的檔案的所有者成為 LDAP 的 UNIX 使用者，並用 NFSv4 的審計 ACE 進行審計（UNIX 樣式的磁碟區）。想讓呼叫方成為 OIDC 的身份 | 本模式的匯入。把 Access Point 的檔案系統使用者設為 LDAP 的名稱，呼叫方用 IAM 的角色收窄 | 需要 LDAP 和 ns-switch 的設定。呼叫方的身份，不會出現在檔案的所有者中，也不會出現在 ONTAP 的審計中。步驟和測量的結果，在[對匯入的檔案應用權限與審計](#對匯入的檔案應用權限與審計)的 LDAP、OIDC、NFSv4 的小節中 |
 | 需要持續同步、超過 1,000 個的遷移，或者完整繼承中繼資料（包括 ACL） | 用於遷移和複製的 AWS 服務，或者 ONTAP 的功能 | 請在各自的文件中，確認對 FSx for ONTAP 的 S3 Access Points 的支援情況和可繼承的中繼資料後再選擇 |
 | 手工操作即可的少量檔案 | 用 `aws s3 cp` 等直接複製 | 核對和核准的記錄要自己保留 |
 
 ### 對匯入的檔案應用權限與審計
 
-把儲存貯體的物件匯入後，它們會成為磁碟區中的檔案，成為 NTFS 的 ACL 和 ONTAP 審計的物件。本節寫明配合匯入設定 ACL 和審計的步驟、期望的結果、失敗時的判斷方法，以及設計的指引。對象是 NTFS 安全樣式的磁碟區，以及檔案系統使用者為 WINDOWS 的 Access Point。本節是技術上的設計指引，不是對法律和法規符合性的判斷。
+把儲存貯體的物件匯入後，它們會成為磁碟區中的檔案，成為 NTFS 的 ACL（UNIX 樣式為模式和 NFSv4 的 ACL）和 ONTAP 審計的物件。本節寫明配合匯入設定權限和審計的步驟、期望的結果、失敗時的判斷方法，以及設計的指引。物件有 2 種。NTFS 安全樣式的磁碟區和檔案系統使用者為 WINDOWS 的 Access Point，在「ACL 與審計的設定步驟」之後的小節中。UNIX 安全樣式的磁碟區和檔案系統使用者為 UNIX 的 Access Point，在 LDAP、OIDC、NFSv4 的審計 ACE 的小節中。本節是技術上的設計指引，不是對法律和法規符合性的判斷。
 
 #### 匯入要解決的需求與適合的手段
 
@@ -646,12 +648,12 @@ aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
 | 以 AD 的組為單位，把儲存貯體的資料提供給 SMB（Windows）的使用者 | 在加入 AD 的 SVM 中，把 AD 的組放入父目錄的 ACL | 需要超過 1,000 個的遷移或持續同步。AWS DataSync 從 S3 複製到 SMB 的位置時，會把所有者設為指定的使用者，權限從存放位置的父目錄繼承（[Understanding how DataSync handles file and object metadata](https://docs.aws.amazon.com/datasync/latest/userguide/metadata-copied.html)） |
 | 在檔案一側的審計日誌中留下誰在什麼時候打開了檔案 | 在設定了 SACL 的父目錄之下，匯入的檔案的建立和讀取會留在 ONTAP 的審計中 | 想按呼叫方的 IAM 主體或 IP 地址篩選。這些不會出現在 ONTAP 的審計中，因此適合使用 CloudTrail 的資料事件 |
 | 用快照、SnapMirror、備份、Autonomous Ransomware Protection（ARP）保護匯入的資料 | 屬於磁碟區的功能，匯入不會改變設定。本節的測量中沒有設定 | 儲存貯體一側的保護（版本控制、複製、生命週期）就足夠。這些是儲存貯體的功能 |
-| 把儲存貯體的過往資料只一次性放入磁碟區中 | 帶有列表、核準和核對的記錄，從 1 個儲存貯體匯入 | 持續同步、超過 1,000 個的遷移、完整繼承中繼資料。「匯入的使用區分」的表的第 3 行 |
+| 把儲存貯體的過往資料只一次性放入磁碟區中 | 帶有列表、核準和核對的記錄，從 1 個儲存貯體匯入 | 持續同步、超過 1,000 個的遷移、完整繼承中繼資料。「匯入的使用區分」的表的「持續同步」的行 |
 | 保持儲存貯體為正本，以 NFS 或 SMB 的檔案讀取 | 不適用。匯入會建立複本，因此資料會同時留在儲存貯體和磁碟區這 2 處 | Amazon S3 Files 把 POSIX 的所有者和權限儲存在物件的使用者定義中繼資料中（[POSIX permissions in S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-posix-permissions.html)）。AWS Storage Gateway 的 S3 File Gateway 最多儲存 10 個 SMB 的 ACL 條目，不處理 SACL（[Using Windows ACLs to limit SMB file share access](https://docs.aws.amazon.com/filegateway/latest/files3/smb-acl.html)） |
 
 #### 前提
 
-- 磁碟區是 NTFS 安全樣式，Access Point 的檔案系統使用者是 WINDOWS。UNIX 樣式的磁碟區和 UNIX 使用者的權限，由模式位或 NFSv4 的 ACL 判定（[Managing access point access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/s3-ap-manage-access-fsxn.html)）。UNIX 樣式下的 ACL 和審計，本節沒有測量（理由：範圍外。限定為 NTFS）
+- NTFS 的步驟，以磁碟區是 NTFS 安全樣式、Access Point 的檔案系統使用者是 WINDOWS 為前提。UNIX 樣式的磁碟區和 UNIX 使用者的權限，由模式位或 NFSv4 的 ACL 判定（[Managing access point access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/s3-ap-manage-access-fsxn.html)）。UNIX 樣式的步驟和測量，在 LDAP、OIDC、NFSv4 的審計 ACE 的小節中
 - SVM 的 CIFS 伺服器是工作組或加入 AD 中的某一種。有下表的區別
 - 有 1 台 Windows 客戶端，用於透過 SMB 設定 ACL，並確認允許和拒絕。測量中透過 SSM 會話操作了 Windows Server 2022（t3.large）
 - 有可以透過 HTTPS 到達 ONTAP 管理端點的位置（檔案系統的 VPC 內），並有檔案系統管理員的憑證。用於審計的設定和 ACL 的回讀。這項工作與堆疊的 `OntapSecretArn` 不同，不能成為把管理員的憑證放入堆疊的金鑰中的理由
@@ -779,6 +781,200 @@ aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
 | SMB 的列出不是拒絕，而是「意外的網路錯誤」（加入 AD） | 未被允許的使用者的 3 次列出中有 1 次 | 原因沒有確認。與拒絕一樣，讀取父目錄的 ACL 來確認 |
 | ONTAP 的審計中沒有記錄 | 沒有 SACL 的父目錄之下為 0 條。日誌在關閉之前不能讀取 | 回讀父目錄是否有 SACL、審計是否為 `enabled`，關閉日誌之後再讀取 |
 
+#### LDAP 的 UNIX 使用者作為 Access Point 檔案系統使用者的步驟
+
+UNIX 安全樣式的磁碟區的 Access Point，以名稱接收檔案系統使用者（UNIX），由 ONTAP 把該名稱解析為 UID 和 GID。解析由 SVM 的 name service switch（ns-switch）的設定決定，`passwd` 和 `group` 兩者都需要有效的 source，例如 `files`（ONTAP 本地的 UNIX 使用者和 UNIX 組）或 `ldap`（[Troubleshooting S3 access point issues](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/troubleshooting-access-points-for-fsxn.html)，2026-12-09 確認）。`UnixUser` 的專案只有名稱，沒有用來傳遞 UID 和 GID 的專案（[OntapUnixFileSystemUser](https://docs.aws.amazon.com/fsx/latest/APIReference/API_OntapUnixFileSystemUser.html)，2026-12-09 確認）。使用 LDAP 的 UNIX 使用者，可以讓匯入的檔案的所有者成為 LDAP 的 `uidNumber` 和 `gidNumber`。
+
+下面的命令是測量中使用的。請把 `<...>` 換成自己環境中的值。ONTAP REST 以 `fsxadmin` 呼叫檔案系統的管理端點。請求的正文是根據回讀的設定組裝的，沒有保留實測中傳送的正文的全文。LDAP 伺服器是同一個 VPC 中的 OpenLDAP 2.6.10（Ubuntu 24.04），埠 389，明文，匿名讀取。389 要從 FSx for ONTAP 的安全組中放行。LDAPS、STARTTLS、帶繫結的情況沒有測量（理由：時間）。
+
+1. 以 RFC 2307 的模式，建立 SVM 的 LDAP 客戶端的組態。`schema` 以 ONTAP 的預設模式名 `RFC-2307`（大寫，連字元）傳遞。`rfc_2307` 不被 ONTAP 接受為模式名，以程式碼 4915203 被拒絕（1 次）。
+
+   ```bash
+   curl -sk --user fsxadmin -X POST "https://<管理端點>/api/name-services/ldap" \
+     -H 'Content-Type: application/json' \
+     -d '{"svm": {"name": "<SVM 名稱>"}, "servers": ["<LDAP 伺服器的 IP 地址>"], "schema": "RFC-2307", "base_dn": "<基礎 DN>", "port": 389, "min_bind_level": "anonymous"}'
+   curl -sk --user fsxadmin "https://<管理端點>/api/name-services/ldap?svm.name=<SVM 名稱>&fields=*"
+   ```
+
+2. 把 ns-switch 的 `passwd` 和 `group` 設為 `files,ldap`。PATCH 會返回非同步的作業，因此用回讀來確認。
+
+   ```bash
+   curl -sk --user fsxadmin -X PATCH "https://<管理端點>/api/svm/svms/<SVM 的 UUID>" \
+     -H 'Content-Type: application/json' \
+     -d '{"nsswitch": {"passwd": ["files", "ldap"], "group": ["files", "ldap"]}}'
+   curl -sk --user fsxadmin "https://<管理端點>/api/svm/svms/<SVM 的 UUID>?fields=nsswitch"
+   ```
+
+3. 把 LDAP 中存在的名稱指定為 `UnixUser`，建立 Access Point。無論能否解析使用者，建立的 API 都會返回 `CREATING`。用 `describe-s3-access-point-attachments` 等待，直到變為 `AVAILABLE` 或 `FAILED`。測量中為 12〜45 秒。
+
+   ```bash
+   echo '{"VolumeId": "<fsvol-ID>", "FileSystemIdentity": {"Type": "UNIX", "UnixUser": {"Name": "<LDAP 中存在的使用者名>"}}}' > ap-config.json
+   aws fsx create-and-attach-s3-access-point --name <Access Point 的名稱> --type ONTAP --ontap-configuration file://ap-config.json
+   aws fsx describe-s3-access-point-attachments --names <Access Point 的名稱> --query 'S3AccessPointAttachments[0].[Lifecycle,LifecycleTransitionReason.Message]'
+   ```
+
+4. 執行匯入（`CopyObject`，或者狀態機器的 `targetPrefix`）。檔案的所有者，透過 NFS 掛載後用 `ls -ln` 讀取數值。在沒有設定 ID 域的對映的環境中，NFSv4.1 的所有者無論哪個使用者都顯示為 65534，因此所有者的確認用 NFSv3 進行（下表）。
+
+   ```bash
+   aws s3api copy-object --bucket <AccessPointAlias> --key <鍵> --copy-source <源儲存貯體>/<鍵>
+   sudo mount -t nfs -o vers=3 <SVM 的 NFS 端點>:/<junction> /mnt/v3
+   ls -ln /mnt/v3/<鍵>
+   ```
+
+   SVM 的 unix-user 快取的設定，用下面的命令讀取。測量中，把 `ttl` 設為預設的 `P1D` 和 `PT1M` 這 2 種（`PT1M` 時的回讀，`ttl` 和 `negative_ttl` 均為 `PT1M`）。
+
+   ```bash
+   curl -sk --user fsxadmin "https://<管理端點>/api/name-services/cache/unix-user/settings/<SVM 的 UUID>"
+   ```
+
+#### LDAP 使用者的期望結果
+
+條件：ONTAP 9.19.1P4D3，2026-12-09 UTC，ap-northeast-1，第 1 代 `SINGLE_AZ_1`（1,024 GiB，128 MBps），UNIX 安全樣式的磁碟區。LDAP 的使用者是 `ldapuser1`（uid 20001，主組 gid 20100）和 `ldapuser2`（uid 20002，主組 gid 20200）。組 `ldapgrp`（gid 20100）的成員只有 `ldapuser1`。次數和各條件，在 [LDAP、OIDC、UNIX 的審計、還原等待的確認結果](#ldapoidcunix-的審計還原等待的確認結果)中。
+
+| 確認的專案 | 期望的結果 |
+|---|---|
+| 用只存在於 LDAP 的使用者建立 Access Point | `AVAILABLE`（3/3）。LDAP 設定之前（1/1）、從 ns-switch 中去掉 `ldap` 的狀態（3/3）、LDAP 和本地都沒有的名稱（3/3）、把數值的 UID 作為名稱的情況（3/3）為 `FAILED`。API 的呼叫成功，39〜45 秒之後變為 `FAILED` |
+| 匯入的檔案的所有者（NFSv3） | uid 是 LDAP 的 `uidNumber`，gid 是 LDAP 的 `gidNumber`（使用者的主組），模式 644。`ldapuser1` 為 20001:20100，`ldapuser2` 為 20002:20200。`CopyObject` 和 `PutObject` 相同（每個 Access Point 各 3 次）。組的 `memberUid` 不會被使用 |
+| 同一個檔案的所有者（NFSv4.1） | LDAP 的使用者和本地的 UNIX 使用者（對照）都是 uid 65534、gid 65534（`nobody`）。在 NFSv3 中可以讀取到數值。設定了 ID 域對映的情況沒有測量 |
+| 模式 640 的檔案的讀取（所有者 20001，組 20100） | uid 20001、gid 20100（所有者和組一致的一側）用 NFSv3 可以讀取 3/3。uid 20002、gid 20200 為 3/3 `Permission denied`。NFSv4.1 也相同（各 1 次）。在 S3 中，`ldapuser1` 的 Access Point 的 `GetObject` 為 3/3 成功，`ldapuser2` 的 Access Point 為 3/3 `AccessDenied` |
+| LDAP 伺服器的停止（停止 `slapd`，關閉埠 389） | 已解析的使用者的 Access Point 保持 `AVAILABLE`，`CopyObject` 和 `PutObject` 持續成功。`ttl=P1D` 時 5 分 8 秒內 28/28，`ttl=PT1M` 時 32 分 25 秒內 96/96。停止期間，用已解析的名稱建立 Access Point 為 `AVAILABLE`（3/3），用一次也沒有解析過的名稱為 `FAILED`（1/1） |
+| LDAP 的 `uidNumber` 的更改 | 不會反映。現有 Access Point 的 3 次 `PutObject`，以及約 4 分鐘之後用 `ttl=PT1M` 建立的新的 Access Point，都建立了更改之前的 uid 的檔案 |
+
+根據這個結果，以下面幾點為前提。
+
+- 使用者以名稱傳遞。把數值的 UID 傳給名稱欄時的處理，在確認的範圍內的文件（API 參考和使用者指南）中沒有找到，在實際環境中 3/3 為 `FAILED`。
+- 已解析的 UID 和 GID，並沒有在每個請求時去查詢 LDAP。停止 LDAP 之後資料操作仍然繼續，`uidNumber` 的更改也沒有反映，因此可以認為已解析的值保留在 ONTAP 的某處。保留在哪一層，`ttl` 的更改作用在哪裡，沒有確認。
+- 有更改 `uidNumber` 的維運時，要先用檔案的所有者確認更改已經反映到 Access Point，再使用。讓它反映的手段（刪除快取、重新建立 Access Point），沒有測量（理由：`fsxadmin` 的 REST 中沒有找到對應的 API，也沒有使用 ONTAP 的 CLI）。
+- 停止較長時間時的行為沒有測量。在 32 分 25 秒的停止中，Access Point 沒有變為 `MISCONFIGURED`。
+
+#### LDAP 的 Access Point 變為 FAILED 時的判斷方法
+
+| 症狀 | 確認的內容 | 判斷方法與處理 |
+|---|---|---|
+| 建立約 40 秒之後 `Lifecycle=FAILED`，`LifecycleTransitionReason.Message` 為 `Failed to lookup the provided user in ONTAP.` | LDAP 設定之前、LDAP 和本地都沒有的名稱、數值的 UID、從 ns-switch 中去掉 `ldap` 的狀態，共 10 次，全部是這種形式 | 按順序確認。(1) 名稱是否存在於 LDAP（`ldapsearch`）。(2) 讀取 SVM 的 LDAP 組態（步驟 1 的回讀）。(3) ns-switch 的 `passwd` 和 `group` 兩者中是否都有 `ldap`。(4) 是否以字串傳遞名稱。修正之後，用 `aws fsx detach-and-delete-s3-access-point --name <名稱>` 刪除 `FAILED` 的 Access Point 並重新建立（`FAILED` 的會保留在列表中） |
+| `LifecycleTransitionReason` 的 `OntapError` 為空 | `FAILED` 的所有情況下都為空，只有 `Message` 中有內容 | API 參考中有的 `OntapError` 一欄，在這種失敗中是空的。請讀取 `Message` |
+| 想在 ONTAP 中確認名稱解析，但 `show-creds` 為 `405 invalid operation` | `private/cli/vserver/services/access-check/authentication/show-creds` 為 `405`，`cluster/nodes` 為 0 條（`fsxadmin` 的 REST，1 次） | 用 REST 無法確認。用 Access Point 的建立成敗來確認 |
+| 剛把 ns-switch 恢復為 `files,ldap` 之後 | 70 秒之後的建立為 3/3 `AVAILABLE` | 恢復之後，不用等待就可以建立 |
+| LDAP 停止期間的建立 | 已解析的名稱為 `AVAILABLE`（3/3），一次也沒有解析過的名稱為 `FAILED`（1/1） | 恢復 LDAP 之後再建立 |
+
+#### 以 OIDC 的身份作為呼叫方的組態
+
+這是把呼叫方（呼叫 `CopyObject` 等的主體），不是 IAM 的使用者或角色，而是外部 OIDC IdP 的身份的組態。測量中，把 Amazon Cognito 的使用者池作為 IdP。在 IAM 中註冊 OIDC 提供商，並在角色的信任策略中允許 `sts:AssumeRoleWithWebIdentity`。所擔任的角色，由 Access Point 的策略和 IAM 的策略進行授權。檔案系統一側的授權，不是 OIDC 的身份，而是 Access Point 的檔案系統使用者。
+
+1. 在 IAM 中註冊 OIDC 提供商。issuer 是 `https://cognito-idp.<區域>.amazonaws.com/<使用者池 ID>`，客戶端 ID 是 Cognito 的應用客戶端的 ID。下面的命令是按 IAM 文件的形式寫的，沒有保留測量中執行的參數的全文。
+
+   ```bash
+   aws iam create-open-id-connect-provider \
+     --url https://cognito-idp.<區域>.amazonaws.com/<使用者池 ID> \
+     --client-id-list <應用客戶端的 ID>
+   ```
+
+2. 在角色的信任策略中，寫入 `aud` 和 `sub` 的條件。`<ISS>` 是從 issuer 中去掉 `https://` 的 `cognito-idp.<區域>.amazonaws.com/<使用者池 ID>`。
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Principal": {"Federated": "arn:aws:iam::<賬戶 ID>:oidc-provider/<ISS>"},
+       "Action": "sts:AssumeRoleWithWebIdentity",
+       "Condition": {"StringEquals": {"<ISS>:aud": "<應用客戶端的 ID>", "<ISS>:sub": "<允許的使用者的 sub>"}}
+     }]
+   }
+   ```
+
+   IAM 的 OIDC 的預設條件鍵是 `amr`、`aud`、`email`、`oaud`、`sub`（[OIDC federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html)，2026-12-09 確認）。想按組收窄，把 `<ISS>:cognito:groups` 和 `<ISS>:groups` 寫入條件時，`create-role` 以 `MalformedPolicyDocument: Conditions must be prefaced by a vendor.` 被拒絕（2 次）。測量中用 `sub` 收窄。在使用者池一側按組區分應用客戶端（`aud`）的設計，沒有嘗試（理由：時間）。
+
+3. 在 Access Point 的策略中，點名允許角色，並拒絕其他的。用於管理的角色，放入例外。策略用 `aws s3control put-access-point-policy --account-id <12 位> --name <Access Point 的名稱> --policy file://ap-policy.json` 附加。
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {"Sid": "AllowOidcRole", "Effect": "Allow",
+        "Principal": {"AWS": "arn:aws:iam::<賬戶 ID>:role/<OIDC 用的角色>"},
+        "Action": ["s3:PutObject", "s3:GetObject", "s3:ListBucket"],
+        "Resource": ["arn:aws:s3:<區域>:<賬戶 ID>:accesspoint/<Access Point 的名稱>", "arn:aws:s3:<區域>:<賬戶 ID>:accesspoint/<Access Point 的名稱>/object/*"]},
+       {"Sid": "DenyEveryoneElse", "Effect": "Deny", "Principal": {"AWS": "*"}, "Action": "s3:*",
+        "Resource": ["arn:aws:s3:<區域>:<賬戶 ID>:accesspoint/<Access Point 的名稱>", "arn:aws:s3:<區域>:<賬戶 ID>:accesspoint/<Access Point 的名稱>/object/*"],
+        "Condition": {"ArnNotLike": {"aws:PrincipalArn": ["arn:aws:iam::<賬戶 ID>:role/<OIDC 用的角色>", "arn:aws:iam::<賬戶 ID>:role/<管理用的角色>"]}}}
+     ]
+   }
+   ```
+
+4. 用 IdP 簽發的 ID 權杖，擔任角色並進行呼叫。權杖不要儲存到檔案中，或者在使用之後刪除。
+
+   ```bash
+   aws sts assume-role-with-web-identity --role-arn <OIDC 用的角色的 ARN> --role-session-name <每個使用者的名稱> --web-identity-token file://<權杖的檔案>
+   ```
+
+   用返回的臨時憑證呼叫 `aws s3api copy-object`。要區分使用者，使用的不是角色，而是會話名稱（`roleSessionName`）和 `sub`。
+
+測量的結果如下。條件是：ONTAP 9.19.1P4D3，2026-12-09 UTC，ap-northeast-1，UNIX 樣式的磁碟區，Access Point 的使用者是 ONTAP 本地的 UNIX 使用者（uid 30001，gid 30100）。
+
+| 確認的專案 | 期望的結果 |
+|---|---|
+| 用被允許的使用者的權杖擔任角色並執行 `CopyObject` | 擔任 3/3 成功，`CopyObject` 3/3 成功 |
+| 用沒有被允許的使用者的權杖擔任角色 | 3/3 `AccessDenied`（`Not authorized to perform sts:AssumeRoleWithWebIdentity`）。被允許的使用者擔任信任的 `sub` 不同的角色的對照也是 `AccessDenied`（1/1） |
+| 用 Access Point 的策略拒絕其他的角色 | 被允許的角色 3/3 成功。擔任成功但策略不允許的角色，為 3/3 `AccessDenied`（CloudTrail 的 `errorMessage` 為 `with an explicit deny in a resource-based policy`），不會建立檔案。作為例外的管理用的 SSO 角色 3/3 成功 |
+| CloudTrail 的管理事件（`AssumeRoleWithWebIdentity`） | `userIdentity.type` 為 `WebIdentityUser`。`identityProvider`（issuer）、`userName`（`sub`）、`principalId`、`responseElements` 的 `subjectFromWebIdentityToken`、`provider`、`audience`、`requestParameters.roleArn`、`roleSessionName` 中留有 OIDC 的身份（成功 11 條） |
+| CloudTrail 的資料事件（`CopyObject`、`GetObject`） | `userIdentity.type` 為 `AssumedRole`（不是 `WebIdentityUser`）。角色的 ARN 上帶有會話名稱，OIDC 的身份留在 `sessionContext.webIdFederationData` 的 `federatedProvider` 和 `attributes`（`<ISS>:amr`、`:aud`、`:sub`）中。每執行 1 次 `CopyObject`，附帶 1 條 `AWS Internal` 的 `GetObject` |
+| 失敗的 `AssumeRoleWithWebIdentity` | 所使用的 trail 中為 0 條（用 `lookup-events` 也是 0 條）。失敗了 4 次。沒有確認沒有出現在 trail 中的原因 |
+| 檔案一側（所有者和 ONTAP 的審計） | OIDC 的 6 次和 SSO 的 6 次的建立，全部是 uid 30001、gid 30100，ONTAP 的審計是 `Source=HTTP`、`uid=30001 gid=30100` 的 12 條。OIDC 的 `sub`、角色、會話名稱，在檔案和審計中都不會出現 |
+
+「誰」呼叫的留在 CloudTrail 中，「以哪個檔案的身份」建立的留在 ONTAP 的審計中，因此用鍵和時間來比對。用於 CloudTrail 記錄的 trail，是這次會話沒有建立的現有 trail。
+
+也嘗試了用 S3 Access Grants 把權限授予 OIDC 的身份的組態。S3 Access Grants 的文件中作為位置列出的，是預設的 `s3://`、儲存貯體、儲存貯體中的字首（[concepts](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-grants-concepts.html)、[locations](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-grants-location.html)，2026-12-09 確認）。FSx for ONTAP 的文件中作為 Access Point 的授權列出的，是呼叫方的 IAM 策略、Access Point 的策略、VPC 端點的策略、SCP、檔案系統使用者（[Managing access point access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/s3-ap-manage-access-fsxn.html)，2026-12-09 確認）。實測中，可以建立對通用儲存貯體的字首的 grant，`GetDataAccess` 返回了 `s3://<儲存貯體>/t5/*`（對照）。以 FSx for ONTAP 的 Access Point 為物件的 grant，把別名作為儲存貯體指定時為 `InvalidAccessGrant`（提示找不到所請求的 S3 儲存貯體的訊息），以 Access Point 的 ARN 的形式為 `InvalidAccessGrant: The specified Access Grant is invalid`，無法建立（各 1 次）。因此，呼叫方的收窄，用 Access Point 的策略和 IAM 的角色來進行。註冊位置的角色的信任策略中，需要 `aws:SourceArn` 和 `aws:SourceAccount` 的條件（添加之前為 `InvalidIamRole`，1 次）。
+
+#### 在 UNIX 磁碟區上設定 NFSv4 的審計 ACE 進行審計的步驟
+
+在 UNIX 安全樣式的磁碟區中，代替 SMB 的 SACL，用 NFSv4 的 ACL 的審計 ACE，決定 ONTAP 審計的物件。測量的條件是：ONTAP 9.19.1P4D3，2026-12-09 UTC，ap-northeast-1，UNIX 樣式的磁碟區（Access Point 的使用者是 root）。
+
+1. 啟用 SVM 的 NFSv4 的 ACL。預設是 `v40_features.acl_enabled` 和 `v41_features.acl_enabled` 均為 `false`。在啟用之前不能使用 `nfs4_setfacl`（在客戶端中安裝 `nfs4-acl-tools`）。
+
+   ```bash
+   curl -sk --user fsxadmin -X PATCH "https://<管理端點>/api/protocols/nfs/services/<SVM 的 UUID>" \
+     -H 'Content-Type: application/json' \
+     -d '{"protocol": {"v40_features": {"acl_enabled": true}, "v41_features": {"acl_enabled": true}}}'
+   curl -sk --user fsxadmin "https://<管理端點>/api/protocols/nfs/services/<SVM 的 UUID>?fields=protocol"
+   ```
+
+2. 啟用 ONTAP 的審計。日誌用的磁碟區，與 NTFS 的步驟 5 相同，用 FSx 的 API 另外建立（這次測量的 junction path 是 `/audit_log`）。正文是根據回讀的設定組裝的。
+
+   ```bash
+   curl -sk --user fsxadmin -X POST "https://<管理端點>/api/protocols/audit" \
+     -H 'Content-Type: application/json' \
+     -d '{"svm": {"name": "<SVM 名稱>"}, "enabled": true, "log_path": "/audit_log", "log": {"format": "xml"}, "events": {"file_operations": true}}'
+   ```
+
+3. 用 NFSv4.1 掛載，在存放位置的父目錄上設定審計 ACE。`U` 是審計的 ACE，`f` 和 `d` 是對檔案和目錄的繼承，`S` 和 `F` 是成功和失敗的記錄。透過回讀，確認了父目錄的 ACE，以及繼承到其下新建立的檔案上的 ACE（`U:SF:EVERYONE@:rwadxtTnNcCoy`）。
+
+   ```bash
+   sudo mount -t nfs -o vers=4.1 <SVM 的 NFS 端點>:/<junction> /mnt/v4
+   sudo nfs4_setfacl -a U:fdSF:EVERYONE@:rwaDdxtTnNcCoy /mnt/v4/<父目錄>
+   sudo nfs4_getfacl /mnt/v4/<父目錄>
+   ```
+
+4. 執行 `CopyObject`、`PutObject`、`GetObject`，關閉日誌之後讀取。從關閉到能看到日誌檔案（`audit_<SVM 名稱>_D….xml`），用了 20〜60 秒。NFS 的讀取，在丟棄客戶端的頁面快取（`echo 3 > /proc/sys/vm/drop_caches`）之前，審計中為 0 條。這是因為寫入之後立即進行的讀取，從快取中返回。
+
+   ```bash
+   curl -sk --user fsxadmin -X POST "https://<管理端點>/api/private/cli/vserver/audit/rotate-log" \
+     -H 'Content-Type: application/json' -d '{"vserver": "<SVM 名稱>"}'
+   ```
+
+記錄的結果如下（在有 NFSv4 的審計 ACE 的父目錄之下。各 3 次，`uid 20001` 的 NFSv4.1 的寫入為 1 次）。
+
+| 操作 | 審計的記錄 | `Source` | 主體 |
+|---|---|---|---|
+| S3 的 `CopyObject`、`PutObject` | `4656 Create Object`（`CopyObject` 和 `PutObject` 形式相同。沒有區分的欄位。不附帶 `4663 Write Object`） | HTTP | `SubjectUnix Uid=0 Gid=1`（Access Point 的 root。數值） |
+| S3 的 `GetObject` | `4663 Read Object` | HTTP | 相同 |
+| NFSv3 的寫入 | `4656 Create Object` 和 `4663 Write Object` | NFSv3 | `Uid=0 Gid=0` |
+| NFSv4.1 的寫入 | `4656 Open Object`、`4663 Write Object`、`4658 Close Object` | NFSv4 | `Uid=0`，以 `uid 20001` 寫入時為 `Uid=20001 Gid=20100`（不是名稱，而是數值） |
+| NFS 的讀取（丟棄快取之後。NFSv3 為 6 次，NFSv4.1 為 3 次） | `4663 Read Object`（NFSv4 還附帶 `4656` 和 `4658`） | NFSv3、NFSv4 | `Uid=0 Gid=0` |
+| 沒有審計 ACE 的父目錄之下的全部操作（S3 和 NFS，各 3 次） | 0 條 | | |
+
+即使設定了 NFSv4 的審計 ACE，Access Point 的 `CopyObject`、`PutObject`、`GetObject`（9/9）也沒有變為 `AccessDenied`。在 UNIX 樣式中，與 NTFS 的 SMB 的記錄不同，`SubjectUnix` 中是數值的 uid 和 gid，沒有使用者名。IAM 的主體不會出現在審計中。日誌用的磁碟區的撤除，與 NTFS 相同，要先刪除審計的設定（[故障時的處理](#故障時的處理)）。
+
 #### 設計的指引
 
 | 想知道的內容 | 檢視的位置 | 該記錄中不會出現的內容 |
@@ -786,6 +982,20 @@ aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
 | 哪個 IAM 主體，從哪個儲存貯體的哪個鍵，複製到了哪個鍵 | CloudTrail 的資料事件（`userIdentity`、`x-amz-copy-source`、`key`） | 檔案系統一側的使用者（包括 SID） |
 | 哪個檔案標識（SID）建立並讀取了哪個路徑 | ONTAP 的審計（`Source=HTTP`）。只限有 SACL 的父目錄之下 | IAM 主體、呼叫方的 IP 地址（`SubjectIP` 是 AWS 一側的地址）、是複製這件事、複製源的讀取 |
 | 誰透過 SMB 打開了檔案 | ONTAP 的審計（`Source=CIFS`） | S3 路徑的操作 |
+
+下面的 2 張表，按身份的種類，彙總檔案和記錄中會出現什麼。第 1 張是 Access Point 的檔案系統使用者的種類，第 2 張是呼叫方的身份的種類。
+
+| Access Point 的檔案系統使用者 | 匯入的檔案的所有者 | ONTAP 審計的主體（S3 的路徑） |
+|---|---|---|
+| 工作組的 CIFS 伺服器的本地使用者（WINDOWS） | `<CIFS 伺服器名>\<使用者名>`，組為 `<CIFS 伺服器名>\None` | 只有 SID。`SubjectUserName` 為 `Not Present` |
+| AD 的域使用者（WINDOWS） | `<域>\<使用者名>`，組為 `Domain Users` | 只有 SID。`SubjectUserName` 為 `Not Present` |
+| LDAP 的 UNIX 使用者（UNIX） | uid 是 LDAP 的 `uidNumber`，gid 是 LDAP 的 `gidNumber`（用 NFSv3 讀取的數值） | 沒有測量 LDAP 使用者的審計（理由：時間）。本地的 UNIX 使用者為數值的 uid 和 gid |
+| ONTAP 本地的 UNIX 使用者（UNIX） | ONTAP 的 unix-user 的 uid 和 gid（測量中的 `localuser1` 為 30001:30100） | `SubjectUnix` 的數值的 uid 和 gid（`uid=30001 gid=30100`）。root 為 `Uid=0 Gid=1`。不會出現名稱 |
+
+| 呼叫方的身份 | CloudTrail 的主體 | 是否出現在檔案的所有者和 ONTAP 的審計中 |
+|---|---|---|
+| IAM 的角色（包括 Identity Center 的角色） | 資料事件的 `userIdentity.type` 為 `AssumedRole`。會出現角色的 ARN 和會話名稱。Identity Center 的使用者為 `onBehalfOf` | 不會出現。所有者和審計的主體，是 Access Point 的檔案系統使用者 |
+| OIDC 的身份（`AssumeRoleWithWebIdentity`） | 管理事件為 `WebIdentityUser`（`identityProvider`，`userName` 是 `sub`）。資料事件為 `AssumedRole`，OIDC 的身份留在 `sessionContext.webIdFederationData` 中 | 不會出現。所有者和審計的主體，是 Access Point 的檔案系統使用者 |
 
 - 審計由 2 種記錄分擔不同的作用，因此按鍵和時間進行比對。CloudTrail 的日誌檔案，在事件之後 9〜457 秒放置到 S3 中（工作組為 9〜301 秒的 36 條，加入 AD 為 10〜457 秒的 122 條）。ONTAP 的日誌在關閉之前不能讀取。每執行 1 次 `CopyObject`，會附帶 1 條複製源讀取的 `GetObject`（`AWS Internal`）的記錄，因此統計條數時要排除
 - FSx for ONTAP 的 S3 Access Points 的相容性表把 `PutObjectAcl` 列為不支援（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)），因此匯入的檔案的 ACL，只由繼承自存放位置的父目錄來決定。在匯入之前，先在父目錄上設定 ACL。匯入之後更改父目錄的 ACL 時，對已匯入的檔案的反映，沒有測量（理由：範圍外）
@@ -1070,6 +1280,9 @@ aws ecr describe-images --repository-name <倉庫> --image-ids imageTag=<tag> \
 | 封存用儲存貯體的版本控制 | `aws s3api get-bucket-versioning --bucket <ArchiveBucketName>` | `EnableArchiveVersioning=true` 時為 `Enabled`，`false`（預設）時為 `Suspended`（2026-12-08，`false` 時 1 次）。在 `Suspended` 的儲存貯體中，`DeleteObject` 會加上不保留前一個版本的 `null` 的刪除標記 | 希望能從覆蓋和刪除中恢復簽名記錄和複本時，設為 `EnableArchiveVersioning=true` 並更新 |
 | 匯入目標的父目錄的 ACL（NTFS 樣式） | 在 Windows 中用 `icacls \\<SVM 的 DNS 名稱>\<共享名>\<父目錄>`，或讀取 ONTAP REST 的 `/api/protocols/file-security/permissions/<SVM 的 UUID>/<URL 編碼後的路徑>` | Access Point 的使用者（或其所屬的組）有帶繼承（`(OI)(CI)`）的修改權限的 ACE。匯入的檔案的所有者是 Access Point 的使用者，ACL 繼承自父目錄（ONTAP 9.19.1P4D3，2026-12-09，工作組和加入 AD，各 3 次以上） | 匯入以 `AccessDenied` 結束且什麼都沒有建立時，把 Access Point 的使用者添加到父目錄的 ACL。在工作組中 `icacls /grant` 因轉換錯誤而失敗時，直接傳入 SID 來寫入 DACL（[對匯入的檔案應用權限與審計](#對匯入的檔案應用權限與審計)） |
 | ONTAP 的審計（NTFS 樣式） | `curl -sk --user fsxadmin "https://<管理端點>/api/protocols/audit?svm.name=<SVM 名稱>&fields=*"`，以及用 ONTAP REST 讀取父目錄的 SACL | `enabled` 為 `true`，`events.file_operations` 為 `true`，`log_path` 在 junction path 上的日誌用磁碟區中。在有 SACL 的父目錄之下，`CopyObject` 以 4656（Create Object）、`Source=HTTP`、只有 SID 來記錄。沒有 SACL 的父目錄之下為 0 條（ONTAP 9.19.1P4D3，2026-12-09，各 3 次以上） | 沒有記錄時，確認父目錄的 SACL、審計的 `enabled`、是否關閉了日誌。日誌用的磁碟區要另外建立（[對匯入的檔案應用權限與審計](#對匯入的檔案應用權限與審計)） |
+| LDAP 的 UNIX 使用者（UNIX 樣式。ns-switch 與快取） | `curl -sk --user fsxadmin "https://<管理端點>/api/name-services/ldap?svm.name=<SVM 名稱>&fields=*"`、`curl -sk --user fsxadmin "https://<管理端點>/api/svm/svms/<SVM 的 UUID>?fields=nsswitch"`、`aws fsx describe-s3-access-point-attachments --query 'S3AccessPointAttachments[].[Name,Lifecycle,LifecycleTransitionReason.Message]'` | LDAP 組態的 `schema` 為 `RFC-2307`，`servers` 和 `base_dn` 是自己的 LDAP，ns-switch 的 `passwd` 和 `group` 兩者中都有 `ldap`。指定了名稱的 Access Point 為 `AVAILABLE`。匯入的檔案的所有者是 LDAP 的 `uidNumber` 和 `gidNumber`（ONTAP 9.19.1P4D3，2026-12-09，3 次以上）。停止 LDAP 之後，已解析的使用者的資料操作仍持續了 32 分 25 秒（96/96），但 `uidNumber` 的更改沒有反映 | `FAILED` 時，按名稱、LDAP 組態、ns-switch 的順序讀取（[LDAP 的 Access Point 變為 FAILED 時的判斷方法](#ldap-的-access-point-變為-failed-時的判斷方法)）。有更改 `uidNumber` 的維運時，用檔案的所有者確認反映。讓它反映的手段沒有測量 |
+| 以 OIDC 的身份作為呼叫方時的信任策略 | `aws iam get-role --role-name <角色名> --query Role.AssumeRolePolicyDocument`、`aws s3control get-access-point-policy --account-id <12 位> --name <Access Point 的名稱>` | 信任策略的條件只有 `aud` 和 `sub` 等 IAM 的 OIDC 的預設條件鍵。用沒有被允許的使用者的權杖擔任角色時為 `AccessDenied`（3/3）。Access Point 的策略點名允許角色，並拒絕其他的（2026-12-09，各 3 次） | 把組（`cognito:groups` 等）寫入條件時，`create-role` 以 `MalformedPolicyDocument` 被拒絕（2 次）。用 `sub` 收窄，或者採用區分應用客戶端的設計（後者未測量。理由：時間）。失敗的擔任沒有留在所使用的 trail 中，因此用客戶端一側的錯誤來區分 |
+| NFSv4 的審計 ACE（UNIX 樣式） | `curl -sk --user fsxadmin "https://<管理端點>/api/protocols/nfs/services/<SVM 的 UUID>?fields=protocol"`、`nfs4_getfacl <父目錄的路徑>`、`curl -sk --user fsxadmin "https://<管理端點>/api/protocols/audit?svm.name=<SVM 名稱>&fields=*"` | `v40_features.acl_enabled` 和 `v41_features.acl_enabled` 為 `true`，父目錄上有 `U:fdSF:EVERYONE@` 的審計 ACE，審計為 `enabled`。S3 的路徑以 `4656`（Create Object）、`4663`（Read Object）、`Source=HTTP`、數值的 uid 和 gid 記錄。沒有審計 ACE 的父目錄之下為 0 條（ONTAP 9.19.1P4D3，2026-12-09，各 3 次） | 啟用 NFSv4 的 ACL 之後再使用 `nfs4_setfacl`（預設為 `false`）。NFS 的讀取為 0 條時，丟棄客戶端的頁面快取之後再讀取。關閉日誌之後再讀取（[在 UNIX 磁碟區上設定 NFSv4 的審計 ACE 進行審計的步驟](#在-unix-磁碟區上設定-nfsv4-的審計-ace-進行審計的步驟)） |
 | CloudTrail 的資料事件（匯入的呼叫方的記錄） | 用 `aws cloudtrail get-event-selectors --trail-name <trail 的名稱>` 確認 `AWS::S3::AccessPoint` 是否在物件之內 | 投遞目標的 S3 的日誌中，留有 `CopyObject` 的 `userIdentity`、存放位置的鍵、`x-amz-copy-source`。從事件到日誌檔案放置的延遲，最長 457 秒（122 條，加入 AD），最長 301 秒（36 條，工作組）。檔案系統一側的使用者不會出現 | 預設不記錄。在匯入之前啟用。在延遲期間，即使看不到記錄，也不一定是匯入失敗 |
 
 #### 核准、刪除、恢復
@@ -1101,7 +1314,7 @@ aws ecr describe-images --repository-name <倉庫> --image-ids imageTag=<tag> \
 | Lambda 的併發執行數 | `aws lambda get-account-settings --query 'AccountLimit'` | `UnreservedConcurrentExecutions` 是 `MapConcurrency` 的數倍 | `Lambda.TooManyRequestsException` 持續出現時，條目會變為 `FAILED`。調低 `MapConcurrency`，或者透過 Service Quotas 申請提高 |
 | `MapConcurrency` | 按照[並行度的決定方法](#並行度的決定方法)確定起點，並在執行期間檢視 FSx for ONTAP 的 `NetworkThroughputUtilization` 和業務客戶端的延遲 | 使用率的最大值在 58% 以下，客戶端的 p99 在執行前的 2 倍以內 | 把 `MapConcurrency` 調低 1 |
 | 恢復的輪詢間隔 | 相對於 `RestoreMaxWaitHours`，`RestorePollMinutes` 在[還原等待的間隔](#還原等待的間隔)的表中的值以上 | 在表中的值以上。在有 `Rules` 的版本中，不足的組合（1 分鐘和 24 小時以上等），在更新的時點被拒絕（`Rules` 的評估在 CloudFormation 本體中沒有確認。先用變更集各試 1 次會被拒絕的組合 `1` 和 `72`，以及會被接受的組合 `4` 和 `72`）。在沒有 `Rules` 的版本中，更新可以透過，最初的恢復會以 `InvalidConfiguration` 失敗（2026-12-08，1 次）。用 `aws stepfunctions get-execution-history --execution-arn <子執行的 ARN> --reverse-order --max-items 1 --query 'events[0].id'`，分別在第 1 次和第 2 次輪詢之後讀取，取 1 次輪詢的實際事件數之差 | 如果大於 14，重新計算表中的最小值 |
-| 匯入的還原等待與核准有效期 | 匯入中使用 S3 Glacier 的 `Standard` 以下的取回方式時，計算（檔案數 ÷ `MapConcurrency`，向上取整）× 還原所需時間，是否小於 `ApprovalValidityHours`。`MapConcurrency=1` 時，為檔案數 × 還原所需時間 | 計算結果比 `ApprovalValidityHours` 短。參考：S3 Glacier Flexible Retrieval 的 `Standard`，同時請求 4 個檔案，為 3 小時 2 分〜3 小時 13 分（2026-12-08，1 次）。以 `MapConcurrency=1` 匯入 5 個檔案的話，可以算出約 16〜17.5 小時（是計算，不是觀測）。這個值是 1 個環境的，不是一般規律。沒有觀測 `Standard` 的還原之後的複製 | 計算超過 `ApprovalValidityHours` 時，提高 `MapConcurrency`，或者延長 `ApprovalValidityHours`。超過而被拒絕的條目，會出現在 `approvalExpired` 中（還原的費用已經付出） |
+| 匯入的還原等待與核准有效期 | 匯入中使用 S3 Glacier 的 `Standard` 以下的取回方式時，估算（檔案數 ÷ `MapConcurrency`，向上取整）× 還原所需時間 + `RestorePollMinutes` 是否小於 `ApprovalValidityHours`。`MapConcurrency=1` 時，為檔案數 × 還原所需時間 | 估算結果比 `ApprovalValidityHours` 短。參考：S3 Glacier Flexible Retrieval 的 `Standard`，以 `MapConcurrency=5`、`RestorePollMinutes=30` 匯入 5 個檔案，還原為 3 小時 1 分〜3 小時 11 分，執行的整體為 3 小時 30 分 26 秒。`ApprovalValidityHours=1` 為 5/5 `APPROVAL_EXPIRED`，24 為 5/5 `INGEST_VERIFIED`（2026-12-09，各 1 次）。這個值是 1 個環境的，不是一般規律。`MapConcurrency=1` 的序列沒有測量（理由：時間） | 估算超過 `ApprovalValidityHours` 時，提高 `MapConcurrency`，或者延長 `ApprovalValidityHours`。超過而被拒絕的條目，會出現在 `approvalExpired` 中（還原的費用已經付出） |
 | 規模與所需時間 | 在[規模與所需時間](#規模與所需時間)中，根據數量估算所需時間和狀態轉換的費用 | 一次執行的數量，是核准者可以確認清單的數量，並且在預定的時間段內完成 | 用 `prefix` 分開，確定 `maxFiles` 後重復執行 |
 | 保留期限的決定 | 與管理記錄的人一起，決定台帳、`manifests/`、dry run 的複本和日誌的保留期限 | 文件中寫明瞭決定的期限，以及到期之後的刪除方式 | 在決定之前，不要刪除台帳和 `manifests/` |
 
@@ -1141,6 +1354,9 @@ aws ecr describe-images --repository-name <倉庫> --image-ids imageTag=<tag> \
 | 對 Access Point 的操作以 `InvalidBucketState` 失敗（加入 AD 的 SVM） | [部署與維運的前提條件](#部署與維運的前提條件)的 8 | 缺少到域控制器的可達性（實測的症狀。在另一個環境的 1 次測量中，開始於 65 秒之後，恢復規則之後的失敗持續到約 18 分鐘） | 恢復安全組的規則。`HeadBucket` 成功不能作為可到達的證據 |
 | 匯入以 `AccessDenied` 結束，存放位置什麼都沒有建立（NTFS 樣式） | 用 `icacls` 或 ONTAP REST 讀取存放位置的父目錄的 ACL。CloudTrail 的 `CopyObject` 的 `errorCode` | 父目錄的 ACL 中，既沒有 Access Point 的使用者，也沒有其所屬的組（工作組 6/6、加入 AD 7/7 被拒絕）。隱式建立的目錄也不會建立 | 把 Access Point 的使用者（或其所屬的組）以修改權限添加到父目錄的 ACL，然後重新匯入。步驟見 [對匯入的檔案應用權限與審計](#對匯入的檔案應用權限與審計) |
 | ONTAP 的審計中沒有匯入的記錄（NTFS 樣式） | 回讀審計的設定（`enabled`、`events.file_operations`、`log_path`），讀取父目錄的 SACL。關閉日誌之後，讀取日誌檔案 | 沒有 SACL 的父目錄之下為 0 條。S3 的路徑以 `Source=HTTP`、只有 SID 來記錄，`CopyObject` 和 `PutObject` 以相同的形式記錄 | 在父目錄上設定 SACL。呼叫方的 IAM 主體，用 CloudTrail 的資料事件確認 |
+| LDAP 的 UNIX 使用者的 Access Point 為 `FAILED`（UNIX 樣式） | `aws fsx describe-s3-access-point-attachments --names <名稱> --query 'S3AccessPointAttachments[0].[Lifecycle,LifecycleTransitionReason.Message]'`、`curl -sk --user fsxadmin "https://<管理端點>/api/svm/svms/<SVM 的 UUID>?fields=nsswitch"` | 建立約 40 秒之後為 `FAILED`，`Message` 為 `Failed to lookup the provided user in ONTAP.`。`OntapError` 在 `FAILED` 的所有情況下都為空 | 確認名稱是否存在於 LDAP、LDAP 的組態、ns-switch 的 `passwd` 和 `group` 兩者中的 `ldap`。修正之後，用 `aws fsx detach-and-delete-s3-access-point --name <名稱>` 刪除 `FAILED` 的 Access Point，並重新建立 |
+| LDAP 伺服器停止了（UNIX 樣式） | `aws fsx describe-s3-access-point-attachments --query 'S3AccessPointAttachments[].[Name,Lifecycle]'`，以及對 LDAP 伺服器的埠 389 的連通性 | 已解析的使用者的 Access Point 保持 `AVAILABLE`，`CopyObject` 和 `PutObject` 持續成功（32 分 25 秒內 96/96）。一次也沒有解析過的名稱的建立為 `FAILED` | 恢復 LDAP。停止期間，不要建立使用新名稱的 Access Point。`MISCONFIGURED` 在 32 分 25 秒的停止中沒有出現，比這更長的停止沒有測量 |
+| OIDC 身份的角色無法擔任，或者 Access Point 為 `AccessDenied` | 客戶端一側的錯誤、`aws iam get-role --role-name <角色名> --query Role.AssumeRolePolicyDocument`、`aws s3control get-access-point-policy --account-id <12 位> --name <Access Point 的名稱>`、CloudTrail 的 `errorMessage` | 擔任的失敗為 `Not authorized to perform sts:AssumeRoleWithWebIdentity`（3/3）。Access Point 的拒絕為 `with an explicit deny in a resource-based policy`（3/3）。失敗的擔任沒有出現在所使用的 trail 中 | 擔任的失敗，把信任策略的 `aud` 和 `sub` 與權杖的值進行比較。Access Point 的拒絕，讀取策略的 `aws:PrincipalArn` 中是否有該角色 |
 | 證據的保全（事故之後） | 台帳的查詢結果、`manifests/` 的複本、`aws stepfunctions get-execution-history` 的匯出、`aws cloudwatch describe-alarm-history --alarm-name <警示名稱> --history-item-type StateUpdate`、函式的日誌 | 匯出的檔案在堆疊之外。Step Functions 的歷史在結束 90 天之後、警示的歷史在 30 天之後無法獲取 | 在刪除堆疊或更改日誌保留期限之前進行 |
 
 ### 中斷的刪除的修復
@@ -1385,7 +1601,8 @@ Step Functions 的執行歷史和日誌（`/aws/vendedlogs/states/<stack>-archiv
 - 預設不選擇超過 50 GiB 的檔案。用 `allowOversize: true` 包含時，恢復會請求 S3 Glacier 的還原，但不會複製到 Access Point，台帳變為 `RESTORED_IN_BUCKET`。要從儲存貯體的鍵直接下載
 - `requestedBy` 和 `approver` 是申報的值。以主體為單位的分離，請用 IAM 和 CloudTrail 確認
 - 匯入在 1 個堆疊中只以 1 個源儲存貯體為對象（`IngestSourceBucketName`）。一次執行最多 1,000 個，清單的 `HeadObject` 由 1 個 Lambda 完成。沒有繼續中斷的執行的機制，再次匯入相同內容時要使用新的 `runId`。已複製的鍵會變為 `EXISTS`
-- 匯入中沒有測量的內容。理由的分類：技術上困難，或者不在這次確認的範圍內。SSE-KMS 的源儲存貯體，在 S3 Glacier Deep Archive 上使用 `Standard`、`Bulk` 匯入。S3 Glacier Flexible Retrieval 的 `Standard` 還原完成之後的複製（測量了還原完成之前的時間，複製被簽名確認拒絕），以及超過核准有效期的自然等待下的 `APPROVAL_EXPIRED`。2026-12-07 的確認中沒有測量的下面 4 項，已在 2026-12-08 測量（「變更後版本的實際環境確認」）。複製的內容與源不同時的 `INGEST_MISMATCH`（並行執行改寫複製目標 Access Point 的鍵的處理來重現）、1,000 個檔案的執行和 `MapConcurrency` 的更改、對匯入核准記錄執行 `tools/verify_approval_chain.py` 的驗證、`ApprovalSigning=false` 時的匯入
+- 匯入中沒有測量的內容。理由的分類：技術上困難，或者不在這次確認的範圍內。SSE-KMS 的源儲存貯體，在 S3 Glacier Deep Archive 上使用 `Standard`、`Bulk` 匯入。S3 Glacier Flexible Retrieval 的 `Standard` 的還原之後的複製，以及超過核准有效期的自然等待下的 `APPROVAL_EXPIRED`，已於 2026-12-09 各測量 1 次（「LDAP、OIDC、UNIX 的審計、還原等待的確認結果」）。`MapConcurrency=1` 的 5 個檔案的序列等待，以及 `Bulk` 的還原之後的複製，沒有測量（理由：時間）。2026-12-07 的確認中沒有測量的下面 4 項，已在 2026-12-08 測量（「變更後版本的實際環境確認」）。複製的內容與源不同時的 `INGEST_MISMATCH`（並行執行改寫複製目標 Access Point 的鍵的處理來重現）、1,000 個檔案的執行和 `MapConcurrency` 的更改、對匯入核准記錄執行 `tools/verify_approval_chain.py` 的驗證、`ApprovalSigning=false` 時的匯入
+- LDAP 的 UNIX 使用者、OIDC、UNIX 樣式的審計中沒有測量的內容。理由的分類，是時間、範圍外、技術上困難中的某一個。LDAPS、STARTTLS、帶繫結的 LDAP、多臺 LDAP 伺服器、LDAP 響應的延遲（理由：時間。測量是明文、匿名、1 臺）。快取的 `ttl` 作用位置的確定，以及快取的強制刪除（理由：`fsxadmin` 的 REST 中沒有找到對應的 API，也沒有使用 ONTAP 的 CLI）。向 `MISCONFIGURED` 的轉變（32 分 25 秒的停止中沒有出現。更長的停止，理由：時間）。把 AD 的使用者作為 UnixUser 的組態（理由：範圍外）。LDAP 使用者的 Access Point 上的 ONTAP 審計（理由：時間）。OIDC 的按組收窄（區分應用客戶端），以及權杖的有效期過期之後的行為（理由：時間）。S3 Access Grants 以 FSx for ONTAP 的 Access Point 為物件時的其他指定形式（理由：2 種形式被拒絕，因此沒有再嘗試）
 - 在不覆蓋的確認與寫入之間，仍留有空窗。因為 FSx for ONTAP 的 S3 Access Points 不支援條件寫入（FSx for ONTAP User Guide 的「Access point compatibility」的 Limitations，2026-12-08 確認），所以在確認之後、寫入完成之前，如果建立了同名的檔案，就會被覆蓋。空窗在閾值（預設 5 GiB）以下的檔案中，是從確認到 `CopyObject` 完成為止。對於超過的檔案，是從 Fargate 任務的確認到分段複製完成為止。空窗的長度沒有測量。在恢復之前先建立磁碟區的快照，就可以從快照恢復被覆蓋之前的內容
 - 刪除之前的確認的空窗：Access Point 的 `DeleteObject` 不支援條件刪除，所以在用 `HeadObject` 確認之後到刪除之前被改寫，也檢測不出來。這個空窗相當於 1 次 API 呼叫的往返
 - 恢復和匯入不會恢復 NTFS 的 ACL 和所有者（「屬性的重新設定」）。匯入的檔案的 ACL，由繼承自存放位置的父目錄來決定（[對匯入的檔案應用權限與審計](#對匯入的檔案應用權限與審計)）
@@ -1393,10 +1610,10 @@ Step Functions 的執行歷史和日誌（`/aws/vendedlogs/states/<stack>-archiv
 
 ## 測量記錄
 
-本模式的執行，透過單元測試和 AWS 上的實際環境確認進行了驗證。實際環境的確認，從 2026-11-24 到 2026-12-09（UTC），在 ap-northeast-1 的 FSx for ONTAP（ONTAP 9.19.1P4D1。只有 2026-12-08 的確認沒有記錄版本。2026-12-09 的權限與審計的確認為 9.19.1P4D3）上進行。2026-12-09 的確認每個專案 3 次以上，其他各專案均為 1 次。除非特別註明，檔案系統是第 1 代 `SINGLE_AZ_1`（128 MBps）。第 2 代的 `MULTI_AZ_2`（384 MBps）只使用了 1 次。加入 AD 的 SVM 也只有 1 次。作為對照，建立在與未加入 AD 的 SVM 相同的檔案系統（第 1 代）上（「在實際環境的執行中確認的行為」的 Active Directory 一項）。2026-12-09 的權限與審計的確認中，工作組的 CIFS 伺服器的 SVM 和加入 AD 的 SVM，建立在不同的檔案系統上（均為第 1 代 `SINGLE_AZ_1`）。結論是：(1) 複製、核對、核准、刪除、恢復、匯入的流程走通了；(2) 沒有核准的刪除、複本核對的不一致、等待核准期間的改寫，都沒有刪除檔案；(3) 沒有測量的範圍，寫在「沒有確認的內容」和「限制與未確認事項」中。需要數值依據時，請展開下面的摺疊部分。
+本模式的執行，透過單元測試和 AWS 上的實際環境確認進行了驗證。實際環境的確認，從 2026-11-24 到 2026-12-09（UTC），在 ap-northeast-1 的 FSx for ONTAP（ONTAP 9.19.1P4D1。只有 2026-12-08 的確認沒有記錄版本。2026-12-09 的確認為 9.19.1P4D3）上進行。2026-12-09 的確認每個專案 3 次以上（寫明次數的除外），其他各專案均為 1 次。除非特別註明，檔案系統是第 1 代 `SINGLE_AZ_1`（128 MBps）。第 2 代的 `MULTI_AZ_2`（384 MBps）只使用了 1 次。加入 AD 的 SVM 也只有 1 次。作為對照，建立在與未加入 AD 的 SVM 相同的檔案系統（第 1 代）上（「在實際環境的執行中確認的行為」的 Active Directory 一項）。2026-12-09 的權限與審計的確認中，工作組的 CIFS 伺服器的 SVM 和加入 AD 的 SVM，建立在不同的檔案系統上（均為第 1 代 `SINGLE_AZ_1`）。LDAP、OIDC、UNIX 的審計、還原等待的確認，建立在另一個檔案系統上（第 1 代 `SINGLE_AZ_1`，1,024 GiB，128 MBps）。結論是：(1) 複製、核對、核准、刪除、恢復、匯入的流程走通了；(2) 沒有核准的刪除、複本核對的不一致、等待核准期間的改寫，都沒有刪除檔案；(3) 沒有測量的範圍，寫在「沒有確認的內容」和「限制與未確認事項」中。需要數值依據時，請展開下面的摺疊部分。
 
 <details>
-<summary>確認的清單、各步驟的結果、使用量、在實際環境中確認的行為、簽名、匯入、權限與審計的確認結果（約 330 行）</summary>
+<summary>確認的清單、各步驟的結果、使用量、在實際環境中確認的行為、簽名、匯入、權限與審計、LDAP 與 OIDC 的確認結果（約 440 行）</summary>
 
 ### 確認的清單
 
@@ -1618,13 +1835,26 @@ Step Functions 的執行歷史和日誌（`/aws/vendedlogs/states/<stack>-archiv
 - 在加入 Active Directory 的 SVM（AWS Managed Microsoft AD，`FileSystemAdministratorsGroup` 為 "Domain Admins"，有中間 OU，NTFS 樣式的磁碟區，Access Point 的使用者是域使用者）上，3 個檔案的封存、核准、刪除和 `Expedited` 的恢復都透過了，變為 `RESTORE_VERIFIED`，SHA-256 一致。撤銷目錄控制器的安全組的所有入站規則，使其無法到達域控制器後，大約 3〜5 分鐘內操作仍能透過，之後對該 Access Point 的 `ListObjectsV2`、`GetObject`、`PutObject` 不會是 `AccessDenied`，而是以 `InvalidBucketState`（"The request is not valid for the current state of the bucket"）失敗，`HeadBucket` 則交替返回成功和 `409 Conflict`。同一檔案系統中未加入 AD 的 SVM 的 Access Point 持續正常執行（對照）。恢復規則之後，在 5 分鐘之內恢復。在 1 個會話中觀測到 2 次（ONTAP 9.19.1P4D1）
 - 用 `allowOversize: true` 讓 51 GiB（54,760,833,024 B）的檔案透過了本模式（Fargate arm64，2 vCPU，8 GiB，`GLACIER`）。選擇、雜湊計算和複製由 Fargate 完成，從開始到核准請求用了 13 分鐘。台帳的 SHA-256 與在 NFS 上計算的值一致，封存用儲存貯體的物件長度相同並帶有 CRC64NVME，核准之後變為 `DELETED`（1 次）。用 `Standard`（`GLACIER`）恢復這個檔案，從請求到恢復完成約 3 小時 5 分鐘（1 次）
 
+
+#### LDAP 的 UNIX 使用者、UNIX 磁碟區的審計、還原等待、OIDC 的確認（2026-12-09 UTC）
+
+條件：ap-northeast-1，ONTAP 9.19.1P4D3，第 1 代 `SINGLE_AZ_1`（1,024 GiB，128 MBps），UNIX 樣式的磁碟區（Access Point 的預設使用者是 root）和 NTFS 樣式的磁碟區（工作組的 CIFS 伺服器）。客戶端是 Amazon Linux 2023（t3.large）。LDAP 伺服器是 Ubuntu 24.04 的 t3.small，OpenLDAP 2.6.10，明文，匿名。各專案的次數，寫在結果的表中
+
+- 確認了以 LDAP 的 UNIX 使用者作為 `UnixUser` 的 Access Point 的建立、所有者、模式、LDAP 伺服器的停止、`uidNumber` 的更改
+- 在 UNIX 樣式的磁碟區上設定 NFSv4 的審計 ACE，讀取了 S3 和 NFS 的操作的 ONTAP 審計的記錄
+- 用 `ApprovalValidityHours` 為 1 和 24 的堆疊，各用 5 個檔案，確認了等待 S3 Glacier Flexible Retrieval 的 `Standard` 還原的匯入
+- 向 NTFS 樣式的磁碟區匯入了 1,000 個
+- 用以 Amazon Cognito 為 IdP 的 OIDC 的身份，確認了角色的擔任、Access Point 的策略、CloudTrail、檔案一側的記錄。嘗試了 S3 Access Grants
+- 結果在「[LDAP、OIDC、UNIX 的審計、還原等待的確認結果](#ldapoidcunix-的審計還原等待的確認結果)」中
+
 ### 沒有確認的內容
 
 - 收到 S3 的 HTTP 503 `SlowDown` 時的重試（在實際環境中沒有發生）。S3 的服務模型中沒有 `SlowDown` 的錯誤型別，在實際環境中看到的、模型中沒有的 2 個錯誤（409 的還原重複提交和 412 的前提條件不一致），都以 `S3.S3Exception` 返回。因此，S3 SDK 整合的任務，除了 `S3.SlowDownException` 之外，也會重試 `S3.S3Exception`（412 也會重試最多 3 次，之後檔案變為 `CHANGED`）。理由的分類：技術上困難（無法有意觸發）
 - `kms:Verify` 的節流。理由的分類：技術上困難（需要超過 KMS 配額的請求速率）
 - 本模式自身對 SMB 的使用。理由的分類：範圍外（本模式不使用 SMB）。為確認匯入的檔案的 ACL，從 Windows 透過 SMB 打開的確認，已於 2026-12-09 進行（「權限與審計的確認結果」）
 - SNS 和 Parameter Store 之外的核准路徑。理由的分類：範圍外（本模式沒有實現）
-- UNIX 樣式的磁碟區中的 ACL 和審計（包括 NFSv4 的審計 ACE）、把工作組的本地組用於 ACL 的組態、EVTX 格式的審計日誌、用 ONTAP 的 CLI（`vserver security file-directory ntfs sacl`）設定 SACL 的方法。理由的分類：範圍外（2026-12-09 的確認限定為 NTFS 樣式、本地使用者、XML 格式、REST 與 SMB）
+- 把工作組的本地組用於 ACL 的組態、EVTX 格式的審計日誌、用 ONTAP 的 CLI（`vserver security file-directory ntfs sacl`）設定 SACL 的方法。理由的分類：範圍外（2026-12-09 的 NTFS 的確認限定為本地使用者、XML 格式、REST 與 SMB）
+- LDAP 使用者的 Access Point 上的 ONTAP 審計。理由的分類：時間（UNIX 樣式的審計，是在 root 和本地 UNIX 使用者的 Access Point 上測量的）
 - 透過 NFS 執行 `reapply.sh` 時 NTFS 磁碟區的行為。理由的分類：範圍外（寫入的路徑是 NFS 的 root，對 NTFS 的所有者的影響是另一個問題）
 - `RequireSeparateApprover=true` 的匯入中的 NTFS 確認、超過 5 GiB 的檔案和 Fargate 路徑的 NTFS 確認、1 MiB 以上的物件的匯入的 NTFS 確認。理由的分類：時間（省略了啟動者和核准者的角色的建立。加入 AD 的確認的物件為 21 位元組）
 
@@ -1687,7 +1917,7 @@ Step Functions 的執行歷史和日誌（`/aws/vendedlogs/states/<stack>-archiv
 | 匯入的 1,000 個檔案（1 KiB 的物件，S3 Standard，`maxFiles` 1,000） | `MapConcurrency=1` 為 37 分 46 秒，4 為 10 分 7 秒（3.7 倍）。兩者都是 1,000 個 `INGEST_VERIFIED`。包含核准的等待 13 秒。每個檔案的子執行，狀態轉換 11 次，Lambda 呼叫 3 次。沒有估算金額（沒能取得單價） |
 | 匯入的 `INGEST_MISMATCH`（128 MiB 的物件 3 個。並行執行一個處理，在鍵出現在 Access Point 之後立即用 21 位元組覆蓋） | 3 個都是 `INGEST_MISMATCH`，`outcome` 為 `COMPLETED_WITH_ERRORS`，`mismatches` 中有 3 個。被覆蓋的 21 位元組的檔案留在 Access Point 上。覆蓋發生在鍵可見之後的 58〜169 ms。沒有用小物件試過 |
 | 匯入時，S3 Glacier Flexible Retrieval（`GLACIER`）的 `Standard` 還原（以 `MapConcurrency=4` 同時請求 4 個 256 KiB 的物件。第 5 個等待空出的名額） | 從請求到還原完成，分別為 3 小時 2 分 23 秒、3 小時 4 分 23 秒、3 小時 12 分 26 秒、3 小時 13 分 27 秒（每 60 秒確認一次，2026-12-08，1 次）。AWS 的記載是 3〜5 小時。4 個請求在 0.2 秒內發出，但沒有同時結束。用 `MapConcurrency=1` 每 30 分鐘確認 1 個物件的另一次執行，在 3 小時 0 分〜3 小時 30 分完成。第 5 個檔案在第 1 個完成之後（3 小時 2 分之後）開始。沒有測量的是物件大小造成的差異（全部是 256 KiB）、時間段造成的差異、第 2 次執行 |
-| 匯入時，`Standard` 的還原完成之後的複製，以及 `MapConcurrency=1` 的 5 個檔案的等待 | 沒有觀測。2 次執行（共 10 個檔案）是在切換了 `ApprovalSigning` 之後，所以全部檔案都以 `NOT_APPROVED`、理由 `APPROVAL_SIGNATURE_INVALID` 被簽名確認拒絕（從核准到最後一次拒絕，為 3 小時 14 分和 3 小時 30 分，在有效期 24 小時之內。不是過期）。在 `MapConcurrency=1` 的執行中，第 2〜5 個檔案在請求還原之前，於核准 3 小時 30 分之後被拒絕。5 個檔案的等待 16〜17.5 小時，不是觀測，而是計算 |
+| 匯入時，`Standard` 的還原完成之後的複製，以及 `MapConcurrency=1` 的 5 個檔案的等待 | 在這次執行中沒有觀測。2 次執行（共 10 個檔案）是在切換了 `ApprovalSigning` 之後，所以全部檔案都以 `NOT_APPROVED`、理由 `APPROVAL_SIGNATURE_INVALID` 被簽名確認拒絕（從核准到最後一次拒絕，為 3 小時 14 分和 3 小時 30 分，在有效期 24 小時之內。不是過期）。在 `MapConcurrency=1` 的執行中，第 2〜5 個檔案在請求還原之前，於核准 3 小時 30 分之後被拒絕。還原完成之後的複製，已於 2026-12-09 在另一個環境中觀測（「LDAP、OIDC、UNIX 的審計、還原等待的確認結果」）。`MapConcurrency=1` 的 5 個檔案的序列沒有測量 |
 | 把 `ApprovalSigning` 切換為 `true` → `false` → `true`（2 分鐘，2026-12-08） | `false` 的更新使別名消失，金鑰保留；`true` 的更新新建了金鑰。切換之前核准的匯入 2 次的全部 10 個檔案，以 `kms:Verify failed: KMSInvalidSignatureException` 變為 `APPROVAL_SIGNATURE_INVALID`。台帳保持 `INGEST_APPROVED`，沒有理由 |
 | 審計工具的整體（記錄 15 個） | 在並行的核准中，把相差數毫秒（9 ms）的 2 個核准按時間順序排列，所以鏈明明是正確的，卻有 3 個 `BREAK`（`prevSignature is not the signature of the record before it`）。鏈的頭部與最後的記錄一致。另有 1 個第一輪的 `BREAK`（`resume` 的清單被覆蓋）。包括 1,000 個檔案的記錄在內，其餘為 `OK` |
 | ATIME 的更新（各 3 個檔案，把 atime 設為 10 天前之後，`olderThanDays=5`） | 見「處理流程」的 `selection=ATIME` 的說明。dry run 的讀取 3 次中有 3 次，NFS 的讀取和 `touch -a` 3 次中有 3 次，變成了當前時間。延遲晚於 7 秒、在 28 秒以內（3 次）。恢復 atime 之後立即的選擇為 0 個的 2 次，無法解釋 |
@@ -1729,6 +1959,101 @@ Step Functions 的執行歷史和日誌（`/aws/vendedlogs/states/<stack>-archiv
 **有 1 處測量的錯誤。** 工作組的第一次確認中，未被允許的使用者的讀取 6/6 成功。認為是因為對同一個伺服器的 IP 地址，已用另一個使用者連線著另一個共享（審計日誌用），因而沿用了該連線（或者連線失敗了）。由於丟棄了連線的結果，沒有讀取錯誤。刪除全部連線後重新測量，7/7 被拒絕。之後顯示了連線的成敗。
 
 這次確認中與期望不同的有下面 3 點。在加入 AD 的 SVM 中，原本期望 ONTAP 審計的 `SubjectUserName` 在 S3 的路徑中也能解析，但仍是 `Not Present`（SID 在 Windows 中可以轉換為 `<域>\<使用者名>`）。目錄管理員使用者不是 Domain Admins 的成員，在沒有放入父目錄的 ACL 時，父目錄之下的列出失敗了。ONTAP 的審計，在刪除啟用了審計的磁碟區之前如果不刪除設定，磁碟區和 SVM 的刪除就會停止。
+
+### LDAP、OIDC、UNIX 的審計、還原等待的確認結果
+
+環境如「LDAP 的 UNIX 使用者、UNIX 磁碟區的審計、還原等待、OIDC 的確認（2026-12-09 UTC）」所述。表中的次數是得到期望結果的次數 / 嘗試的次數。時間是 UTC。
+
+以 LDAP 的 UNIX 使用者建立 Access Point 的結果。建立的 API 全部返回了 `CREATING`。
+
+| 確認的內容 | 結果 |
+|---|---|
+| `ldapuser1`。LDAP 設定之前 | `FAILED` 1/1（44 秒）。`Failed to lookup the provided user in ONTAP.` |
+| `ldapuser1`。已設定 LDAP 和 ns-switch | `AVAILABLE` 3/3 |
+| `ldapuser2`。相同的設定 | `AVAILABLE` 1/1（24 秒） |
+| 對照：ONTAP 本地的 UNIX 使用者 `localuser1` | `AVAILABLE` 3/3（29〜40 秒） |
+| 對照：LDAP 和本地都沒有的 `nosuchuser` | `FAILED` 3/3（45 秒） |
+| 把數值的 UID `20001` 指定為名稱 | `FAILED` 3/3（45 秒） |
+| 對照：用 `ldapuser5`，從 ns-switch 的 `passwd` 和 `group` 中去掉 `ldap` | `FAILED` 3/3（39 秒） |
+| 同一個 `ldapuser5`。恢復為 `files,ldap` 的 70 秒之後 | `AVAILABLE` 3/3（23 秒） |
+
+`LifecycleTransitionReason` 的 `OntapError`，在 `FAILED` 的所有情況下都為空，只有 `Message` 中有內容。
+
+匯入和寫入的所有者、模式 640 的讀取。磁碟區的 `t1/`（模式 777），複製源是同一個賬戶的通用儲存貯體，NFSv3 用 `ls -ln`。
+
+| 確認的內容 | 結果 |
+|---|---|
+| 所有者（NFSv3）。在 `ldapuser1`、`ldapuser2`、`localuser1` 的各 Access Point 上，`CopyObject` 3 次和 `PutObject` 3 次 | 各 6/6，20001:20100、20002:20200、30001:30100。模式全部為 644。`ldapgrp` 的 `memberUid` 沒有被使用 |
+| 所有者（NFSv4.1） | 3 個 Access Point 都是 65534:65534。沒有設定 ID 域的對映 |
+| 模式 640 的讀取（用 `setpriv` 切換 uid 和 gid） | uid 20001、gid 20100 用 NFSv3 可以讀取 3/3。uid 20002、gid 20200 為 3/3 `Permission denied`。NFSv4.1 也各 1 次相同。S3 的 `GetObject`，`ldapuser1` 的 Access Point 為 3/3 成功，`ldapuser2` 的 Access Point 為 3/3 `AccessDenied` |
+
+LDAP 伺服器的停止（停止 `slapd`，確認埠 389 已關閉）。探測把 `CopyObject`、`PutObject`、`describe-s3-access-point-attachments` 作為 1 組，以固定的間隔重複。
+
+| 條件 | 結果 |
+|---|---|
+| 預設的 `ttl=P1D`。15:26:04 到 15:31:12（5 分 8 秒）。14 次，間隔約 21 秒。`ldapuser1` 的 Access Point | 28/28 成功（0.30〜0.67 秒）。保持 `AVAILABLE` |
+| `ttl=PT1M`。15:32:30 到 16:04:55（32 分 25 秒）。48 次（間隔 12 秒 18 次，間隔 55 秒 30 次）。`ldapuser3` 的 Access Point | 96/96 成功（0.28〜0.79 秒）。保持 `AVAILABLE`。沒有出現 `MISCONFIGURED` |
+| 停止期間 Access Point 的建立。已解析的名稱（`ldapuser1` 在停止約 3 分鐘和 13 分鐘之後，`ldapuser3` 在 13 分鐘之後） | `AVAILABLE` 3/3（12〜22 秒） |
+| 停止期間的建立。LDAP 中也不存在的 `ldapuser9` | `FAILED` 1/1（43 秒） |
+| 把 LDAP 的 `ldapuser3` 的 `uidNumber` 從 20003 更改為 29003（16:05:47，LDAP 在執行） | 現有 Access Point 的 `PutObject` 3 次（5 秒之後、約 1 分 20 秒之後、約 3 分 50 秒之後），以及用 `ttl=PT1M` 在約 4 分鐘之後建立的新的 Access Point 的 1 次，全部建立了更改之前的 uid 20003 的檔案 |
+
+UNIX 磁碟區的 NFSv4 的審計 ACE。把 SVM 的 `v40_features.acl_enabled` 和 `v41_features.acl_enabled` 設為 `true`（回讀確認，1 次），在父目錄 `t2/audited/` 上設定 `U:fdSF:EVERYONE@:rwaDdxtTnNcCoy`。`t2/plain/` 是沒有審計 ACE 的對照。操作是 S3 的 `CopyObject`、`PutObject`、`GetObject`（root 的 Access Point，各 3 次）、NFSv3 的寫入和讀取、NFSv4.1 的寫入和讀取（root）、`uid 20001` 的 NFSv4.1 的寫入（1 次）。
+
+| 確認的內容 | 結果 |
+|---|---|
+| S3 的 9 次（`audited`） | 9/9 成功。沒有出現 `AccessDenied`。`4656 Create Object` 6 條，`4663 Read Object` 3 條，`Source=HTTP`，`SubjectUnix Uid=0 Gid=1` |
+| NFS 的寫入 | NFSv3 為 `4656 Create Object` 和 `4663 Write Object`（`Uid=0 Gid=0`）。NFSv4.1 為 `4656 Open Object`、`4663 Write Object`、`4658 Close Object`（`Uid=0`。`uid 20001` 為 `Uid=20001 Gid=20100`） |
+| NFS 的讀取（丟棄快取之後） | NFSv3 的 6 次和 NFSv4.1 的 3 次，`4663 Read Object` 共 9 條。丟棄快取之前為 0 條 |
+| `plain`（沒有審計 ACE）的全部操作 | 0 條 |
+
+等待 S3 Glacier Flexible Retrieval 的 `Standard` 還原的匯入。條件是：256 KiB 的物件 5 個（`GLACIER`，`tier=Standard`，`days=7`），UNIX 樣式的磁碟區（root 的 Access Point），`ApprovalSigning=true`（沒有切換），`RequireSeparateApprover=false`，`MapConcurrency=5`，`RestorePollMinutes=30`，`RestoreMaxWaitHours=72`。2 個堆疊在同一時刻啟動，執行的開始是 15:22:18 到 15:22:19，核准是 15:22:28。
+
+| 專案 | `ApprovalValidityHours=1` | `ApprovalValidityHours=24` |
+|---|---|---|
+| 還原請求 | 15:22:32〜15:22:34（5 個） | 15:22:33〜15:22:34（5 個） |
+| 從請求到還原完成（每 60 秒的 `head-object`） | 3 小時 1 分 32 秒〜3 小時 11 分 | 3 小時 3 分 38 秒〜3 小時 8 分 54 秒 |
+| 執行發現完成的時刻（30 分鐘間隔的第 7 次確認） | 18:52:40〜18:52:41 | 18:52:40〜18:52:41 |
+| 結果 | 5/5 為 `APPROVAL_EXPIRED`（`COMPLETED_WITH_ERRORS`）。沒有複製，`bytesCopied=0`。台帳保持 `INGEST_APPROVED`，全部帶有 `notCopiedReason=APPROVAL_EXPIRED` | 5/5 為 `INGEST_VERIFIED`（`COMPLETED`）。`bytesCopied=1,310,720` |
+| 執行的整體 | 3 小時 30 分 26 秒 | 3 小時 30 分 28 秒 |
+
+從還原完成（18:24〜18:33）到執行發現，最長為 28 分 34 秒。沒有出現簽名不一致（`APPROVAL_SIGNATURE_INVALID`）。2026-12-08 的 4 個檔案的還原為 3 小時 2 分〜3 小時 13 分，與這次範圍相同。
+
+向 NTFS 樣式的磁碟區匯入 1,000 個。條件是：1 KiB 的物件 1,000 個（`t4src/`），`MapConcurrency=4`，WINDOWS 的 Access Point（工作組的本地使用者），在存放位置的父目錄上用 ONTAP REST 添加了明確的 ACE 的狀態。
+
+| 確認的內容 | 結果 |
+|---|---|
+| 匯入 1 次 | 1,000/1,000 為 `INGEST_VERIFIED`。核准的 7 秒之後開始。執行的整體 10 分 2 秒（匯入的 Map 為 9 分 43 秒）。`bytesCopied=1,024,000`。不一致、失敗、已存在均為 0 |
+| 抽查 1 個 | 所有者是 Access Point 的使用者。ACL 繼承了父目錄的 3 行（Administrators、Access Point 的使用者、Everyone）。繼承來的 `Everyone` 的 ACE，用 REST 無法去掉，保留了下來 |
+
+UNIX 的 1,000 個，在另一個檔案系統上為 10 分 7 秒（2026-12-08，`MapConcurrency=4`）。兩者都是 1 次測量，因此 5 秒的差，不解讀為速度的差異。
+
+OIDC 的身份與 S3 Access Grants。IdP 是 Cognito 的使用者池（使用者 `oidc-allowed` 和 `oidc-denied`，組 `ingest-writers` 只有 `oidc-allowed`，ID 權杖的有效期 60 分鐘），Access Point 的使用者是 ONTAP 本地的 UNIX 使用者。
+
+| 確認的內容 | 結果 |
+|---|---|
+| 用 `oidc-allowed` 的權杖擔任 OIDC 用的角色，並執行 `CopyObject` | 擔任 3/3，`CopyObject` 3/3 |
+| 用 `oidc-denied` 的權杖擔任同一個角色 | 3/3 `AccessDenied`（無法擔任） |
+| 對照：用 `oidc-allowed` 的權杖，擔任信任的 `sub` 不同的角色 | 1/1 `AccessDenied`（無法擔任） |
+| 對照：用 Identity Center 的角色執行 `CopyObject` | 6/6 成功（附加 Access Point 的策略之前 3 次，之後 3 次） |
+| Access Point 的策略。被允許的角色 | 3/3 成功 |
+| 同一個策略。沒有被允許的角色（擔任成功） | 3/3 `AccessDenied`。沒有建立檔案 |
+| 同一個策略。作為例外的 Identity Center 的管理用角色 | 3/3 成功 |
+| CloudTrail | 管理事件的 `AssumeRoleWithWebIdentity`（成功）11 條。失敗的 4 次，在所使用的 trail 和 `lookup-events` 中都是 0 條。資料事件的 `CopyObject` 15 條（OIDC 6、Identity Center 6、`AccessDenied` 3），各附帶 1 條 `GetObject`（`AWS Internal`） |
+| 檔案一側 | OIDC 的 6 個和 Identity Center 的 6 個共 12 個檔案，全部是 uid 30001、gid 30100、模式 644。ONTAP 的審計是 12 條 `4656 Create Object`，`Source=HTTP`，`uid=30001 gid=30100` |
+| S3 Access Grants。對通用儲存貯體的字首的 grant（對照） | 建立 1/1。`GetDataAccess` 返回了 `s3://<儲存貯體>/t5/*`（給角色添加 `s3:GetDataAccess` 之後。添加之前為 `AccessDenied`） |
+| S3 Access Grants。以 FSx for ONTAP 的 Access Point 為物件的 grant | 把別名作為儲存貯體指定：無法建立 1/1（`InvalidAccessGrant`，提示找不到所請求的 S3 儲存貯體的訊息）。Access Point 的 ARN 的形式：無法建立 1/1（`The specified Access Grant is invalid`）。把別名傳給 `GetDataAccess` 的物件時為 `AccessDenied`（沒有 grant） |
+| 位置的註冊 | 信任策略中沒有 `aws:SourceArn` 時為 `InvalidIamRole`（1 次）。添加條件後成功。清理時，刪除了 grant、位置、例項、角色 |
+
+這次確認中與期望不同的有下面幾點。
+
+- 即使停止 LDAP 伺服器，Access Point 的資料操作在 32 分鐘內，也一次都沒有失敗。改為 `ttl=PT1M` 也相同。與更改 LDAP 的 `uidNumber` 也沒有反映合在一起，可以認為已解析的值保留在 ONTAP 的某處（沒有確認機制）。
+- 使用者解析的失敗，不是 API 的錯誤，而是約 40 秒之後的 `FAILED`。
+- 在 NFSv4.1 中，在沒有設定 ID 域對映的環境下，LDAP 的使用者和本地的使用者都顯示為 65534。
+- 把數值的 UID 傳給 `UnixUser` 的名稱時，為 `FAILED`。
+- S3 的路徑的建立的審計只有 `Create Object`，沒有附帶 NFS 的建立中會附帶的 `Write Object`。
+- 無法在 OIDC 的角色的信任策略中寫入組的條件鍵。
+- 失敗的 `AssumeRoleWithWebIdentity`，沒有出現在所使用的 trail 中。
+- OIDC 的身份的資料事件的 `userIdentity.type` 為 `AssumedRole`，`WebIdentityUser` 只在管理事件中。
 
 </details>
 
