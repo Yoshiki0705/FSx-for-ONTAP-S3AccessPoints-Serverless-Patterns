@@ -122,6 +122,15 @@ aws s3control get-access-point --account-id <12자리 계정 ID> --name <Access 
 
    스택의 상태가 `CREATE_COMPLETE`가 되면 성공입니다. `ROLLBACK_COMPLETE`로 끝났을 때는 `aws cloudformation describe-stack-events --stack-name <stack>`으로 실패 이유를 읽고, 스택을 삭제한 뒤 고쳐서 다시 실행합니다. Access Point의 정책은 dry run에는 필요 없습니다(같은 계정에서는 정책 없이 통과함을 확인했습니다. "실기 통합 실행으로 확인한 동작"). 운영 전에 연결합니다([배포 후에 연결하는 Access Point 정책](#배포-후에-연결하는-access-point-정책)).
 
+   IAM Identity Center(SSO) 프로파일로 `sam deploy`를 실행하면 `Error when retrieving token from sso: Token has expired and refresh failed`로 끝나는 경우가 있습니다(SAM CLI 1.169.0, 1회. 같은 시각에 `aws sts get-caller-identity`는 성공했습니다). 단기 인증 정보를 환경 변수로 내보낸 뒤 다시 실행하자 통과했습니다.
+
+   ```bash
+   eval "$(aws configure export-credentials --format env)"
+   sam deploy
+   ```
+
+   1단계의 `cp`는 이미 있는 `samconfig.toml`을 덮어씁니다. 이전 검증의 값이 들어 있는 `samconfig.toml`과 `.aws-sam/`이 있는 패턴 디렉터리를 그대로 쓰고 싶지 않을 때는 `sam build --build-dir <디렉터리> --cache-dir <디렉터리>`와 `sam deploy --config-file <파일>`로 다른 위치를 지정합니다(2026-12-09, 리포지터리의 파일을 편집하지 않고 통과했습니다, 1회. `sam build`의 출력 위치를 바꿨을 때 `sam deploy`에 넘기는 템플릿의 지정은 확인하지 않았습니다).
+
 4. SNS 구독을 확인합니다. `NotificationEmail`로 도착한 메일의 확인 링크를 누릅니다. 누르지 않으면 승인 요청 메일이 도착하지 않아 승인 대기에서 멈춥니다.
 
    ```bash
@@ -232,7 +241,7 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 
 | 이름 | 구분 | 타입과 기본값 | 제약 | 조회 방법 | 선택 방법 | 정하는 사람과 함께 정하는 것 |
 |---|---|---|---|---|---|---|
-| `AccessPointAlias` | 필수 | String, 없음 | AllowedPattern: `^[a-z0-9-]+-ext-s3alias$` | 콘솔: FSx for ONTAP 화면에서 "볼륨"으로 대상 ONTAP 볼륨을 열고 "S3"를 선택해 Access Point를 엽니다([Viewing access point details](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-details.html), 2026-12-08 열람). CLI: `aws fsx describe-s3-access-point-attachments --query "S3AccessPointAttachments[].{Name:Name,State:Lifecycle,Alias:S3AccessPoint.Alias,Arn:S3AccessPoint.ResourceARN,Volume:OntapConfiguration.VolumeId}"` | 고르는 값이 아니라, 아카이브 원본 볼륨에 연결된 Access Point의 별칭(`<이름>-<무작위>-ext-s3alias`)을 끝까지 붙여 넣습니다. 조건은 3가지입니다. `State`가 `AVAILABLE`일 것. 네트워크 오리진이 `Internet`일 것. 파일 시스템 사용자가 대상 파일을 읽고 지울 수 있을 것(생성 후에 바꿀 수 없습니다). 확인 명령과 근거는 "선택의 근거와 경고"의 `AccessPointAlias`에 있습니다 | 스토리지 관리자. `AccessPointArn`(같은 Access Point의 다른 표기), `ArchiveBucketName`(같은 리전) |
+| `AccessPointAlias` | 필수 | String, 없음 | AllowedPattern: `^[a-z0-9-]+-ext-s3alias$` | 콘솔: FSx for ONTAP 화면에서 "볼륨"으로 대상 ONTAP 볼륨을 열고 "S3"를 선택해 Access Point를 엽니다([Viewing access point details](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-details.html), 2026-12-08 열람). CLI: `aws fsx describe-s3-access-point-attachments --query "S3AccessPointAttachments[].{Name:Name,State:Lifecycle,Alias:S3AccessPoint.Alias,Arn:S3AccessPoint.ResourceARN,Volume:OntapConfiguration.VolumeId}"` | 고르는 값이 아니라, 아카이브 원본 볼륨에 연결된 Access Point의 별칭(`<이름>-<무작위>-ext-s3alias`)을 끝까지 붙여 넣습니다. 조건은 3가지입니다. `State`가 `AVAILABLE`일 것. 네트워크 오리진이 `Internet`일 것. 파일 시스템 사용자가 대상 파일을 읽고 지울 수 있을 것(생성 후에 바꿀 수 없습니다). WINDOWS 사용자의 Access Point로 가져올 때는 놓는 위치의 부모 디렉터리의 ACL에 이 사용자(또는 그 그룹)를 넣습니다([가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)). 확인 명령과 근거는 "선택의 근거와 경고"의 `AccessPointAlias`에 있습니다 | 스토리지 관리자. `AccessPointArn`(같은 Access Point의 다른 표기), `ArchiveBucketName`(같은 리전) |
 | `AccessPointArn` | 필수 | String, 없음 | AllowedPattern: `^arn:aws[a-z-]*:s3:[a-z0-9-]+:[0-9]{12}:accesspoint/[a-z0-9-]+$` | `AccessPointAlias` 행의 명령의 `Arn`(`S3AccessPoint.ResourceARN`) | 같은 Access Point의 ARN(`arn:aws:s3:<리전>:<12자리>:accesspoint/<이름>`). IAM에 두 형식이 모두 필요하며, 별칭만 전달하면 배포는 통과하고 실행 시에 거부됩니다 | 스토리지 관리자. `AccessPointAlias` |
 | `ArchiveBucketName` | 필수 | String, 없음 | AllowedPattern: `^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$` | 조회하는 값이 아니라 새로 붙이는 이름입니다. 사용되지 않았는지는 `aws s3api head-bucket --bucket <이름>`으로 확인합니다(404가 반환되면 그 이름은 사용되지 않습니다. 403은 그 이름의 버킷이 있고 자신에게 권한이 없는 경우입니다). 명명 규칙: [General purpose bucket naming rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html)(2026-12-08 열람) | 스택이 만드는 새 버킷의 이름입니다(기존 이름이면 배포가 실패합니다). 이름은 같은 파티션의 모든 계정과 모든 리전에서 고유합니다. 3~63자의 소문자, 숫자, 마침표, 하이픈이며, `-s3alias`로 끝나는 이름은 Access Point 별칭용으로 예약되어 있어 사용할 수 없습니다. Access Point와 같은 리전에 만들어집니다. 스택을 지워도 버킷은 남으므로(`DeletionPolicy: Retain`), 조직의 명명 규칙과 남겨 둘 기간을 정한 뒤에 붙입니다 | 인프라 관리자. `AccessPointArn`, `ArchivePrefix`, `SecondCopyBucketName`, `IngestSourceBucketName` |
 | `NotificationEmail` | 필수 | String, 없음 | AllowedPattern: `^[^@\s]+@[^@\s]+\.[^@\s]+$`; MaxLength 254 | 조회하는 값이 아닙니다. 승인하는 사람 모두가 받을 수 있는 수신처(배포 목록)를 사용합니다 | 승인 요청과 실행 결과가 도착하는 수신처입니다. SNS 이메일 구독은 수신자가 확인 링크를 누를 때까지 유효하지 않고, 확인되지 않은 구독은 48시간 후에 삭제됩니다([Amazon SNS email subscription setup](https://docs.aws.amazon.com/sns/latest/dg/sns-email-notifications.html), 2026-12-08 열람). 스택이 만드는 구독은 1개입니다. 여러 사람에게 보낼 때는 배포 후에 구독을 추가합니다. 개인 주소로 하면 그 사람이 부재일 때 아무도 승인 요청을 알아차리지 못합니다 | 승인자의 조직. `ApprovalTimeoutHours`, `ApprovalAlarmHours` |
@@ -286,7 +295,7 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 
 | 이름 | 구분 | 타입과 기본값 | 제약 | 조회 방법 | 선택 방법 | 정하는 사람과 함께 정하는 것 |
 |---|---|---|---|---|---|---|
-| `IngestSourceBucketName` | 조건부 | String, 빈 값(가져오기를 만들지 않음) | AllowedPattern: `^$\|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$` | `aws s3api list-buckets --query "Buckets[].Name"`, 리전은 `aws s3api get-bucket-location --bucket <이름>`, 암호화는 `aws s3api get-bucket-encryption --bucket <이름>` | 빈 값이면 가져오기 상태 머신을 만들지 않습니다. 값이 있으면 그 버킷 1개의 읽기와 복원 요청만 허용합니다. Access Point로의 `CopyObject`는 같은 리전에서만 가능하므로 원본 버킷도 같은 리전입니다([Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html), 2026-12-08 열람). 아카이브용 버킷은 지정하지 않습니다(상태 머신이 거부합니다). SSE-KMS 버킷은 배포 후에 가져오기 역할에 `kms:Decrypt`를 추가합니다. 배포 후에는 가져오기 역할이 들어가도록 Access Point 정책을 다시 만듭니다 | 데이터 소유자와 스토리지 관리자. `ArchiveBucketName`(별개로 한다), Access Point 정책(재생성) |
+| `IngestSourceBucketName` | 조건부 | String, 빈 값(가져오기를 만들지 않음) | AllowedPattern: `^$\|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$` | `aws s3api list-buckets --query "Buckets[].Name"`, 리전은 `aws s3api get-bucket-location --bucket <이름>`, 암호화는 `aws s3api get-bucket-encryption --bucket <이름>` | 빈 값이면 가져오기 상태 머신을 만들지 않습니다. 값이 있으면 그 버킷 1개의 읽기와 복원 요청만 허용합니다. Access Point로의 `CopyObject`는 같은 리전에서만 가능하므로 원본 버킷도 같은 리전입니다([Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html), 2026-12-08 열람). 아카이브용 버킷은 지정하지 않습니다(상태 머신이 거부합니다). SSE-KMS 버킷은 배포 후에 가져오기 역할에 `kms:Decrypt`를 추가합니다. 배포 후에는 가져오기 역할이 들어가도록 Access Point 정책을 다시 만듭니다. NTFS 스타일 볼륨으로 가져오면 파일의 소유자는 Access Point의 WINDOWS 사용자, ACL은 놓는 위치의 부모에서의 상속이 됩니다. 원본 객체의 `file-owner` 등의 메타데이터는 소유자나 ACL에 반영되지 않으며, `reapply.sh`는 NFS용입니다(NTFS 볼륨에서 실행했을 때의 동작은 측정하지 않았습니다). 절차와 측정 결과는 [가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)에 있습니다 | 데이터 소유자와 스토리지 관리자. `ArchiveBucketName`(별개로 한다), Access Point 정책(재생성) |
 
 #### 그룹 8: ONTAP REST와 Fargate가 공유하는 네트워크(선택)
 
@@ -300,7 +309,7 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 | 이름 | 구분 | 타입과 기본값 | 제약 | 조회 방법 | 선택 방법 | 정하는 사람과 함께 정하는 것 |
 |---|---|---|---|---|---|---|
 | `OntapSecretArn` | 조건부 | String, 빈 값 | AllowedPattern: `^$\|^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$` | `aws secretsmanager describe-secret --secret-id <이름> --query ARN --output text`. 끝의 `-XXXXXX`까지 포함한 완전한 ARN을 사용합니다([describe-secret](https://docs.aws.amazon.com/cli/latest/reference/secretsmanager/describe-secret.html), 2026-12-08 열람) | 값은 JSON `{"username": "...", "password": "..."}`입니다. 확인은 ONTAP 파일 시스템 전체의 관리자 `fsxadmin`으로 했습니다. 읽기 전용 REST 역할로 충분한지는 측정하지 않았습니다. 관리자 사용자를 넣을 때는 그 이유와 범위를 승인자에게 제시하십시오. 파일 시스템마다 1개를 만들고, 어느 파일 시스템용인지를 태그(`FileSystemId`)에 씁니다. 인증에 실패하는 값을 반복해서 보내지 마십시오. 이유와 비밀번호를 전달하는 방법은 "선택의 근거와 경고"의 `OntapSecretArn`에 있습니다 | 스토리지 관리자. `OntapManagementIp`, `VolumeUuid`, `VpcId` |
-| `OntapManagementIp` | 조건부 | String, 빈 값 | AllowedPattern: `^$\|^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$` | 콘솔: 파일 시스템 상세의 "Administration" 탭에 관리 엔드포인트의 DNS 이름과 IP 주소가 있습니다([Using the NetApp ONTAP CLI](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/managing-resources-ontap-apps.html), 2026-12-08 열람). CLI: `aws fsx describe-file-systems --file-system-ids <fs-ID> --query "FileSystems[0].OntapConfiguration.Endpoints.Management.[IpAddresses[0],DNSName]"` | 파일 시스템의 관리 엔드포인트(SVM의 것이 아닙니다)의 IPv4 주소 또는 DNS 이름입니다. 파일 시스템의 ENI에 붙은 보안 그룹에서, ONTAP REST 함수의 보안 그룹으로부터의 TCP 443을 허용합니다(ONTAP REST API는 TCP 443. [Amazon VPC security groups](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/limit-access-security-groups.html), 2026-12-08 열람). 스택이 만드는 보안 그룹의 ID는 출력 `OntapRestSecurityGroupId`에 있습니다 | 스토리지 관리자. `OntapSecretArn`, `VolumeUuid`, `OntapVerifySsl` |
+| `OntapManagementIp` | 조건부 | String, 빈 값 | AllowedPattern: `^$\|^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$` | 콘솔: 파일 시스템 상세의 "Administration" 탭에 관리 엔드포인트의 DNS 이름과 IP 주소가 있습니다([Using the NetApp ONTAP CLI](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/managing-resources-ontap-apps.html), 2026-12-08 열람). CLI: `aws fsx describe-file-systems --file-system-ids <fs-ID> --query "FileSystems[0].OntapConfiguration.Endpoints.Management.[IpAddresses[0],DNSName]"` | 파일 시스템의 관리 엔드포인트(SVM의 것이 아닙니다)의 IPv4 주소 또는 DNS 이름입니다. 파일 시스템의 ENI에 붙은 보안 그룹에서, ONTAP REST 함수의 보안 그룹으로부터의 TCP 443을 허용합니다(ONTAP REST API는 TCP 443. [Amazon VPC security groups](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/limit-access-security-groups.html), 2026-12-08 열람). 스택이 만드는 보안 그룹의 ID는 출력 `OntapRestSecurityGroupId`에 있습니다. WINDOWS 사용자의 Access Point에서 ONTAP 감사나 ACL 되읽기를 하는 작업도 같은 관리 엔드포인트를 사용하지만, 스택의 함수와는 별개의 작업입니다([가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)) | 스토리지 관리자. `OntapSecretArn`, `VolumeUuid`, `OntapVerifySsl` |
 | `VolumeUuid` | 조건부 | String, 빈 값 | AllowedPattern: `^$\|^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$` | `aws fsx describe-volumes --volume-ids <fsvol-ID> --query "Volumes[0].OntapConfiguration.UUID" --output text`. `fsvol-ID`는 `AccessPointAlias` 행의 명령의 `Volume`입니다. VPC 안의 호스트에서는 ONTAP REST로도 가져올 수 있습니다: `GET /api/storage/volumes?name=<볼륨 이름>&fields=uuid`(레퍼런스: [NetApp ONTAP REST API Online Reference](https://library.netapp.com/ecmdocs/ECMLP2882307/html/index.html)) | Access Point를 붙인 볼륨의 UUID입니다. `fsvol-`로 시작하는 ID가 아니라 8-4-4-4-12의 16진수입니다. 다른 볼륨의 UUID를 넣으면 선택 결과가 비고 원인을 알기 어렵습니다 | 스토리지 관리자. `AccessPointAlias`, `OntapManagementIp` |
 | `OntapPathPrefix` | 조건부 | String, 빈 값 | 없음 | 조회하는 값이 아닙니다 | Access Point의 루트에 대응하는 볼륨 안의 경로입니다. 빈 값은 볼륨의 루트이며, 확인한 구성은 모두 빈 값이었습니다. 빈 값 이외는 측정하지 않았습니다 | 스토리지 관리자. `VolumeUuid` |
 | `OntapVerifySsl` | 조건부 | String, `false` | AllowedValues: true, false | AWS의 기재: ONTAP REST API는 TLS 검증을 비활성화하거나 AWS CA의 인증서 번들(`https://fsx-aws-certificates.s3.amazonaws.com/bundle-<리전>.pem`)을 신뢰합니다([Using the ONTAP REST API](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/managing-resources-ontap-apps.html#netapp-ontap-api), 2026-12-08 열람) | `false`에서는 ONTAP 자격 증명을 상대를 인증하지 않는 연결로 보냅니다(경로는 VPC 안). `true`는 현재 배포에서는 사용할 수 없습니다(템플릿이 인증서를 함수로 전달하지 않기 때문). `false` 그대로 `OntapRestSecurityGroup`의 송신 대상과 시크릿의 권한을 좁힙니다. 운영에서 어느 쪽을 고를지는 조직의 보안 판단입니다. `true`를 쓸 수 없는 근거는 "선택의 근거와 경고"의 `OntapVerifySsl`에 있습니다 | 보안 담당자. `OntapManagementIp` |
@@ -397,7 +406,7 @@ Access Point의 파일 시스템 사용자는 생성 후에 바꿀 수 없습니
 |---|---|---|
 | UNIX root | 소유자 1234:5678, 모드 640인 파일을 읽고, 복사하고, 삭제할 수 있었다 | 소유자와 모드에 의한 거부가 일어나지 않습니다. 권한의 경계는 AWS 쪽(IAM과 Access Point 정책)뿐이 됩니다 |
 | root 이외의 UNIX 사용자(`pcuser`, uid 65534, 1회 측정) | 자신이 소유한 디렉터리의 파일은 삭제되었다. root 소유의 755 디렉터리에서는 복사는 되었지만 `DeleteObject`가 `AccessDenied`가 되었고, 항목은 `DELETING`인 채로, 결과는 `COMPLETED_WITH_ERRORS`, 파일은 남았다 | 대상 디렉터리에 쓸 수 있는 사용자를 선택합니다. 지울 수 없는 파일은 남습니다 |
-| Windows 사용자(NTFS 스타일. AD에 가입하지 않은 CIFS 서버의 로컬 사용자와, AD에 가입한 SVM의 도메인 사용자) | 3개 파일의 아카이브, 삭제, `Expedited` 되돌리기가 통과했다 | AD에 가입한 SVM은 도메인 컨트롤러에 대한 도달성이 필요합니다([배포와 운영의 전제 조건](#배포와-운영의-전제-조건)의 8). NTFS의 소유자와 ACL은 되돌아오지 않습니다([속성 재적용](#속성-재적용)) |
+| Windows 사용자(NTFS 스타일. AD에 가입하지 않은 CIFS 서버의 로컬 사용자와, AD에 가입한 SVM의 도메인 사용자) | 3개 파일의 아카이브, 삭제, `Expedited` 되돌리기가 통과했다 | AD에 가입한 SVM은 도메인 컨트롤러에 대한 도달성이 필요합니다([배포와 운영의 전제 조건](#배포와-운영의-전제-조건)의 8). NTFS의 소유자와 ACL은 되돌아오지 않습니다([속성 재적용](#속성-재적용)). 가져오기에서는 놓는 위치의 부모에 먼저 ACL을 붙이고 Access Point의 사용자를 포함시킵니다([가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)) |
 
 ### 네트워크 전제
 
@@ -584,7 +593,7 @@ Iceberg, Delta, Hive 형식의 표 데이터 파일, 사용 중인 데이터베�
 | `runId` | 필수 | | 원장의 분류 키. 사용이 끝난 `runId`는 입력 오류 |
 | `sourceBucket` | 필수 | | `IngestSourceBucketName`과 같은 버킷 |
 | `prefix` 또는 `keys` | 둘 중 하나 | | 원본 버킷의 목록에 사용하는 접두사, 또는 키의 배열. 끝이 `/`인 키(폴더 마커)는 제외한다 |
-| `targetPrefix` | 선택 | 빈 값 | Access Point 위의 놓는 위치. 키는 `<targetPrefix><원본 키>`(`prefix`는 자르지 않는다) |
+| `targetPrefix` | 선택 | 빈 값 | Access Point 위의 놓는 위치. 키는 `<targetPrefix><원본 키>`(`prefix`는 자르지 않는다). NTFS 스타일 볼륨에서는 이 놓는 위치의 디렉터리에 먼저 ACL을 붙이고 Access Point의 사용자를 포함시킵니다([가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)) |
 | `tier`, `days` | 선택 | `Bulk`, 7 | S3 Glacier Flexible Retrieval과 S3 Glacier Deep Archive의 복원. 되돌리기와 같다 |
 | `requireApproval` | 선택 | `true` | JSON 불리언. 문자열 `"false"`는 입력 오류 |
 | `requestedBy` | 승인 있음에서 `RequireSeparateApprover=true`일 때 필수 | | 시작하는 주체의 ARN(신고) |
@@ -619,8 +628,171 @@ aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
 | 상황 | 적합한 수단 | 수단 쪽의 조건 |
 |---|---|---|
 | 단 한 번, 1,000건 이하이며 승인과 대조를 남기고 싶다 | 이 패턴의 가져오기 | 스택 1개에 원본 버킷 1개만. 키가 이미 있으면 `EXISTS`로 덮어쓰지 않습니다. 원본 객체가 갱신되어도 2회째 이후의 실행에 반영되지 않습니다(지속적인 동기화 용도로는 사용하지 않습니다). 1,000건 실행의 소요 시간은 1 KiB 객체 1,000개(S3 Standard, `ApprovalSigning=true`, 승인 대기 13초 포함)에서 `MapConcurrency=1`이 37분 46초, 4가 10분 7초였습니다(2026-12-08, 각 1회. 다른 객체 크기와 복원을 포함하는 경우는 측정하지 않았습니다. 아카이브 쪽은 256 KiB 파일 1,000개, `MapConcurrency=1`에서 69분 10초) |
+| 가져온 파일에 NTFS의 ACL과 ONTAP의 감사를 적용하고 싶다(NTFS 스타일 볼륨) | 이 패턴의 가져오기. 놓는 위치의 부모 디렉터리에 먼저 ACL을 붙입니다 | 원본 객체의 권한과 메타데이터는 인계되지 않습니다. 절차와 측정 결과는 [가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)에 있습니다 |
 | 지속적인 동기화, 1,000건을 넘는 마이그레이션, 메타데이터의 완전한 인계(ACL 포함)가 필요하다 | 마이그레이션이나 복제용 AWS 서비스, ONTAP의 기능 | 각각의 문서에서 FSx for ONTAP의 S3 Access Points 지원과 인계할 수 있는 메타데이터를 확인하고 선택합니다 |
 | 수작업으로 충분한 소수의 파일 | `aws s3 cp` 등으로 직접 복사한다 | 대조와 승인의 기록은 직접 남깁니다 |
+
+### 가져온 파일에 대한 권한과 감사의 적용
+
+버킷의 객체를 가져오면 볼륨의 파일이 되어 NTFS의 ACL과 ONTAP 감사의 대상이 됩니다. 이 절은 가져오기에 맞춰 ACL과 감사를 설정하는 절차, 기대하는 결과, 실패했을 때의 보는 법, 설계 지침을 설명합니다. 대상은 NTFS 보안 스타일 볼륨과, WINDOWS 파일 시스템 사용자를 가진 Access Point입니다. 이 절은 기술적인 설계 지침이며, 법령이나 규제에의 적합 여부를 판단하는 것이 아닙니다.
+
+#### 가져오기로 풀고 싶은 요건과 적합한 수단
+
+확인일은 2026-12-09입니다. 오른쪽 열은 같은 요건에 대한 다른 선택지의 조건이며, 수단의 우열을 나타내는 것이 아닙니다.
+
+| 요건 | 이 패턴의 가져오기로 충족하는 부분 | 다른 수단이 적합한 조건 |
+|---|---|---|
+| 부서별로 가져온 파일을 볼 수 있는 범위를 나눈다 | 놓는 위치의 부모 디렉터리에 먼저 붙인 NTFS ACL을 가져온 파일이 상속한다 | 객체마다 다른 권한을 S3 API만으로 붙이고 싶다. FSx for ONTAP의 S3 Access Points 호환성 표는 `PutObjectAcl`을 미지원으로 하고 있습니다([Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)). S3의 버킷 정책이나 태그에 의한 제어가 적합합니다 |
+| SMB(Windows) 이용자에게 버킷의 데이터를 AD 그룹 단위로 건넨다 | AD에 가입한 SVM에서 AD 그룹을 부모의 ACL에 넣는다 | 1,000건을 넘는 마이그레이션이나 지속적인 동기화가 필요하다. AWS DataSync는 S3에서 SMB 위치로 복제할 때 소유자를 지정한 사용자로 하고, 권한을 놓는 위치의 부모에서 상속합니다([Understanding how DataSync handles file and object metadata](https://docs.aws.amazon.com/datasync/latest/userguide/metadata-copied.html)) |
+| 누가 언제 열었는지를 파일 쪽 감사 로그에 남긴다 | SACL을 붙인 부모 아래에서 가져온 파일의 생성과 읽기가 ONTAP 감사에 남는다 | 호출한 IAM 주체나 IP 주소로 좁히고 싶다. 이들은 ONTAP 감사에 나오지 않으므로 CloudTrail의 데이터 이벤트가 적합합니다 |
+| 가져온 데이터를 스냅샷, SnapMirror, 백업, Autonomous Ransomware Protection(ARP)으로 보호한다 | 볼륨의 기능이며, 가져오기는 설정을 바꾸지 않는다. 이 절의 측정에서는 설정하지 않았다 | 버킷 쪽 보호(버저닝, 복제, 라이프사이클)로 충분하다. 이들은 버킷의 기능이다 |
+| 버킷의 과거 데이터를 볼륨에 한 번만 넣는다 | 목록, 승인, 대조의 기록을 갖춰 1개 버킷에서 가져온다 | 지속적인 동기화, 1,000건을 넘는 마이그레이션, 메타데이터의 완전한 인계. "가져오기의 구분 사용" 표의 3번째 행 |
+| 버킷을 정본으로 둔 채 NFS나 SMB 파일로 읽는다 | 해당하지 않는다. 가져오기는 복제본을 만들므로 데이터가 버킷과 볼륨의 2곳에 남는다 | Amazon S3 Files는 POSIX 소유자와 권한을 객체의 사용자 정의 메타데이터에 저장합니다([POSIX permissions in S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-posix-permissions.html)). AWS Storage Gateway의 S3 File Gateway는 SMB ACL을 최대 10개 항목까지 저장하며 SACL을 다루지 않습니다([Using Windows ACLs to limit SMB file share access](https://docs.aws.amazon.com/filegateway/latest/files3/smb-acl.html)) |
+
+#### 전제
+
+- 볼륨이 NTFS 보안 스타일이고, Access Point의 파일 시스템 사용자가 WINDOWS일 것. UNIX 스타일 볼륨과 UNIX 사용자의 권한은 모드 비트나 NFSv4 ACL로 판정됩니다([Managing access point access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/s3-ap-manage-access-fsxn.html)). UNIX 스타일에서의 ACL과 감사는 이 절에서 측정하지 않았습니다(이유: 범위 밖. NTFS로 좁혔다)
+- SVM의 CIFS 서버가 워크그룹이거나 AD 가입 중 하나일 것. 다음 표의 차이가 있습니다
+- SMB로 ACL을 붙이고 허가와 거부를 확인하기 위한 Windows 클라이언트가 1대 있을 것. 측정에서는 Windows Server 2022(t3.large)를 SSM 세션으로 조작했습니다
+- ONTAP 관리 엔드포인트에 HTTPS로 도달할 수 있는 곳(파일 시스템의 VPC 안)과 파일 시스템 관리자의 자격 증명이 있을 것. 감사 설정과 ACL 되읽기에 사용합니다. 이 작업은 스택의 `OntapSecretArn`과는 별개이며, 관리자의 자격 증명을 스택의 시크릿에 넣을 이유가 되지 않습니다
+
+| 항목 | 워크그룹의 CIFS 서버(로컬 사용자) | AD에 가입한 SVM(도메인 사용자) |
+|---|---|---|
+| Access Point의 WINDOWS 사용자 표기 | `<CIFS 서버 이름>\<사용자명>` | `<도메인>\<사용자명>` |
+| 가져온 파일의 소유자 표시 | `<CIFS 서버 이름>\<사용자명>`, 그룹은 `<CIFS 서버 이름>\None` | `<도메인>\<사용자명>`, 그룹은 `Domain Users` |
+| ACL에 사용자나 그룹을 추가 | Windows 클라이언트의 `icacls /grant`와 `Set-Acl`은 5가지 모두 변환 오류로 실패했다. .NET의 `SetAccessControl`에 SID를 직접 넘기자 통과했다 | `icacls`에 도메인 그룹 이름을 넘겨 통과했다 |
+| 부서 단위의 권한 | 로컬 사용자를 한 명씩 ACL에 넣은 경우만 측정했다. 로컬 그룹은 측정하지 않았다 | AD 그룹(측정에서는 GrpA, GrpB)을 ACL에 넣었다 |
+| ONTAP 감사의 `SubjectUserName`(S3 경로) | `Not Present`(SID만) | `Not Present`(SID만) |
+| ONTAP 감사의 `SubjectUserName`(SMB 경로) | 해석된다 | 해석된다 |
+| 도메인 컨트롤러에 대한 도달성 | 필요 없다 | 필요하다. 닿지 않으면 `InvalidBucketState`([배포와 운영의 전제 조건](#배포와-운영의-전제-조건)의 8) |
+
+#### ACL과 감사의 설정 절차
+
+측정에서 사용한 명령입니다. `<...>`는 자신의 환경의 값으로, 예시 도메인 `EXAMPLE`과 SVM 이름은 바꿔 읽습니다.
+
+1. WINDOWS 사용자의 Access Point를 만듭니다(가져오기에 쓰는 것이 이미 있으면 필요 없음). 파일 시스템 사용자는 생성 후에 바꿀 수 없습니다. 같은 볼륨에 2번째 Access Point를 만들 수 있었습니다.
+
+   ```bash
+   echo '{"VolumeId": "<fsvol-ID>", "FileSystemIdentity": {"Type": "WINDOWS", "WindowsUser": {"Name": "EXAMPLE\\<사용자명>"}}}' > ap-config.json
+   aws fsx create-and-attach-s3-access-point --name <Access Point 이름> --type ONTAP --ontap-configuration file://ap-config.json
+   aws fsx describe-s3-access-point-attachments --names <Access Point 이름> --query 'S3AccessPointAttachments[0].[Lifecycle,S3AccessPoint.Alias]'
+   ```
+
+   `Lifecycle`이 `AVAILABLE`이 되면 별칭을 `AccessPointAlias`에 사용합니다.
+
+2. 놓는 위치의 부모 디렉터리를 SMB로 만들고 먼저 ACL을 붙입니다. **Access Point의 사용자(또는 그 사용자를 포함한 그룹)를 이 ACL에 넣습니다.** 넣지 않으면 가져오기는 `AccessDenied`가 되고 아무것도 만들어지지 않습니다.
+
+   AD에 가입한 SVM에서는 `icacls`에 그룹 이름을 넘깁니다. 관리에 쓰는 사용자도 ACL에 넣습니다. 넣지 않으면 그 사용자는 부모 아래를 나열할 수 없게 됩니다.
+
+   ```powershell
+   net use \\<SVM의 DNS 이름>\<공유 이름> * /user:EXAMPLE\<관리용 사용자>
+   mkdir \\<SVM의 DNS 이름>\<공유 이름>\<부모>
+   icacls \\<SVM의 DNS 이름>\<공유 이름>\<부모> /inheritance:r /grant:r "EXAMPLE\GrpA:(OI)(CI)M" "NT AUTHORITY\SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F"
+   ```
+
+   워크그룹에서는 `icacls`와 `Set-Acl`이 로컬 사용자의 변환 오류로 실패했으므로, Windows PowerShell 5.1에서 DACL만 SID로 씁니다. 로컬 사용자의 SID는 ONTAP REST의 `/api/protocols/cifs/local-users`로 읽습니다. `SetAccessRuleProtection`으로 상속을 멈춘 뒤 바로 ACE를 추가합니다.
+
+   ```powershell
+   $di  = New-Object System.IO.DirectoryInfo '\\<SVM의 DNS 이름>\<공유 이름>\<부모>'
+   $sec = $di.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
+   $sec.SetAccessRuleProtection($true, $false)
+   foreach ($r in @($sec.Access)) { [void]$sec.RemoveAccessRuleSpecific($r) }
+   foreach ($g in @(@('<Access Point 사용자의 SID>', 'Modify'), @('S-1-5-32-544', 'FullControl'))) {
+     $sid = New-Object System.Security.Principal.SecurityIdentifier($g[0])
+     $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, $g[1], 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+   }
+   $di.SetAccessControl($sec)
+   ```
+
+3. 가져옵니다. `CopyObject`를 직접 호출하는 경우와 `ingest` 상태 머신에 `targetPrefix`를 넘기는 경우 모두, 놓는 위치의 키는 `<부모>/...`로 합니다.
+
+   ```bash
+   aws s3api copy-object --bucket <AccessPointAlias> --key <부모>/<키> --copy-source <원본 버킷>/<키>
+   ```
+
+   상태 머신에서는 입력에 `"targetPrefix": "<부모>/"`를 넣습니다. 놓는 위치는 `<targetPrefix><원본 키>`입니다.
+
+4. SMB로 허가된 사용자와 허가되지 않은 사용자가 같은 파일을 열 수 있는지를 확인합니다. **두 사람의 연결은 서버 이름을 바꿔서 만듭니다.** 같은 서버 이름에서 자격 증명을 바꾸면 이전 연결이 이어집니다. 연결할 때마다 종료 코드를 확인합니다.
+
+   ```powershell
+   net use * /delete /y
+   net use \\<SVM의 DNS 이름>\<공유 이름> * /user:EXAMPLE\<허가된 사용자>
+   net use \\<SVM의 IP 주소>\<공유 이름> * /user:EXAMPLE\<허가되지 않은 사용자>
+   Get-Content \\<SVM의 DNS 이름>\<공유 이름>\<부모>\<키>
+   Get-Content \\<SVM의 IP 주소>\<공유 이름>\<부모>\<키>
+   ```
+
+5. ONTAP 감사를 활성화하고 부모에 SACL을 붙입니다. 로그의 저장 위치는 FSx의 API로 만든 별도 볼륨(측정에서는 5 GiB, 접합 경로는 `/audit_logs`)입니다. 다음 본문은 되읽은 설정에서 조립한 것이며, 실측에서 보낸 본문의 전문은 남기지 않았습니다.
+
+   ```bash
+   curl -sk --user fsxadmin -X POST "https://<관리 엔드포인트>/api/protocols/audit" \
+     -H 'Content-Type: application/json' \
+     -d '{"svm": {"name": "<SVM 이름>"}, "enabled": true, "log_path": "/audit_logs", "log": {"format": "xml"}, "events": {"file_operations": true, "cifs_logon_logoff": true}}'
+   curl -sk --user fsxadmin "https://<관리 엔드포인트>/api/protocols/audit?svm.name=<SVM 이름>&fields=*"
+   ```
+
+   되읽기에서 `enabled`, `events.file_operations`, `log_path`를 확인합니다. `events`에 `authorization_policy_change`를 넣자 `Unexpected argument`로 거부되었습니다.
+
+   부모에 붙이는 SACL은 Everyone에 대한 성공 감사(읽기와 쓰기)를 `ContainerInherit`와 `ObjectInherit`로 붙입니다. 측정에서는 워크그룹은 SMB로 SACL을 쓰고, AD 가입은 ONTAP REST로 붙였습니다. SMB로 쓰는 사용자에게는 먼저 `SeSecurityPrivilege`를 부여합니다.
+
+   ```bash
+   curl -sk --user fsxadmin -X POST "https://<관리 엔드포인트>/api/protocols/cifs/users-and-groups/privileges" \
+     -H 'Content-Type: application/json' \
+     -d '{"svm": {"name": "<SVM 이름>"}, "name": "<CIFS 서버 이름>\\<사용자명>", "privileges": ["sesecurityprivilege"]}'
+   ```
+
+   SACL의 되읽기는 `/api/protocols/file-security/permissions/<SVM의 UUID>/<접합 경로로 시작하는 경로를 URL 인코딩한 값>`입니다. ONTAP CLI(`vserver security file-directory ntfs sacl`)로 붙이는 방법은 측정하지 않았습니다.
+
+6. CloudTrail에서 Access Point의 데이터 이벤트를 활성화합니다. 다음 명령은 CloudTrail 문서의 `resources.type` 값(`AWS::S3::AccessPoint`)으로 조립한 것이며, 이번 측정에서는 실행하지 않았습니다. 측정에서는 모든 Access Point를 대상으로 한 기존 trail과, 정해진 접두사로 시작하는 이름의 Access Point를 대상으로 한 trail을 사용했습니다.
+
+   ```bash
+   aws cloudtrail put-event-selectors --trail-name <trail 이름> \
+     --advanced-event-selectors '[{"Name": "Access Point data events", "FieldSelectors": [{"Field": "eventCategory", "Equals": ["Data"]}, {"Field": "resources.type", "Equals": ["AWS::S3::AccessPoint"]}]}]'
+   ```
+
+7. ONTAP 감사 파일과 CloudTrail 로그를 읽고 키와 시각으로 대조합니다. ONTAP의 로그는 파일을 닫는 조작(ONTAP의 `rotate-log`에 해당하는 조작) 뒤에 읽을 수 있습니다. CloudTrail의 데이터 이벤트는 전달 대상 S3의 로그 파일에서 읽습니다.
+
+#### 기대하는 결과
+
+조건: ONTAP 9.19.1P4D3, 2026-12-09 UTC, ap-northeast-1, 1세대 `SINGLE_AZ_1`(1,024 GiB, 128 MBps), NTFS 스타일 볼륨. 워크그룹의 SVM과 AD에 가입한 SVM은 서로 다른 파일 시스템입니다. 항목마다 3회 이상(상태 머신의 통합 실행과 도메인 컨트롤러에 대한 도달 불능은 1회). 횟수와 각 환경의 결과는 "[권한과 감사의 확인 결과](#권한과-감사의-확인-결과)"에 있습니다.
+
+| 확인할 항목 | 기대하는 결과 |
+|---|---|
+| 가져온 파일의 소유자와 ACL | 소유자는 Access Point의 WINDOWS 사용자. ACL은 부모에서 상속. `PutObject`와 같다. 암묵적으로 만들어진 디렉터리도 같다 |
+| 부모의 ACL에 Access Point의 사용자가 없다 | `CopyObject`가 `AccessDenied`가 되고, 파일도 디렉터리도 만들어지지 않는다 |
+| SMB에서의 허가와 거부 | 허가된 사용자는 읽기와 추가 쓰기가 되고, 허가되지 않은 사용자는 읽기, 추가 쓰기, 목록이 거부된다 |
+| ONTAP 감사(S3 경로) | SACL이 있는 부모 아래에서 `CopyObject`가 4656(Create Object), `Source=HTTP`, 사용자는 SID뿐(이름은 `Not Present`). `GetObject`는 4663(Read Object). `CopyObject`와 `PutObject`를 구별하는 필드는 없다. SACL이 없는 부모 아래는 0건 |
+| ONTAP 감사(SMB 경로) | `Source=CIFS`, 사용자 이름이 해석된다 |
+| CloudTrail의 데이터 이벤트 | `CopyObject`의 호출자(`userIdentity`), 놓는 위치의 키, 복사 원본의 버킷과 키(`x-amz-copy-source`)를 읽을 수 있다. 파일 시스템 쪽 사용자는 나오지 않는다 |
+| POSIX 메타데이터(`file-owner` 등)가 붙은 객체 | 오류가 되지 않고, 소유자, ACL, 갱신 시각에는 반영되지 않는다. `HeadObject`는 넘긴 값을 반환한다 |
+
+#### 실패했을 때의 보는 법
+
+| 증상 | 확인한 것 | 보는 법과 대처 |
+|---|---|---|
+| `CopyObject`가 `AccessDenied`, 놓는 위치에 아무것도 만들어지지 않는다 | 부모의 ACL이 Access Point의 사용자를 포함하지 않는 구성에서, 워크그룹은 6/6, AD 가입은 7/7이 거부되었다 | 부모의 DACL을 `icacls`나 ONTAP REST로 읽고 Access Point 사용자나 그 그룹의 ACE를 확인한다. 추가한 뒤 다시 가져온다 |
+| Access Point 조작이 `InvalidBucketState`(AD 가입) | 도메인 컨트롤러의 보안 그룹의 인바운드 규칙을 전부 삭제한 1회의 측정에서, 65초 후부터 `CopyObject`와 `PutObject`가 실패했다 | 도메인 컨트롤러로의 경로(보안 그룹)를 되돌린다. `HeadBucket`의 성공은 도달성의 증거가 되지 않는다. 규칙을 되돌린 뒤에도 실패가 약 18분까지 간헐적으로 이어졌다(1회 관측) |
+| `icacls /grant`나 `Set-Acl`이 "No mapping between account names and security IDs", "Some or all identity references could not be translated"(워크그룹) | 로컬 사용자의 SID를 클라이언트가 변환하지 못했다고 생각한다(미확인). SID를 직접 써도 같았다 | 절차 2의 .NET `SetAccessControl`로 DACL만 쓴다 |
+| `icacls /inheritance:r` 뒤에 소유자도 하위를 만들 수 없다 | 3개의 부모에서 재현했다 | 상속을 멈추는 것과 같은 조작에서 자신의 ACE를 추가한다 |
+| 허가되지 않은 사용자의 읽기가 성공한 것처럼 보인다 | 같은 서버 이름에 대한 이전 연결이 남아 있었거나, 연결의 실패를 보지 않았다(1회) | `net use * /delete /y` 뒤에, 서버를 DNS 이름과 IP 주소로 구분해 쓰고, 연결의 종료 코드를 확인해 다시 측정한다 |
+| 관리에 쓰는 사용자가 부모의 목록도 `icacls`도 할 수 없다(AD 가입) | 부모의 ACL에 넣지 않은 디렉터리의 관리자 사용자는 Domain Admins의 멤버가 아니며, SVM의 스토리지 관리자로 취급되지 않았다 | 관리에 쓰는 사용자도 부모의 ACL에 넣는다 |
+| SMB의 목록이 거부가 아니라 "예기치 않은 네트워크 오류"가 된다(AD 가입) | 허가되지 않은 사용자의 목록 3회 중 1회 | 원인은 확인하지 않았다. 거부와 마찬가지로 부모의 ACL을 읽어 확인한다 |
+| ONTAP 감사에 기록이 없다 | SACL이 없는 부모 아래는 0건. 로그는 닫기 전에는 읽을 수 없다 | 부모에 SACL이 있는지, 감사가 `enabled`인지 되읽고, 로그를 닫은 뒤에 읽는다 |
+
+#### 설계 지침
+
+| 알고 싶은 것 | 보는 곳 | 그 기록에 나오지 않는 것 |
+|---|---|---|
+| 어느 IAM 주체가, 어느 버킷의 어느 키에서 어느 키로 복사했는가 | CloudTrail의 데이터 이벤트(`userIdentity`, `x-amz-copy-source`, `key`) | 파일 시스템 쪽 사용자(SID도) |
+| 어느 파일 식별(SID)이 어느 경로를 만들고 읽었는가 | ONTAP 감사(`Source=HTTP`). SACL이 있는 부모 아래만 | IAM 주체, 호출자의 IP 주소(`SubjectIP`는 AWS 쪽 주소), 복사라는 사실, 복사 원본의 읽기 |
+| 누가 SMB로 열었는가 | ONTAP 감사(`Source=CIFS`) | S3 경로의 조작 |
+
+- 감사는 2개의 기록으로 역할이 다르므로, 키와 시각으로 대조합니다. CloudTrail의 로그 파일은 이벤트 후 9~457초에 S3에 놓였습니다(워크그룹은 9~301초의 36건, AD 가입은 10~457초의 122건). ONTAP의 로그는 닫기 전에는 읽을 수 없습니다. `CopyObject` 1회마다 복사 원본 읽기의 `GetObject`(`AWS Internal`) 기록이 1건 붙으므로, 건수를 셀 때는 제외합니다
+- FSx for ONTAP의 S3 Access Points 호환성 표는 `PutObjectAcl`을 미지원으로 하고 있으므로([Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)), 가져온 파일의 ACL은 놓는 위치의 부모에서 상속하는 것만으로 정해집니다. 가져오기 전에 부모에 ACL을 붙입니다. 가져온 뒤에 부모의 ACL을 바꿨을 때 가져온 파일에 반영되는지는 측정하지 않았습니다(이유: 범위 밖)
+- 가져온 파일과 암묵적으로 만들어진 디렉터리의 소유자는 항상 Access Point의 사용자입니다. 가져오기를 실행한 사람은 소유자에 나오지 않으므로 CloudTrail로 추적합니다. 부서별 열람은 열람하는 그룹을 부모의 ACL에 넣고, Access Point의 사용자에게는 가져오기에 필요한 범위만 줍니다. 측정한 것은 변경(Modify) 권한이며, 그보다 작은 권한으로 가져올 수 있는지는 측정하지 않았습니다(이유: 시간)
+- POSIX 메타데이터(`file-owner`, `file-group`, `file-permissions`, `file-mtime`)는 NTFS 볼륨에서 소유자, ACL, 갱신 시각에 반영되지 않습니다. `HeadObject`의 응답은 넘긴 메타데이터이며 파일의 실제 소유자가 아니므로, 권한 확인에 사용하지 않습니다. `reapply.sh`는 NFS에서 POSIX 속성을 되돌리는 것이며, NTFS의 ACL과 소유자는 되돌아오지 않습니다([속성 재적용](#속성-재적용))
+- ONTAP 감사를 활성화한 볼륨과 로그용 볼륨은 철거 전에 감사 설정을 삭제합니다. 감사 설정이 남아 있으면 로그용 볼륨의 삭제가 끝나지 않고, SVM의 삭제가 `BadRequest`로 멈췄습니다([장애 시 대처](#장애-시-대처))
+- 스냅샷, SnapMirror, ARP는 가져오기 대상 볼륨의 설정입니다. 이 절의 측정에서는 설정하지 않았습니다. 스냅샷과 SnapMirror의 이 패턴에서의 동작은 "실기 통합 실행으로 확인한 동작"에 있습니다
 
 ## 승인 조작
 
@@ -877,7 +1049,7 @@ aws ecr describe-images --repository-name <리포지토리> --image-ids imageTag
 | 5 | `delete`와 `restore` 함수가 `s3:ListBucket`을 가진다. 갖지 않은 주체에게는 존재하지 않는 키에 대한 `HeadObject`가 404가 아니라 403으로 반환된다 | 삭제된 뒤의 재시도와 `reconcile`이 403으로 실패한다 | IAM과 Access Point 정책 양쪽에서 `s3:ListBucket`을 허용한다 |
 | 6 | CloudWatch 경보가 KMS로 암호화한 토픽으로 발행할 수 있다. 키의 정책과 토픽의 정책 양쪽에 `cloudwatch.amazonaws.com`의 허가가 필요하다 | 경보의 통지가 `CloudWatch Alarms is not authorized to perform: SNS:Publish`로 실패한다 | 키와 토픽 양쪽의 정책에 문을 둔다 |
 | 7 | 상태 머신의 역할이 `ecs:runTask.sync` 상태에 필요한 `events:PutRule` 등을 가진다. Fargate를 사용하지 않을(`FargateImageUri`가 빈 값일) 때도 정의에 이 상태가 있으므로 생성 시에 검사된다 | 배포가 `is not authorized to create managed-rule`로 실패한다 | 허가를 `UseFargate` 조건 밖에 둔다 |
-| 8 | Active Directory에 가입한 SVM의 Access Point에서는 데이터 조작을 위해 AD의 도메인 컨트롤러에 닿는다 | 도메인 컨트롤러에 닿지 않으면 약 3~5분 후부터 Access Point에 대한 `ListObjectsV2`, `GetObject`, `PutObject`가 `AccessDenied`가 아니라 `InvalidBucketState`("The request is not valid for the current state of the bucket")로 실패하고, `HeadBucket`은 성공과 `409 Conflict`를 번갈아 반환한다(ONTAP 9.19.1P4D1, 2회 관측). 규칙을 되돌리자 5분 이내에 회복했다 | 이 패턴에 전용 처리는 없다. 도메인 컨트롤러로의 경로(보안 그룹)를 유지한다. `HeadBucket`의 성공은 도달성의 증거가 되지 않는다 |
+| 8 | Active Directory에 가입한 SVM의 Access Point에서는 데이터 조작을 위해 AD의 도메인 컨트롤러에 닿는다 | 도메인 컨트롤러에 닿지 않으면 약 3~5분 후부터 Access Point에 대한 `ListObjectsV2`, `GetObject`, `PutObject`가 `AccessDenied`가 아니라 `InvalidBucketState`("The request is not valid for the current state of the bucket")로 실패하고, `HeadBucket`은 성공과 `409 Conflict`를 번갈아 반환한다(ONTAP 9.19.1P4D1, 2회 관측). 규칙을 되돌리자 5분 이내에 회복했다. 다른 파일 시스템(ONTAP 9.19.1P4D3, 2026-12-09, 1회)에서는 실패의 시작이 규칙 삭제 65초 후였고, 규칙을 되돌린 뒤에도 `CopyObject`와 `PutObject`의 실패가 약 18분까지 간헐적으로 이어졌다 | 이 패턴에 전용 처리는 없다. 도메인 컨트롤러로의 경로(보안 그룹)를 유지한다. `HeadBucket`의 성공은 도달성의 증거가 되지 않는다 |
 
 ### 운영 투입 전 확인 항목
 
@@ -896,6 +1068,9 @@ aws ecr describe-images --repository-name <리포지토리> --image-ids imageTag
 | ONTAP 관리 엔드포인트로의 수신 허가 | `aws cloudformation describe-stack-resources --stack-name <stack> --logical-resource-id OntapRestSecurityGroup --query 'StackResources[0].PhysicalResourceId'`로 ID를 가져와, FSx for ONTAP의 네트워크 인터페이스의 보안 그룹의 인바운드 규칙에 이 ID로부터의 443이 있는지 확인한다 | 인바운드 규칙이 있다. `selection=ATIME`의 dry run(`maxFiles`를 1)이 통과한다 | 규칙을 추가한다. 타임아웃으로 실패하는 동안에는 재실행을 계속하지 않는다(ONTAP 쪽 인증 실패 횟수를 늘리지 않는다) |
 | 네트워크 경로 | [네트워크 전제](#네트워크-전제)대로 `ontap_rest`와 Fargate가 닿는 곳을 확인한다. 공개 서브넷에 `ontap_rest`를 두지 않았을 것 | `maxFiles`를 1로 한 `selection=ATIME`의 dry run과, 5 GiB를 넘는 파일을 1개 포함한 dry run이 통과한다 | 경로를 추가한다(NAT 또는 VPC 엔드포인트). 공개 서브넷의 Lambda는 밖으로 나갈 수 없다 |
 | 아카이브용 버킷의 버저닝 | `aws s3api get-bucket-versioning --bucket <ArchiveBucketName>` | `EnableArchiveVersioning=true`이면 `Enabled`, `false`(기본값)이면 `Suspended`(2026-12-08, `false`에서 1회). `Suspended`인 버킷에서는 `DeleteObject`가 이전 버전을 남기지 않는 `null` 삭제 마커를 붙인다 | 서명 기록이나 사본을 덮어쓰기와 삭제에서 되돌릴 수 있게 하고 싶을 때는 `EnableArchiveVersioning=true`로 하여 업데이트한다 |
+| 가져오기 대상 부모 디렉터리의 ACL(NTFS 스타일) | Windows에서 `icacls \\<SVM의 DNS 이름>\<공유 이름>\<부모>`, 또는 ONTAP REST의 `/api/protocols/file-security/permissions/<SVM의 UUID>/<URL 인코딩한 경로>`를 읽는다 | Access Point의 사용자(또는 그 그룹)에 변경 권한의 ACE가 상속 포함(`(OI)(CI)`)으로 있다. 가져온 파일의 소유자는 Access Point의 사용자이며 ACL은 부모에서의 상속이 된다(ONTAP 9.19.1P4D3, 2026-12-09, 워크그룹과 AD 가입, 각 3회 이상) | 가져오기가 `AccessDenied`가 되고 아무것도 만들어지지 않을 때는 Access Point의 사용자를 부모의 ACL에 추가한다. 워크그룹에서 `icacls /grant`가 변환 오류로 실패하면 SID를 직접 넘겨 DACL을 쓴다([가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)) |
+| ONTAP 감사(NTFS 스타일) | `curl -sk --user fsxadmin "https://<관리 엔드포인트>/api/protocols/audit?svm.name=<SVM 이름>&fields=*"`와 부모의 SACL을 ONTAP REST로 읽는다 | `enabled`가 `true`, `events.file_operations`가 `true`, `log_path`가 접합 경로에 있는 로그용 볼륨. SACL이 있는 부모 아래에서 `CopyObject`가 4656(Create Object), `Source=HTTP`, SID만으로 기록된다. SACL이 없는 부모 아래는 0건(ONTAP 9.19.1P4D3, 2026-12-09, 각 3회 이상) | 기록이 없을 때는 부모의 SACL, 감사의 `enabled`, 로그를 닫았는지를 확인한다. 로그용 볼륨은 따로 만든다([가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)) |
+| CloudTrail의 데이터 이벤트(가져오기 호출자의 기록) | `aws cloudtrail get-event-selectors --trail-name <trail 이름>`으로 `AWS::S3::AccessPoint`가 대상인지 확인한다 | 전달 대상 S3의 로그에 `CopyObject`의 `userIdentity`, 놓는 위치의 키, `x-amz-copy-source`가 남는다. 이벤트에서 로그 파일이 놓이기까지의 지연은 최대 457초(122건, AD 가입), 최대 301초(36건, 워크그룹). 파일 시스템 쪽 사용자는 나오지 않는다 | 기본으로는 기록되지 않는다. 가져오기 전에 활성화한다. 지연되는 동안 기록이 보이지 않는다고 해서 반드시 가져오기의 실패인 것은 아니다 |
 
 #### 승인, 삭제, 되돌리기
 
@@ -940,6 +1115,7 @@ aws ecr describe-images --repository-name <리포지토리> --image-ids imageTag
 | 철거 전의 보존 | 공개 키([서명 키의 보존](#서명-키의-보존)), 원장의 내보내기, `manifests/`의 사본, Step Functions 실행 이력의 내보내기(종료 후 90일이 지나면 가져올 수 없다) | 내보낸 파일이 스택 밖에 있다 | 보존한 뒤에 `aws cloudformation delete-stack`을 실행한다 |
 | Lambda 런타임의 기한 | `python3.13`의 폐지 예정일은 2029-06-30([AWS의 기재](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html), 2026-12-08 확인. 예정일이며 바뀔 수 있다) | 기한의 6개월 전에 갱신 계획이 있다 | `template.yaml`의 `Runtime`을 새로운 것으로 바꾸고, `tests/`와 dry run을 통과시킨다 |
 | 파일 시스템의 유지 보수 시간 | `aws fsx describe-file-systems --query 'FileSystems[].[FileSystemId,OntapConfiguration.WeeklyMaintenanceStartTime]'` | 실행의 시간대와 겹치지 않는다(겹쳤을 때의 동작은 미측정. 이유: 의도해서 일으킬 수 없음) | 시간대를 옮긴다 |
+| ONTAP 감사를 활성화한 볼륨의 철거 | 철거 전에 `curl -sk --user fsxadmin -X DELETE "https://<관리 엔드포인트>/api/protocols/audit/<SVM의 UUID>"`로 감사 설정을 삭제하고, `GET /api/protocols/audit?svm.name=<SVM 이름>`으로 비어 있음을 확인한다 | 감사 설정이 없어지고, 로그용 볼륨과 SVM을 삭제할 수 있다(ONTAP 9.19.1P4D3, 2026-12-09, 1회) | 설정이 남아 있으면 로그용 볼륨의 삭제가 30분을 기다려도 끝나지 않고(`Cannot delete the volume because it is configured to hold audit logs`), SVM의 삭제가 `BadRequest`로 멈췄다. 삭제 직후에는 "Final consolidation is in progress"로 500이 반환되었고, 2번째에 성공했다 |
 
 ### 장애 시 대처
 
@@ -962,7 +1138,9 @@ aws ecr describe-images --repository-name <리포지토리> --image-ids imageTag
 | 원장의 파손 또는 소실 | `aws dynamodb describe-continuous-backups --table-name <stack>-ledger --query 'ContinuousBackupsDescription.PointInTimeRecoveryDescription'` | `ENABLED`와 복원할 수 있는 범위(`EarliestRestorableDateTime`, `LatestRestorableDateTime`). 복원할 수 있는 기간은 `RecoveryPeriodInDays`를 지정하지 않을 때 기본으로 최근 35일입니다. 템플릿은 지정하지 않았습니다([Point-in-time backups for DynamoDB](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Point-in-time-recovery.html), 2026-12-08 확인) | `aws dynamodb restore-table-to-point-in-time`으로 새 이름의 테이블에 복원한다. 원래 테이블로의 다시 쓰기는 원장 복원 훈련에서 정한 절차에 따른다. 복원하는 동안은 새 실행을 시작하지 않는다 |
 | ONTAP REST에 닿지 않는다, 인증이 실패한다 | `/aws/lambda/<stack>-ontap-rest`의 로그, `OntapRestSecurityGroup`의 송신과 FSx for ONTAP 쪽의 수신 | 타임아웃으로 실패할 때는 `ontap_rest` 함수에서 ONTAP 관리 엔드포인트까지의 네트워크 경로(보안 그룹, 서브넷의 경로)가 원인입니다. 인증이 실패할 때는 시크릿의 값이 ONTAP 관리 사용자의 비밀번호와 다릅니다 | 인증 실패를 거듭하지 않는다(ONTAP 관리 사용자는 인증 실패의 반복으로 잠기는 설정이 있다. 횟수는 ONTAP 문서에서 확인). 값을 고친 뒤에 `maxFiles`를 1로 하여 다시 실행한다 |
 | Fargate 태스크가 끝나지 않는다, 실패한다 | `aws ecs list-tasks --cluster <stack>-archive --desired-status RUNNING`, `/ecs/<stack>-archive-task`의 로그 | 태스크가 `FargateTimeoutSeconds`(기본 7,200초)를 넘으면 `States.Timeout`으로 멈추고, 1회 재시도한 뒤 그 항목이 `FAILED`가 됩니다 | 이미지 가져오기(ECR), 네트워크 경로, 메모리 부족(로그)을 확인한다. 고쳤으면 새 `runId`로 다시 한다 |
-| Access Point 조작이 `InvalidBucketState`로 실패한다(AD에 가입한 SVM) | [배포와 운영의 전제 조건](#배포와-운영의-전제-조건)의 8 | 도메인 컨트롤러에 대한 도달성의 결여(실측의 증상) | 보안 그룹의 규칙을 되돌린다. `HeadBucket`의 성공은 도달성의 증거가 되지 않는다 |
+| Access Point 조작이 `InvalidBucketState`로 실패한다(AD에 가입한 SVM) | [배포와 운영의 전제 조건](#배포와-운영의-전제-조건)의 8 | 도메인 컨트롤러에 대한 도달성의 결여(실측의 증상. 다른 환경의 1회 측정에서는 시작이 65초 후, 규칙을 되돌린 뒤의 실패가 약 18분까지 이어졌다) | 보안 그룹의 규칙을 되돌린다. `HeadBucket`의 성공은 도달성의 증거가 되지 않는다 |
+| 가져오기가 `AccessDenied`가 되고 놓는 위치에 아무것도 만들어지지 않는다(NTFS 스타일) | 놓는 위치의 부모 ACL을 `icacls`나 ONTAP REST로 읽는다. CloudTrail의 `CopyObject`의 `errorCode` | 부모의 ACL에 Access Point의 사용자도 그 그룹도 없다(워크그룹은 6/6, AD 가입은 7/7이 거부되었다). 암묵적으로 만들어지는 디렉터리도 만들어지지 않는다 | Access Point의 사용자(또는 그 그룹)를 부모의 ACL에 변경 권한으로 추가하고 다시 가져온다. 절차는 [가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용) |
+| ONTAP 감사에 가져오기의 기록이 없다(NTFS 스타일) | 감사 설정을 되읽고(`enabled`, `events.file_operations`, `log_path`), 부모의 SACL을 읽는다. 로그를 닫은 뒤에 로그 파일을 읽는다 | SACL이 없는 부모 아래는 0건. S3 경로는 `Source=HTTP`, SID뿐으로 기록되며, `CopyObject`와 `PutObject`는 같은 형태로 기록된다 | 부모에 SACL을 붙인다. 호출한 IAM 주체는 CloudTrail의 데이터 이벤트로 확인한다 |
 | 증적의 보전(인시던트 후) | 원장 쿼리의 결과, `manifests/`의 사본, `aws stepfunctions get-execution-history`의 내보내기, `aws cloudwatch describe-alarm-history --alarm-name <경보 이름> --history-item-type StateUpdate`, 함수의 로그 | 내보낸 파일이 스택 밖에 있다. Step Functions의 이력은 종료 후 90일, 경보의 이력은 30일이 지나면 가져올 수 없다 | 스택의 삭제나 로그 보존 기간의 변경 전에 한다 |
 
 ### 중단된 삭제의 복구
@@ -1011,7 +1189,7 @@ MOUNT_ROOT=/mnt/<volume> sh reapply.sh
 스크립트는 `chown`, `chmod`, `touch -d`만 포함하며, 원장의 값은 엄격한 형식으로 검사하고, 키는 셸 인용으로 1단어로 만듭니다. 형식에 맞지 않는 값은 주석이 되어 실행되지 않습니다. ONTAP REST API에 의한 소유자, 그룹, 모드, 수정 시각의 설정은 시도하지 않았으므로 이 경로는 포함하지 않았습니다.
 
 - 실행하기 전에 그 호스트에 적용되는 엑스포트 정책 규칙의 `superuser`를 확인합니다. ONTAP 엑스포트 정책 규칙의 `-superuser` 기본값은 `none`이며, `none`에서는 uid 0의 요청이 익명 사용자에 대응되어 `chown`이 실패합니다([vserver export-policy rule create](https://docs.netapp.com/us-en/ontap-cli/vserver-export-policy-rule-create.html), 2026-12-08 확인). SVM의 관리 엔드포인트에 SSH로 접속하여 `vserver export-policy rule show -policyname <정책 이름> -fields clientmatch,rorule,rwrule,superuser`를 실행합니다. 확인한 환경의 엑스포트 정책 값은 기록하지 않았습니다
-- NTFS 스타일 볼륨에서는 원래의 ACL과 소유자는 되돌아오지 않습니다. `reapply.sh`는 POSIX의 uid, gid, mode, mtime만 다룹니다. Windows 사용자를 Access Point의 사용자로 하면, 되돌린 파일의 소유자는 그 사용자가 되고 ACL은 상속된 1행(Everyone, 모든 권한)이었습니다(`PutObject`에서의 측정. ONTAP 9.19.1P4D1, 2026-11-30, Playbook의 [노트](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-access-points-write-read-over-nfs-versions.md)(JA)). `CopyObject`에 의한 되돌리기에서 ACL을 읽은 기록은 없습니다. 원래의 접근 권한이 마이그레이션의 요건이라면, 되돌린 뒤에 ACL을 다시 적용하는 작업이 따로 필요합니다
+- NTFS 스타일 볼륨에서는 원래의 ACL과 소유자는 되돌아오지 않습니다. `reapply.sh`는 POSIX의 uid, gid, mode, mtime만 다룹니다. Windows 사용자를 Access Point의 사용자로 하면, 되돌린 파일의 소유자는 그 사용자가 되고 ACL은 상속된 1행(Everyone, 모든 권한)이었습니다(`PutObject`에서의 측정. ONTAP 9.19.1P4D1, 2026-11-30, Playbook의 [노트](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-access-points-write-read-over-nfs-versions.md)(JA)). 가져오기의 `CopyObject`에서는 소유자는 Access Point의 사용자, ACL은 놓는 위치의 부모에서의 상속이었습니다(ONTAP 9.19.1P4D3, 2026-12-09, 워크그룹과 AD 가입, 각 3회 이상. [가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)). 되돌리기 상태 머신의 `CopyObject`로 ACL을 읽은 기록은 없습니다. 원래의 접근 권한이 마이그레이션의 요건이라면, 되돌린 뒤에 ACL을 다시 적용하는 작업이 따로 필요합니다
 - 되돌리기 전에 그 파일의 이름을 한 번 조회하여 "존재하지 않는다"는 결과를 얻은 NFS 클라이언트는, 되돌린 뒤에도 약 30초 동안 그 파일이 보이지 않을 수 있습니다(NFSv3, v4.0, v4.1의 기본 마운트에서 29.6~29.9초, 각 5회. Playbook의 노트)
 
 ### 업데이트, 철거, 재생성
@@ -1210,15 +1388,15 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 - 가져오기에서 측정하지 않은 것. 이유의 구분: 기술적으로 어렵다, 또는 이 확인의 범위 밖. SSE-KMS의 원본 버킷, S3 Glacier Deep Archive와 `Standard`, `Bulk`에서의 가져오기. S3 Glacier Flexible Retrieval의 `Standard`로 복원이 끝난 뒤의 복사(복원이 끝날 때까지의 시간은 측정했고, 복사는 서명 확인에서 거부되었다)와, 승인의 유효 기간을 넘는 자연스러운 대기에서의 `APPROVAL_EXPIRED`. 2026-12-07의 확인에서는 측정하지 않았던 다음 4개 항목은 2026-12-08에 측정했습니다("변경 후 버전의 실기 확인"). 복사한 내용이 원본과 다를 때의 `INGEST_MISMATCH`(복사 대상인 Access Point의 키를 바꿔 쓰는 처리를 병행시켜 재현), 1,000건의 실행과 `MapConcurrency`의 변경, 가져오기의 승인 기록에 대한 `tools/verify_approval_chain.py`의 검증, `ApprovalSigning=false`에서의 가져오기
 - 덮어쓰지 않는 확인과 쓰기 사이에는 틈이 남습니다. FSx for ONTAP의 S3 Access Points는 조건부 쓰기를 지원하지 않으므로(FSx for ONTAP User Guide의 "Access point compatibility"의 Limitations, 2026-12-08 확인), 확인 후 쓰기가 완료되기까지 같은 이름의 파일이 만들어지면 덮어씁니다. 틈은 임계값(기본 5 GiB) 이하의 파일에서는 확인부터 `CopyObject`의 완료까지입니다. 그것을 넘는 파일에서는 Fargate 태스크의 확인부터 멀티파트 복사가 완료될 때까지입니다. 틈의 길이는 측정하지 않았습니다. 되돌리기 전에 볼륨의 스냅샷을 만들어 두면, 덮어써진 이전 내용을 스냅샷에서 되돌릴 수 있습니다
 - 삭제 전 확인의 틈: Access Point의 `DeleteObject`는 조건부 삭제를 지원하지 않으므로, `HeadObject`로 확인하고 나서 삭제하기까지 사이에 바뀌어도 검출할 수 없습니다. 이 틈은 API 호출 1왕복분입니다
-- 되돌리기와 가져오기에서는 NTFS의 ACL과 소유자를 되돌리지 않습니다("속성 재적용")
+- 되돌리기와 가져오기에서는 NTFS의 ACL과 소유자를 되돌리지 않습니다("속성 재적용"). 가져온 파일의 ACL은 놓는 위치의 부모에서의 상속으로 정해집니다([가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용))
 - 가져오기의 대상으로 표 형식 데이터의 디렉터리를 지정하지 마십시오(제외 패턴이 없습니다). 지속적인 동기화는 할 수 없습니다("가져오기의 구분 사용")
 
 ## 측정 기록
 
-이 패턴의 동작은 단위 테스트와 AWS에서의 실기 확인으로 확인했습니다. 실기 확인은 2026-11-24부터 2026-12-08(UTC. 일본 시간으로는 12-09 새벽까지)까지 ap-northeast-1의 FSx for ONTAP(ONTAP 9.19.1P4D1. 2026-12-08의 확인만 버전을 기록하지 않았습니다)에서 했으며, 각 항목은 1회씩입니다. 특별히 쓰지 않는 한 파일 시스템은 1세대 `SINGLE_AZ_1`(128 MBps)입니다. 2세대의 `MULTI_AZ_2`(384 MBps)는 1회만 사용했습니다. AD에 가입한 SVM도 1회뿐입니다. 대조로 삼은, AD에 가입하지 않은 SVM과 같은 파일 시스템(1세대)에 만들었습니다("실기 통합 실행으로 확인한 동작"의 Active Directory 항목). 결론은 (1) 복사, 대조, 승인, 삭제, 되돌리기, 가져오기의 흐름이 통과했다는 것, (2) 승인 없는 삭제, 사본 대조의 불일치, 승인 대기 중의 변경은 파일을 삭제하지 않았다는 것, (3) 측정하지 않은 범위는 "확인하지 않은 것"과 "제약과 미확인 사항"에 썼다는 것입니다. 수치의 근거가 필요할 때는 다음 접힌 부분을 엽니다.
+이 패턴의 동작은 단위 테스트와 AWS에서의 실기 확인으로 확인했습니다. 실기 확인은 2026-11-24부터 2026-12-09(UTC)까지 ap-northeast-1의 FSx for ONTAP(ONTAP 9.19.1P4D1. 2026-12-08의 확인만 버전을 기록하지 않았습니다. 2026-12-09의 권한과 감사의 확인은 9.19.1P4D3)에서 했습니다. 2026-12-09의 확인은 항목마다 3회 이상이며, 그 밖의 각 항목은 1회씩입니다. 특별히 쓰지 않는 한 파일 시스템은 1세대 `SINGLE_AZ_1`(128 MBps)입니다. 2세대의 `MULTI_AZ_2`(384 MBps)는 1회만 사용했습니다. AD에 가입한 SVM도 1회뿐입니다. 대조로 삼은, AD에 가입하지 않은 SVM과 같은 파일 시스템(1세대)에 만들었습니다("실기 통합 실행으로 확인한 동작"의 Active Directory 항목). 2026-12-09의 권한과 감사의 확인에서는 워크그룹의 CIFS 서버 SVM과 AD에 가입한 SVM을 서로 다른 파일 시스템(둘 다 1세대 `SINGLE_AZ_1`)에 만들었습니다. 결론은 (1) 복사, 대조, 승인, 삭제, 되돌리기, 가져오기의 흐름이 통과했다는 것, (2) 승인 없는 삭제, 사본 대조의 불일치, 승인 대기 중의 변경은 파일을 삭제하지 않았다는 것, (3) 측정하지 않은 범위는 "확인하지 않은 것"과 "제약과 미확인 사항"에 썼다는 것입니다. 수치의 근거가 필요할 때는 다음 접힌 부분을 엽니다.
 
 <details>
-<summary>확인 목록, 단계별 결과, 사용량, 실기에서 확인한 동작, 서명과 가져오기의 확인 결과(약 290행)</summary>
+<summary>확인 목록, 단계별 결과, 사용량, 실기에서 확인한 동작, 서명과 가져오기와 권한과 감사의 확인 결과(약 330행)</summary>
 
 ### 확인 목록
 
@@ -1360,6 +1538,19 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 - 가져오기에서 S3 Glacier Flexible Retrieval의 `Standard` 복원이 끝날 때까지의 시간을 `MapConcurrency` 1과 4에서 쟀다. 5개 파일씩, `ApprovalValidityHours=24`. 두 실행 모두 검증 도중에 `ApprovalSigning`을 전환했으므로, 복원 후의 복사는 모든 파일이 서명 확인에서 거부되었다
 - 결과는 "[변경 후 버전의 확인 결과](#변경-후-버전의-확인-결과)"에 있다
 
+#### 가져온 파일에 대한 권한과 감사의 확인(2026-12-09 UTC)
+
+조건: ap-northeast-1, ONTAP 9.19.1P4D3, 1세대 `SINGLE_AZ_1`(1,024 GiB, 128 MBps), NTFS 스타일 볼륨, Access Point의 사용자는 WINDOWS. 워크그룹의 CIFS 서버 SVM과 AD에 가입한 SVM은 서로 다른 파일 시스템. Windows 클라이언트는 Windows Server 2022(t3.large). 항목마다 3회 이상(횟수를 쓴 것을 제외)
+
+- `CopyObject`(대조는 `PutObject`)로 가져온 파일의 소유자와 ACL을 Windows와 ONTAP REST로 읽었다
+- 부모에 먼저 ACL을 붙이고 가져와서, 새 파일과 디렉터리의 ACL을 읽었다. Access Point의 사용자를 부모의 ACL에 넣지 않은 대조도 가져왔다
+- 허가된 사용자와 허가되지 않은 사용자가 SMB로 같은 파일을 열 수 있는지를 같은 실행에서 확인했다
+- ONTAP 감사를 활성화하고, SACL을 붙인 부모와 붙이지 않은 부모(대조)에서 S3 경로와 SMB 경로의 기록을 읽었다
+- CloudTrail의 데이터 이벤트를 전달 대상 S3에서 읽었다
+- POSIX 메타데이터가 붙은 객체를 가져왔다
+- 워크그룹에서 가져오기 상태 머신을 5개 파일로 1회 통과시켰다. AD 가입에서 도메인 컨트롤러에 대한 도달 불능을 1회 만들었다
+- 결과는 "[권한과 감사의 확인 결과](#권한과-감사의-확인-결과)"에 있다
+
 ### 통합 실행의 환경과 단계별 결과
 
 환경은 ap-northeast-1, FSx for ONTAP의 1세대 `SINGLE_AZ_1`, ONTAP 9.19.1P4D1, UNIX 보안 스타일 볼륨이며, Access Point의 파일 시스템 사용자는 UNIX root입니다. 실행일은 2026-11-26(시각은 일본 시간)이며, 각 단계는 1회만 실행했습니다. 구성은 `selection=ATIME`, `GLACIER`, 두 번째 사본 있음, Fargate는 arm64의 2 vCPU와 8 GiB입니다. 데이터는 작은 6개 파일(64 B가 3개, 8 MiB가 3개. 소유자 1234:5678, 모드 640, mtime과 atime은 2020-01-02)과 5,905,580,032 B의 파일 1개입니다.
@@ -1431,8 +1622,11 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 
 - S3의 HTTP 503 `SlowDown`을 받았을 때의 재시도(실기에서는 일어나지 않았습니다). S3 서비스 모델에 `SlowDown`의 오류 타입은 없고, 실기에서 본 모델에 없는 2개 오류(409의 복원 이중 투입과 412의 전제 조건 불일치)는 둘 다 `S3.S3Exception`으로 반환되었습니다. 그래서 S3 SDK 통합의 태스크는 `S3.SlowDownException`과 나란히 `S3.S3Exception`도 재시도합니다(412도 최대 3회 재시도한 뒤에 파일이 `CHANGED`가 됩니다). 이유의 구분: 기술적으로 어렵다(의도해서 일으킬 수 없다)
 - `kms:Verify`의 스로틀링. 이유의 구분: 기술적으로 어렵다(KMS 쿼터를 넘는 요청률이 필요하다)
-- Windows 클라이언트에서의 SMB. 이유의 구분: 범위 밖(이 패턴은 SMB를 사용하지 않는다)
+- 이 패턴 자체의 SMB 이용. 이유의 구분: 범위 밖(이 패턴은 SMB를 사용하지 않는다). 가져온 파일의 ACL을 확인하기 위해 Windows에서 SMB로 여는 확인은 2026-12-09에 했습니다("권한과 감사의 확인 결과")
 - SNS와 Parameter Store 이외의 승인 경로. 이유의 구분: 범위 밖(패턴이 구현하지 않았다)
+- UNIX 스타일 볼륨에서의 ACL과 감사(NFSv4의 감사 ACE 포함), 워크그룹의 로컬 그룹을 ACL에 쓰는 구성, EVTX 형식의 감사 로그, ONTAP CLI(`vserver security file-directory ntfs sacl`)로 SACL을 붙이는 방법. 이유의 구분: 범위 밖(2026-12-09의 확인은 NTFS 스타일, 로컬 사용자, XML 형식, REST와 SMB로 좁혔다)
+- NFS에서 `reapply.sh`를 실행했을 때의 NTFS 볼륨의 동작. 이유의 구분: 범위 밖(쓰기 경로가 NFS의 root이며, NTFS 소유자에 미치는 영향은 별개의 물음)
+- `RequireSeparateApprover=true`의 가져오기에서의 NTFS 확인, 5 GiB를 넘는 파일과 Fargate 경로의 NTFS 확인, 1 MiB 이상의 객체를 가져오는 NTFS 확인. 이유의 구분: 시간(기동자와 승인자의 역할 작성을 생략했다. AD 가입의 확인 객체는 21바이트)
 
 ### 가져오기의 확인 결과
 
@@ -1513,6 +1707,27 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 | `RestorePollMinutes`와 `RestoreMaxWaitHours`의 조합을 CloudFormation이 받아들였다 | 템플릿에 `Rules`를 더했다. `cfn-lint`와 SAM의 변환으로 확인했으며, CloudFormation에서의 평가는 미확인 |
 | `ApprovalSigning`의 전환으로 서명 키가 새로 만들어지고, 전환 전의 승인이 모두 거부되었다. `MapConcurrency=1`에서는 거부가 각 파일의 차례가 될 때까지 발견되지 않았다 | 고치지 않았다. 전환의 조건을 이 README의 `ApprovalSigning`의 행, 서명 키의 보존, 배포 후에 바꾸지 않는 파라미터에 썼다 |
 | 가져오기의 서명 실패, `EnableArchiveVersioning=false`의 `Suspended`, dry run의 atime 갱신 | 코드는 바꾸지 않았다. 이 README에 실제의 동작을 썼다 |
+
+### 권한과 감사의 확인 결과
+
+환경은 "가져온 파일에 대한 권한과 감사의 확인(2026-12-09 UTC)"과 같습니다. 표의 횟수는 성공했거나 기대한 대로의 결과였던 횟수 / 시도한 횟수입니다.
+
+| 확인한 내용 | 워크그룹(로컬 사용자) | AD 가입(도메인 사용자) |
+|---|---|---|
+| 소유자와 ACL(Everyone만 상속하는 부모 아래) | `CopyObject` 3/3, `PutObject`(대조) 3/3 모두 소유자는 Access Point의 사용자, ACL은 상속된 Everyone 모든 권한 1행. 암묵적으로 만들어진 디렉터리의 소유자도 같다 | `CopyObject` 4/4, `PutObject`(대조) 4/4 모두 같다. 그룹은 `Domain Users`. ONTAP REST의 소유자 표시도 일치 |
+| Access Point의 사용자를 포함하는 부모의 ACL(상속을 멈추고 명시) | 조건이 다른 2개의 부모에 `CopyObject`가 각 6/6 성공. 파일과 디렉터리에 부모의 ACE가 상속되었다(파일은 `ID`, 디렉터리는 `OICIID`) | GrpA를 포함하는 부모에 `CopyObject` 8/8(기존 디렉터리 4, 암묵적으로 만들어지는 디렉터리 4. 2계층 포함), `PutObject` 6/6이 성공. 부모의 3행이 상속되었고, ONTAP REST의 `apply_to`가 Windows 표시와 일치 |
+| Access Point의 사용자를 포함하지 않는 부모의 ACL | `CopyObject` 6/6이 `AccessDenied`. 파일도 암묵적 디렉터리도 만들어지지 않는다 | `CopyObject` 3/3, `PutObject` 4/4(암묵적 디렉터리에 대한 1회 포함), 목록 1/1이 `AccessDenied` |
+| SMB의 허가와 거부 | 허가된 사용자는 읽기 9/9, 추가 쓰기 9/9가 성공. 허가되지 않은 사용자는 읽기 9/9, 추가 쓰기 9/9, 부모의 목록 3/3이 거부. Everyone만 상속하는 파일 6개(대조)는 두 사람 모두 6/6 성공. 상태 머신으로 가져온 파일도 허가 7/7 성공, 비허가 7/7 거부 | 허가된 사용자는 읽기, 목록, 생성, 추가 쓰기가 3/3 성공. 허가되지 않은 사용자는 3/3 거부(목록은 거부 2회와 "예기치 않은 네트워크 오류" 1회). 어느 그룹도 아닌 관리자 사용자도 3/3 거부(소유자이므로 부모의 ACL 읽기만 3/3 성공). Everyone의 대조는 3명 모두 3/3 성공 |
+| ONTAP 감사(S3 경로) | SACL이 있는 부모 아래에서 `CopyObject` 3회와 `PutObject` 3회가 4656(Create Object), `GetObject` 3회가 4663(Read Object). `Source=HTTP`, SID뿐이며 `SubjectUserName`은 `Not Present`. 쓰기 데이터의 4663은 나오지 않았다. SACL이 없는 부모 아래는 0건 | `CopyObject` 3회와 `PutObject` 3회가 4656, `GetObject` 1회가 4663. `Source=HTTP`, SID뿐이며 `Not Present`. `CopyObject`와 `PutObject`에서 항목도 `HandleID`의 형태도 같다. 복사 원본의 읽기는 나오지 않는다. SACL이 없는 부모 아래는 0건 |
+| ONTAP 감사(SMB 경로) | 허가된 사용자가 6개 파일을 읽고, 4656(Open Object), 4663이 `Source=CIFS`로 기록되었으며 사용자 이름이 해석되었다 | 허가된 사용자 3회, 허가되지 않은 사용자 3회의 읽기와 쓰기 1회가 `Source=CIFS`로 기록되었고, 사용자 이름과 도메인 이름이 해석되었다. 로그온은 4624, Kerberos |
+| CloudTrail의 데이터 이벤트 | `CopyObject` 36/36이 기록되었다(성공 30, `AccessDenied` 6). `userIdentity`, 놓는 위치의 키, `x-amz-copy-source`를 읽을 수 있었다. `CopyObject` 1회마다 `AWS Internal`의 `GetObject` 기록이 1건 붙었다. 로그의 전달은 이벤트 후 9~301초(중앙값 221초) | `CopyObject` 122/122가 기록되었다(성공 94, `AccessDenied` 3, `InvalidBucketState` 25). 같은 항목을 읽을 수 있고, `AWS Internal`의 `GetObject`가 122건 붙었다. 파일 시스템 쪽 사용자는 어느 이벤트에도 나오지 않는다. 전달은 10~457초(중앙값 154초). `resources`에 복사 원본의 키가 Access Point 아래 객체의 형태로 실린다(복사 원본은 다른 버킷이며, 이 ARN은 실재하지 않는다) |
+| POSIX 메타데이터가 붙은 객체 | `CopyObject`의 COPY 3/3, REPLACE 3/3이 오류 없음. 소유자는 Access Point의 사용자, ACL은 Everyone 상속 1행, 갱신 시각은 복사한 시각. `HeadObject`는 넘긴 값을 반환했다. 대조인 UNIX의 Access Point(3/3)도 소유자 등은 반영되지 않았다 | `CopyObject`의 COPY 3/3, `PutObject` 3/3, REPLACE 1/1이 같은 결과. 메타데이터 없는 대조 3/3도 같은 소유자와 ACL. 메타데이터용 대체 데이터 스트림은 없다 |
+| 가져오기 상태 머신의 통합 실행(1회) | 5개 파일이 `INGEST_VERIFIED`, `bytesCopied`는 60, 26초(승인 조작 포함. `RequireSeparateApprover=false`). 소유자는 Access Point의 사용자, ACL은 붙인 부모에서 상속. `reapply.sh`가 생성되었고 실행하지 않았다 | 측정하지 않았다 |
+| 도메인 컨트롤러에 대한 도달 불능(1회) | 해당 없음 | 인바운드 규칙을 전부 삭제한 뒤 65초 후부터 `CopyObject`와 `PutObject`가 `InvalidBucketState`. 규칙을 되돌린 뒤 `CopyObject`와 `PutObject`의 마지막 실패는 1,076초 후, `ListObjectsV2`는 1,350초 후. 되돌린 뒤의 84회 중 `CopyObject` 21회, `PutObject` 23회, `ListObjectsV2` 21회가 실패. `HeadBucket`과 `ListObjectsV2`는 `CopyObject`와 `PutObject`가 실패하는 동안에도 성공하는 경우가 있었다 |
+
+**측정의 오류가 1건 있었습니다.** 워크그룹의 첫 확인에서 허가되지 않은 사용자의 읽기가 6/6 성공했습니다. 같은 서버의 IP 주소에 다른 공유(감사 로그용)를 다른 사용자로 연결한 채여서, 그 연결을 이어받았거나(또는 연결이 실패했기) 때문이라고 생각합니다. 연결의 결과를 버리고 있었으므로 오류는 읽지 않았습니다. 모든 연결을 지우고 다시 측정하자 7/7 거부였습니다. 이후에는 연결의 성공 여부를 표시했습니다.
+
+이 확인에서 기대와 달랐던 점은 다음 3건입니다. AD에 가입한 SVM에서 ONTAP 감사의 `SubjectUserName`이 S3 경로에서도 해석될 것으로 기대했으나 `Not Present`인 채였습니다(SID는 Windows에서 `<도메인>\<사용자명>`으로 변환할 수 있습니다). 디렉터리의 관리자 사용자는 Domain Admins의 멤버가 아니며, 부모의 ACL에 넣지 않았을 때 부모 아래의 목록이 실패했습니다. ONTAP 감사는 감사를 활성화한 볼륨을 삭제하기 전에 설정을 삭제하지 않으면, 볼륨과 SVM의 삭제가 멈췄습니다.
 
 </details>
 

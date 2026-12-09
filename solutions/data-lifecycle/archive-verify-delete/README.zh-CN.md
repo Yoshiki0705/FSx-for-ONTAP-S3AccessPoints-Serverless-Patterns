@@ -122,6 +122,15 @@ aws s3control get-access-point --account-id <12 位的账户 ID> --name <Access 
 
    堆栈状态变为 `CREATE_COMPLETE` 即为成功。以 `ROLLBACK_COMPLETE` 结束时，用 `aws cloudformation describe-stack-events --stack-name <stack>` 读取失败的原因，删除堆栈，修正后重新执行。Access Point 的策略在 dry run 中不需要（在同一账户中确认过没有策略也能通过。参见“在实际环境的运行中确认的行为”）。在正式运行之前附加（[部署后附加的 Access Point 策略](#部署后附加的-access-point-策略)）。
 
+   使用 IAM Identity Center（SSO）的配置文件执行 `sam deploy` 时，有时会以 `Error when retrieving token from sso: Token has expired and refresh failed` 结束（SAM CLI 1.169.0，1 次。同一时刻 `aws sts get-caller-identity` 是成功的）。把短期凭据导出到环境变量后重新执行，就通过了。
+
+   ```bash
+   eval "$(aws configure export-credentials --format env)"
+   sam deploy
+   ```
+
+   步骤 1 的 `cp` 会覆盖已有的 `samconfig.toml`。不想直接使用已经带有上一次验证的值的 `samconfig.toml` 和 `.aws-sam/` 的模式目录时，用 `sam build --build-dir <目录> --cache-dir <目录>` 和 `sam deploy --config-file <文件>` 指定其他位置（2026-12-09，没有编辑仓库中的文件就通过了，1 次。更改 `sam build` 的输出位置时，传给 `sam deploy` 的模板的指定方式，没有确认）。
+
 4. 确认 SNS 订阅。点击发送到 `NotificationEmail` 的邮件中的确认链接。如果不点击，批准请求的邮件就不会送达，会停在等待批准的状态。
 
    ```bash
@@ -232,7 +241,7 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 
 | 名称 | 类别 | 类型与默认值 | 约束 | 查询方法 | 选择方法 | 决定者，以及需要一起决定的项目 |
 |---|---|---|---|---|---|---|
-| `AccessPointAlias` | 必须 | String，无 | AllowedPattern: `^[a-z0-9-]+-ext-s3alias$` | 控制台：在 FSx for ONTAP 的页面中，从“卷”打开对象 ONTAP 卷，选择“S3”后打开 Access Point（[Viewing access point details](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-details.html)，2026-12-08 查阅）。CLI：`aws fsx describe-s3-access-point-attachments --query "S3AccessPointAttachments[].{Name:Name,State:Lifecycle,Alias:S3AccessPoint.Alias,Arn:S3AccessPoint.ResourceARN,Volume:OntapConfiguration.VolumeId}"` | 这不是需要选择的值，而是把附加在归档源卷上的 Access Point 的别名（`<名称>-<随机字符>-ext-s3alias`）完整粘贴到末尾。条件有 3 个。`State` 为 `AVAILABLE`。网络源为 `Internet`。文件系统用户可以读取并删除对象文件（创建之后不能更改）。确认的命令和依据，在“选择依据与警告”的 `AccessPointAlias` 中 | 存储管理员。`AccessPointArn`（同一个 Access Point 的另一种写法）、`ArchiveBucketName`（同一区域） |
+| `AccessPointAlias` | 必须 | String，无 | AllowedPattern: `^[a-z0-9-]+-ext-s3alias$` | 控制台：在 FSx for ONTAP 的页面中，从“卷”打开对象 ONTAP 卷，选择“S3”后打开 Access Point（[Viewing access point details](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-details.html)，2026-12-08 查阅）。CLI：`aws fsx describe-s3-access-point-attachments --query "S3AccessPointAttachments[].{Name:Name,State:Lifecycle,Alias:S3AccessPoint.Alias,Arn:S3AccessPoint.ResourceARN,Volume:OntapConfiguration.VolumeId}"` | 这不是需要选择的值，而是把附加在归档源卷上的 Access Point 的别名（`<名称>-<随机字符>-ext-s3alias`）完整粘贴到末尾。条件有 3 个。`State` 为 `AVAILABLE`。网络源为 `Internet`。文件系统用户可以读取并删除对象文件（创建之后不能更改）。导入到 WINDOWS 用户的 Access Point 时，要把这个用户（或其所属的组）放入存放位置的父目录的 ACL（[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)）。确认的命令和依据，在“选择依据与警告”的 `AccessPointAlias` 中 | 存储管理员。`AccessPointArn`（同一个 Access Point 的另一种写法）、`ArchiveBucketName`（同一区域） |
 | `AccessPointArn` | 必须 | String，无 | AllowedPattern: `^arn:aws[a-z-]*:s3:[a-z0-9-]+:[0-9]{12}:accesspoint/[a-z0-9-]+$` | `AccessPointAlias` 一行的命令中的 `Arn`（`S3AccessPoint.ResourceARN`） | 同一个 Access Point 的 ARN（`arn:aws:s3:<区域>:<12 位>:accesspoint/<名称>`）。IAM 需要两种形式，如果只传别名，部署能通过，但执行时会被拒绝 | 存储管理员。`AccessPointAlias` |
 | `ArchiveBucketName` | 必须 | String，无 | AllowedPattern: `^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$` | 这不是需要查询的值，而是新取的名称。是否未被使用，用 `aws s3api head-bucket --bucket <名称>` 确认（返回 404，说明该名称未被使用。403 表示存在该名称的存储桶，而自己没有权限）。命名规则：[General purpose bucket naming rules](https://docs.aws.amazon.com/AmazonS3/latest/userguide/bucketnamingrules.html)（2026-12-08 查阅） | 这是由堆栈创建的新存储桶的名称（使用已有的名称，部署会失败）。名称在同一分区的所有账户、所有区域中唯一。由 3〜63 个小写字母、数字、句点和连字符构成，以 `-s3alias` 结尾的名称保留给 Access Point 的别名，不能使用。存储桶创建在与 Access Point 相同的区域。即使删除堆栈，存储桶也会保留（`DeletionPolicy: Retain`），因此请在确定组织的命名规则和保留期限之后再取名 | 基础设施管理员。`AccessPointArn`、`ArchivePrefix`、`SecondCopyBucketName`、`IngestSourceBucketName` |
 | `NotificationEmail` | 必须 | String，无 | AllowedPattern: `^[^@\s]+@[^@\s]+\.[^@\s]+$`；MaxLength 254 | 这不是需要查询的值。使用所有批准者都能收到的目标（邮件分发列表） | 这是接收批准请求和执行结果的目标。SNS 的邮件订阅在收件人点击确认链接之前不会生效，未经确认的订阅会在 48 小时后删除（[Amazon SNS email subscription setup](https://docs.aws.amazon.com/sns/latest/dg/sns-email-notifications.html)，2026-12-08 查阅）。堆栈创建的订阅只有 1 个。要发送给多个人时，在部署之后再添加订阅。如果用个人的地址，该人不在时，没有人会注意到批准请求 | 批准者所在的组织。`ApprovalTimeoutHours`、`ApprovalAlarmHours` |
@@ -286,7 +295,7 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 
 | 名称 | 类别 | 类型与默认值 | 约束 | 查询方法 | 选择方法 | 决定者，以及需要一起决定的项目 |
 |---|---|---|---|---|---|---|
-| `IngestSourceBucketName` | 有条件 | String，空（不创建导入） | AllowedPattern: `^$\|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$` | `aws s3api list-buckets --query "Buckets[].Name"`，区域用 `aws s3api get-bucket-location --bucket <名称>`，加密用 `aws s3api get-bucket-encryption --bucket <名称>` | 为空时，不创建导入的状态机。有值时，只允许对该 1 个存储桶进行读取和还原请求。对 Access Point 的 `CopyObject` 只限同一区域，因此源存储桶也在同一区域（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)，2026-12-08 查阅）。不能指定归档用存储桶（状态机会拒绝）。SSE-KMS 的存储桶，在部署之后要给导入的角色添加 `kms:Decrypt`。部署之后，要重新生成 Access Point 的策略，使其包含导入的角色 | 数据所有者和存储管理员。`ArchiveBucketName`（使用不同的存储桶）、Access Point 的策略（重新生成） |
+| `IngestSourceBucketName` | 有条件 | String，空（不创建导入） | AllowedPattern: `^$\|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$` | `aws s3api list-buckets --query "Buckets[].Name"`，区域用 `aws s3api get-bucket-location --bucket <名称>`，加密用 `aws s3api get-bucket-encryption --bucket <名称>` | 为空时，不创建导入的状态机。有值时，只允许对该 1 个存储桶进行读取和还原请求。对 Access Point 的 `CopyObject` 只限同一区域，因此源存储桶也在同一区域（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)，2026-12-08 查阅）。不能指定归档用存储桶（状态机会拒绝）。SSE-KMS 的存储桶，在部署之后要给导入的角色添加 `kms:Decrypt`。部署之后，要重新生成 Access Point 的策略，使其包含导入的角色。导入到 NTFS 样式的卷时，文件的所有者是 Access Point 的 WINDOWS 用户，ACL 继承自存放位置的父目录。源对象的 `file-owner` 等元数据不会反映到所有者和 ACL，`reapply.sh` 用于 NFS（在 NTFS 的卷上执行时的行为没有测量）。步骤和测量的结果，在[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)中 | 数据所有者和存储管理员。`ArchiveBucketName`（使用不同的存储桶）、Access Point 的策略（重新生成） |
 
 #### 组 8：ONTAP REST 与 Fargate 共用的网络（可选）
 
@@ -300,7 +309,7 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 | 名称 | 类别 | 类型与默认值 | 约束 | 查询方法 | 选择方法 | 决定者，以及需要一起决定的项目 |
 |---|---|---|---|---|---|---|
 | `OntapSecretArn` | 有条件 | String，空 | AllowedPattern: `^$\|^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$` | `aws secretsmanager describe-secret --secret-id <名称> --query ARN --output text`。使用包含末尾 `-XXXXXX` 的完整 ARN（[describe-secret](https://docs.aws.amazon.com/cli/latest/reference/secretsmanager/describe-secret.html)，2026-12-08 查阅） | 值是 JSON 的 `{"username": "...", "password": "..."}`。确认是用 ONTAP 文件系统整体的管理员 `fsxadmin` 进行的。只读的 REST 角色是否足够，没有测量。放入管理员用户时，请向批准者说明理由和范围。每个文件系统创建 1 个，并在标签（`FileSystemId`）中写明它属于哪个文件系统。不要重复发送认证失败的值。理由和传递密码的方法，见“选择依据与警告”的 `OntapSecretArn` | 存储管理员。`OntapManagementIp`、`VolumeUuid`、`VpcId` |
-| `OntapManagementIp` | 有条件 | String，空 | AllowedPattern: `^$\|^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$` | 控制台：文件系统详情的“Administration”选项卡中有管理端点的 DNS 名称和 IP 地址（[Using the NetApp ONTAP CLI](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/managing-resources-ontap-apps.html)，2026-12-08 查阅）。CLI：`aws fsx describe-file-systems --file-system-ids <fs-ID> --query "FileSystems[0].OntapConfiguration.Endpoints.Management.[IpAddresses[0],DNSName]"` | 这是文件系统的管理端点（不是 SVM 的）的 IPv4 地址或 DNS 名称。在附加到文件系统 ENI 的安全组中，允许来自 ONTAP REST 函数的安全组的 TCP 443（ONTAP REST API 使用 TCP 443。[Amazon VPC security groups](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/limit-access-security-groups.html)，2026-12-08 查阅）。堆栈创建的安全组的 ID，在输出 `OntapRestSecurityGroupId` 中 | 存储管理员。`OntapSecretArn`、`VolumeUuid`、`OntapVerifySsl` |
+| `OntapManagementIp` | 有条件 | String，空 | AllowedPattern: `^$\|^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$` | 控制台：文件系统详情的“Administration”选项卡中有管理端点的 DNS 名称和 IP 地址（[Using the NetApp ONTAP CLI](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/managing-resources-ontap-apps.html)，2026-12-08 查阅）。CLI：`aws fsx describe-file-systems --file-system-ids <fs-ID> --query "FileSystems[0].OntapConfiguration.Endpoints.Management.[IpAddresses[0],DNSName]"` | 这是文件系统的管理端点（不是 SVM 的）的 IPv4 地址或 DNS 名称。在附加到文件系统 ENI 的安全组中，允许来自 ONTAP REST 函数的安全组的 TCP 443（ONTAP REST API 使用 TCP 443。[Amazon VPC security groups](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/limit-access-security-groups.html)，2026-12-08 查阅）。堆栈创建的安全组的 ID，在输出 `OntapRestSecurityGroupId` 中。在 WINDOWS 用户的 Access Point 上，进行 ONTAP 的审计和 ACL 的回读的工作，也使用同一个管理端点，但与堆栈的函数是不同的工作（[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)） | 存储管理员。`OntapSecretArn`、`VolumeUuid`、`OntapVerifySsl` |
 | `VolumeUuid` | 有条件 | String，空 | AllowedPattern: `^$\|^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$` | `aws fsx describe-volumes --volume-ids <fsvol-ID> --query "Volumes[0].OntapConfiguration.UUID" --output text`。`fsvol-ID` 是 `AccessPointAlias` 一行的命令中的 `Volume`。在 VPC 内的主机上，也可以通过 ONTAP REST 获取：`GET /api/storage/volumes?name=<卷名>&fields=uuid`（参考：[NetApp ONTAP REST API Online Reference](https://library.netapp.com/ecmdocs/ECMLP2882307/html/index.html)） | 这是附加了 Access Point 的卷的 UUID。不是以 `fsvol-` 开头的 ID，而是 8-4-4-4-12 的十六进制。如果填入其他卷的 UUID，选择的结果会为空，原因很难看出来 | 存储管理员。`AccessPointAlias`、`OntapManagementIp` |
 | `OntapPathPrefix` | 有条件 | String，空 | 无 | 这不是需要查询的值 | 这是 Access Point 的根所对应的卷内路径。空表示卷的根，已确认的配置全部为空。非空的情况没有测量 | 存储管理员。`VolumeUuid` |
 | `OntapVerifySsl` | 有条件 | String，`false` | AllowedValues: true, false | AWS 的记载：ONTAP REST API 要么禁用 TLS 验证，要么信任 AWS 的 CA 证书包（`https://fsx-aws-certificates.s3.amazonaws.com/bundle-<区域>.pem`）（[Using the ONTAP REST API](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/managing-resources-ontap-apps.html#netapp-ontap-api)，2026-12-08 查阅） | 为 `false` 时，会通过不认证对端的连接发送 ONTAP 的凭据（路径在 VPC 内）。`true` 在当前的部署中不能使用（因为模板不会把证书传给函数）。保持 `false`，并收窄 `OntapRestSecurityGroup` 的出站目标和密钥的权限。正式环境选择哪一种，由组织的安全判断决定。`true` 不能使用的依据，见“选择依据与警告”的 `OntapVerifySsl` | 安全负责人。`OntapManagementIp` |
@@ -397,7 +406,7 @@ Access Point 的文件系统用户在创建之后不能更改。需要重新选�
 |---|---|---|
 | UNIX root | 可以读取、复制、删除所有者为 1234:5678、模式为 640 的文件 | 不会发生基于所有者和模式的拒绝。权限的边界只剩 AWS 一侧（IAM 和 Access Point 的策略） |
 | 非 root 的 UNIX 用户（`pcuser`、uid 65534，测量 1 次） | 自己所拥有的目录中的文件被删除了。在 root 所有的 755 目录中，副本创建成功，但 `DeleteObject` 为 `AccessDenied`，条目停留在 `DELETING`，结果为 `COMPLETED_WITH_ERRORS`，文件保留了下来 | 请选择可以写入对象目录的用户。无法删除的文件会保留 |
-| Windows 用户（NTFS 样式。未加入 AD 的 CIFS 服务器的本地用户，以及加入 AD 的 SVM 的域用户） | 3 个文件的归档、删除和 `Expedited` 的恢复都通过了 | 加入 AD 的 SVM 需要能够到达域控制器（[部署与运维的前提条件](#部署与运维的前提条件)的 8）。NTFS 的所有者和 ACL 不会恢复（[属性的重新设置](#属性的重新设置)） |
+| Windows 用户（NTFS 样式。未加入 AD 的 CIFS 服务器的本地用户，以及加入 AD 的 SVM 的域用户） | 3 个文件的归档、删除和 `Expedited` 的恢复都通过了 | 加入 AD 的 SVM 需要能够到达域控制器（[部署与运维的前提条件](#部署与运维的前提条件)的 8）。NTFS 的所有者和 ACL 不会恢复（[属性的重新设置](#属性的重新设置)）。导入时，事先在存放位置的父目录上设置 ACL，并包含 Access Point 的用户（[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)） |
 
 ### 网络的前提
 
@@ -584,7 +593,7 @@ Iceberg、Delta、Hive 格式的表的数据文件、使用中的数据库文件
 | `runId` | 必须 | | 台账的分类键。已使用的 `runId` 是输入错误 |
 | `sourceBucket` | 必须 | | 与 `IngestSourceBucketName` 相同的存储桶 |
 | `prefix` 或 `keys` | 二选一 | | 用于源存储桶清单的前缀，或者键的数组。以 `/` 结尾的键（文件夹标记）会被去除 |
-| `targetPrefix` | 可选 | 空 | Access Point 上的存放位置。键为 `<targetPrefix><原来的键>`（不削减 `prefix`） |
+| `targetPrefix` | 可选 | 空 | Access Point 上的存放位置。键为 `<targetPrefix><原来的键>`（不削减 `prefix`）。在 NTFS 样式的卷中，事先在这个存放位置的目录上设置 ACL，并包含 Access Point 的用户（[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)） |
 | `tier`、`days` | 可选 | `Bulk`、7 | S3 Glacier Flexible Retrieval 和 S3 Glacier Deep Archive 的还原。与恢复相同 |
 | `requireApproval` | 可选 | `true` | JSON 的布尔值。字符串 `"false"` 是输入错误 |
 | `requestedBy` | 需要批准且 `RequireSeparateApprover=true` 时必须 | | 启动者的主体 ARN（申报） |
@@ -619,8 +628,171 @@ aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
 | 情形 | 适用的手段 | 手段一侧的条件 |
 |---|---|---|
 | 仅此一次，1,000 个以下，希望留下批准和核对 | 本模式的导入 | 一个堆栈只能有一个源存储桶。键已存在时以 `EXISTS` 保留，不覆盖。即使源对象更新，第 2 次以后的执行也不会反映（不用于持续同步）。1,000 个文件的执行耗时，对于 1 KiB 的对象 1,000 个（S3 Standard，`ApprovalSigning=true`，包含批准的等待 13 秒），`MapConcurrency=1` 为 37 分 46 秒，4 为 10 分 7 秒（2026-12-08，各 1 次。其他对象大小和包含还原的情况没有测量。归档一侧，256 KiB 的文件 1,000 个，`MapConcurrency=1` 为 69 分 10 秒） |
+| 想对导入的文件应用 NTFS 的 ACL 和 ONTAP 的审计（NTFS 样式的卷） | 本模式的导入。事先在存放位置的父目录上设置 ACL | 不会继承源对象的权限和元数据。步骤和测量的结果，在[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)中 |
 | 需要持续同步、超过 1,000 个的迁移，或者完整继承元数据（包括 ACL） | 用于迁移和复制的 AWS 服务，或者 ONTAP 的功能 | 请在各自的文档中，确认对 FSx for ONTAP 的 S3 Access Points 的支持情况和可继承的元数据后再选择 |
 | 手工操作即可的少量文件 | 用 `aws s3 cp` 等直接复制 | 核对和批准的记录要自己保留 |
+
+### 对导入的文件应用权限与审计
+
+把存储桶的对象导入后，它们会成为卷中的文件，成为 NTFS 的 ACL 和 ONTAP 审计的对象。本节写明配合导入设置 ACL 和审计的步骤、期望的结果、失败时的判断方法，以及设计的指引。对象是 NTFS 安全样式的卷，以及文件系统用户为 WINDOWS 的 Access Point。本节是技术上的设计指引，不是对法律和法规符合性的判断。
+
+#### 导入要解决的需求与适合的手段
+
+确认日期是 2026-12-09。右列是针对同一需求的其他选项的条件，不表示手段的优劣。
+
+| 需求 | 本模式的导入所满足的部分 | 适合其他手段的条件 |
+|---|---|---|
+| 按部门划分可以查看导入文件的范围 | 导入的文件继承事先设置在存放位置的父目录上的 NTFS 的 ACL | 想只用 S3 API 为每个对象设置不同的权限。FSx for ONTAP 的 S3 Access Points 的兼容性表把 `PutObjectAcl` 列为不支持（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)）。适合使用 S3 的存储桶策略或标签进行控制 |
+| 以 AD 的组为单位，把存储桶的数据提供给 SMB（Windows）的使用者 | 在加入 AD 的 SVM 中，把 AD 的组放入父目录的 ACL | 需要超过 1,000 个的迁移或持续同步。AWS DataSync 从 S3 复制到 SMB 的位置时，会把所有者设为指定的用户，权限从存放位置的父目录继承（[Understanding how DataSync handles file and object metadata](https://docs.aws.amazon.com/datasync/latest/userguide/metadata-copied.html)） |
+| 在文件一侧的审计日志中留下谁在什么时候打开了文件 | 在设置了 SACL 的父目录之下，导入的文件的创建和读取会留在 ONTAP 的审计中 | 想按调用方的 IAM 主体或 IP 地址筛选。这些不会出现在 ONTAP 的审计中，因此适合使用 CloudTrail 的数据事件 |
+| 用快照、SnapMirror、备份、Autonomous Ransomware Protection（ARP）保护导入的数据 | 属于卷的功能，导入不会改变设置。本节的测量中没有设置 | 存储桶一侧的保护（版本控制、复制、生命周期）就足够。这些是存储桶的功能 |
+| 把存储桶的过往数据只一次性放入卷中 | 带有列表、批准和核对的记录，从 1 个存储桶导入 | 持续同步、超过 1,000 个的迁移、完整继承元数据。“导入的使用区分”的表的第 3 行 |
+| 保持存储桶为正本，以 NFS 或 SMB 的文件读取 | 不适用。导入会创建副本，因此数据会同时留在存储桶和卷这 2 处 | Amazon S3 Files 把 POSIX 的所有者和权限保存在对象的用户定义元数据中（[POSIX permissions in S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-posix-permissions.html)）。AWS Storage Gateway 的 S3 File Gateway 最多保存 10 个 SMB 的 ACL 条目，不处理 SACL（[Using Windows ACLs to limit SMB file share access](https://docs.aws.amazon.com/filegateway/latest/files3/smb-acl.html)） |
+
+#### 前提
+
+- 卷是 NTFS 安全样式，Access Point 的文件系统用户是 WINDOWS。UNIX 样式的卷和 UNIX 用户的权限，由模式位或 NFSv4 的 ACL 判定（[Managing access point access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/s3-ap-manage-access-fsxn.html)）。UNIX 样式下的 ACL 和审计，本节没有测量（理由：范围外。限定为 NTFS）
+- SVM 的 CIFS 服务器是工作组或加入 AD 中的某一种。有下表的区别
+- 有 1 台 Windows 客户端，用于通过 SMB 设置 ACL，并确认允许和拒绝。测量中通过 SSM 会话操作了 Windows Server 2022（t3.large）
+- 有可以通过 HTTPS 到达 ONTAP 管理端点的位置（文件系统的 VPC 内），并有文件系统管理员的凭据。用于审计的设置和 ACL 的回读。这项工作与堆栈的 `OntapSecretArn` 不同，不能成为把管理员的凭据放入堆栈的密钥中的理由
+
+| 项目 | 工作组的 CIFS 服务器（本地用户） | 加入 AD 的 SVM（域用户） |
+|---|---|---|
+| Access Point 的 WINDOWS 用户的写法 | `<CIFS 服务器名>\<用户名>` | `<域>\<用户名>` |
+| 导入的文件的所有者的显示 | `<CIFS 服务器名>\<用户名>`，组为 `<CIFS 服务器名>\None` | `<域>\<用户名>`，组为 `Domain Users` |
+| 向 ACL 添加用户或组 | Windows 客户端的 `icacls /grant` 和 `Set-Acl`，5 种方式都因转换错误而失败。把 SID 直接传给 .NET 的 `SetAccessControl` 就通过了 | 向 `icacls` 传入域的组名就通过了 |
+| 以部门为单位的权限 | 只测量了把本地用户逐个放入 ACL 的情况。没有测量本地组 | 把 AD 的组（测量中为 GrpA、GrpB）放入了 ACL |
+| ONTAP 审计的 `SubjectUserName`（S3 的路径） | `Not Present`（只有 SID） | `Not Present`（只有 SID） |
+| ONTAP 审计的 `SubjectUserName`（SMB 的路径） | 可以解析 | 可以解析 |
+| 域控制器的可达性 | 不需要 | 需要。不能到达时为 `InvalidBucketState`（[部署与运维的前提条件](#部署与运维的前提条件)的 8） |
+
+#### ACL 与审计的设置步骤
+
+这是测量中使用的命令。`<...>` 请替换为自己环境的值，示例的域 `EXAMPLE` 和 SVM 的名称也请替换。
+
+1. 创建 WINDOWS 用户的 Access Point（如果已有用于导入的则不需要）。文件系统用户在创建之后不能更改。在同一个卷上可以创建第 2 个 Access Point。
+
+   ```bash
+   echo '{"VolumeId": "<fsvol-ID>", "FileSystemIdentity": {"Type": "WINDOWS", "WindowsUser": {"Name": "EXAMPLE\\<用户名>"}}}' > ap-config.json
+   aws fsx create-and-attach-s3-access-point --name <Access Point 的名称> --type ONTAP --ontap-configuration file://ap-config.json
+   aws fsx describe-s3-access-point-attachments --names <Access Point 的名称> --query 'S3AccessPointAttachments[0].[Lifecycle,S3AccessPoint.Alias]'
+   ```
+
+   `Lifecycle` 变为 `AVAILABLE` 之后，把别名用于 `AccessPointAlias`。
+
+2. 通过 SMB 创建存放位置的父目录，并事先设置 ACL。**把 Access Point 的用户（或包含该用户的组）放入这个 ACL。** 不放入的话，导入会以 `AccessDenied` 结束，什么都不会创建。
+
+   在加入 AD 的 SVM 中，向 `icacls` 传入组名。用于管理的用户也要放入 ACL。不放入的话，该用户将无法列出父目录之下的内容。
+
+   ```powershell
+   net use \\<SVM 的 DNS 名称>\<共享名> * /user:EXAMPLE\<管理用户>
+   mkdir \\<SVM 的 DNS 名称>\<共享名>\<父目录>
+   icacls \\<SVM 的 DNS 名称>\<共享名>\<父目录> /inheritance:r /grant:r "EXAMPLE\GrpA:(OI)(CI)M" "NT AUTHORITY\SYSTEM:(OI)(CI)F" "BUILTIN\Administrators:(OI)(CI)F"
+   ```
+
+   在工作组中，`icacls` 和 `Set-Acl` 因本地用户的转换错误而失败，因此在 Windows PowerShell 5.1 中，只根据 SID 写入 DACL。本地用户的 SID，用 ONTAP REST 的 `/api/protocols/cifs/local-users` 读取。用 `SetAccessRuleProtection` 停止继承之后，立即添加 ACE。
+
+   ```powershell
+   $di  = New-Object System.IO.DirectoryInfo '\\<SVM 的 DNS 名称>\<共享名>\<父目录>'
+   $sec = $di.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access)
+   $sec.SetAccessRuleProtection($true, $false)
+   foreach ($r in @($sec.Access)) { [void]$sec.RemoveAccessRuleSpecific($r) }
+   foreach ($g in @(@('<Access Point 的用户的 SID>', 'Modify'), @('S-1-5-32-544', 'FullControl'))) {
+     $sid = New-Object System.Security.Principal.SecurityIdentifier($g[0])
+     $sec.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, $g[1], 'ContainerInherit,ObjectInherit', 'None', 'Allow')))
+   }
+   $di.SetAccessControl($sec)
+   ```
+
+3. 执行导入。无论是直接调用 `CopyObject`，还是向 `ingest` 状态机传入 `targetPrefix`，存放位置的键都设为 `<父目录>/...`。
+
+   ```bash
+   aws s3api copy-object --bucket <AccessPointAlias> --key <父目录>/<键> --copy-source <源存储桶>/<键>
+   ```
+
+   在状态机中，在输入里放入 `"targetPrefix": "<父目录>/"`。存放位置是 `<targetPrefix><原来的键>`。
+
+4. 通过 SMB，确认被允许的用户和未被允许的用户能否打开同一个文件。**2 个用户的连接，要用不同的服务器名称来建立。** 用同一个服务器名称更换凭据，会沿用之前的连接。每次连接都要确认退出代码。
+
+   ```powershell
+   net use * /delete /y
+   net use \\<SVM 的 DNS 名称>\<共享名> * /user:EXAMPLE\<允许的用户>
+   net use \\<SVM 的 IP 地址>\<共享名> * /user:EXAMPLE\<不允许的用户>
+   Get-Content \\<SVM 的 DNS 名称>\<共享名>\<父目录>\<键>
+   Get-Content \\<SVM 的 IP 地址>\<共享名>\<父目录>\<键>
+   ```
+
+5. 启用 ONTAP 的审计，并在父目录上设置 SACL。日志的存放位置，是用 FSx 的 API 创建的另一个卷（测量中为 5 GiB，junction path 为 `/audit_logs`）。下面的请求体是根据回读的设置组装的，实际测量中发送的请求体的全文没有保留。
+
+   ```bash
+   curl -sk --user fsxadmin -X POST "https://<管理端点>/api/protocols/audit" \
+     -H 'Content-Type: application/json' \
+     -d '{"svm": {"name": "<SVM 名称>"}, "enabled": true, "log_path": "/audit_logs", "log": {"format": "xml"}, "events": {"file_operations": true, "cifs_logon_logoff": true}}'
+   curl -sk --user fsxadmin "https://<管理端点>/api/protocols/audit?svm.name=<SVM 名称>&fields=*"
+   ```
+
+   回读时确认 `enabled`、`events.file_operations`、`log_path`。在 `events` 中放入 `authorization_policy_change` 时，被以 `Unexpected argument` 拒绝。
+
+   在父目录上设置的 SACL，是以 `ContainerInherit` 和 `ObjectInherit` 设置针对 Everyone 的成功审计（读取和写入）。测量中，工作组通过 SMB 写入 SACL，加入 AD 的则通过 ONTAP REST 设置。通过 SMB 写入的用户，要事先授予 `SeSecurityPrivilege`。
+
+   ```bash
+   curl -sk --user fsxadmin -X POST "https://<管理端点>/api/protocols/cifs/users-and-groups/privileges" \
+     -H 'Content-Type: application/json' \
+     -d '{"svm": {"name": "<SVM 名称>"}, "name": "<CIFS 服务器名>\\<用户名>", "privileges": ["sesecurityprivilege"]}'
+   ```
+
+   SACL 的回读，用 `/api/protocols/file-security/permissions/<SVM 的 UUID>/<对以 junction path 开头的路径做 URL 编码后的值>`。用 ONTAP 的 CLI（`vserver security file-directory ntfs sacl`）设置的方法，没有测量。
+
+6. 在 CloudTrail 中，启用 Access Point 的数据事件。下面的命令是根据 CloudTrail 文档中 `resources.type` 的值（`AWS::S3::AccessPoint`）组装的，本次测量中没有执行。测量中使用了以全部 Access Point 为对象的现有 trail，以及以名称以固定前缀开头的 Access Point 为对象的 trail。
+
+   ```bash
+   aws cloudtrail put-event-selectors --trail-name <trail 的名称> \
+     --advanced-event-selectors '[{"Name": "Access Point data events", "FieldSelectors": [{"Field": "eventCategory", "Equals": ["Data"]}, {"Field": "resources.type", "Equals": ["AWS::S3::AccessPoint"]}]}]'
+   ```
+
+7. 读取 ONTAP 的审计文件和 CloudTrail 的日志，按键和时间进行比对。ONTAP 的日志，在关闭文件的操作（相当于 ONTAP 的 `rotate-log` 的操作）之后才能读取。CloudTrail 的数据事件，从投递目标的 S3 的日志文件中读取。
+
+#### 期望的结果
+
+条件：ONTAP 9.19.1P4D3，2026-12-09 UTC，ap-northeast-1，第 1 代 `SINGLE_AZ_1`（1,024 GiB，128 MBps），NTFS 样式的卷。工作组的 SVM 和加入 AD 的 SVM 是不同的文件系统。每个项目 3 次以上（状态机的完整执行，以及域控制器的不可达，为 1 次）。次数和各环境的结果，在[权限与审计的确认结果](#权限与审计的确认结果)中。
+
+| 确认的项目 | 期望的结果 |
+|---|---|
+| 导入的文件的所有者和 ACL | 所有者是 Access Point 的 WINDOWS 用户。ACL 继承自父目录。与 `PutObject` 相同。隐式创建的目录也相同 |
+| 父目录的 ACL 中没有 Access Point 的用户 | `CopyObject` 以 `AccessDenied` 结束，文件和目录都不会创建 |
+| SMB 的允许和拒绝 | 被允许的用户可以读取和追加，未被允许的用户的读取、追加、列出被拒绝 |
+| ONTAP 的审计（S3 的路径） | 在有 SACL 的父目录之下，`CopyObject` 为 4656（Create Object），`Source=HTTP`，用户只有 SID（名称为 `Not Present`）。`GetObject` 为 4663（Read Object）。没有区分 `CopyObject` 和 `PutObject` 的字段。没有 SACL 的父目录之下为 0 条 |
+| ONTAP 的审计（SMB 的路径） | `Source=CIFS`，用户名可以解析 |
+| CloudTrail 的数据事件 | 可以读到 `CopyObject` 的调用方（`userIdentity`）、存放位置的键、复制源的存储桶和键（`x-amz-copy-source`）。不会出现文件系统一侧的用户 |
+| 带有 POSIX 元数据（`file-owner` 等）的对象 | 不会出错，也不会反映到所有者、ACL、更新时间。`HeadObject` 返回传入的值 |
+
+#### 失败时的判断方法
+
+| 症状 | 确认的内容 | 判断方法与处理 |
+|---|---|---|
+| `CopyObject` 为 `AccessDenied`，存放位置什么都没有创建 | 在父目录的 ACL 不包含 Access Point 的用户的配置下，工作组 6/6、加入 AD 7/7 被拒绝 | 用 `icacls` 或 ONTAP REST 读取父目录的 DACL，确认 Access Point 的用户或其组的 ACE。添加之后重新导入 |
+| 对 Access Point 的操作为 `InvalidBucketState`（加入 AD） | 在删除了域控制器的安全组的全部入站规则的 1 次测量中，从 65 秒之后起 `CopyObject` 和 `PutObject` 失败 | 恢复通往域控制器的路径（安全组）。`HeadBucket` 成功不能作为可达的证据。恢复规则之后，失败仍间歇性地持续到约 18 分钟（观测到 1 次） |
+| `icacls /grant` 或 `Set-Acl` 报 “No mapping between account names and security IDs”“Some or all identity references could not be translated”（工作组） | 认为是客户端无法转换本地用户的 SID（未确认）。直接写入 SID 也相同 | 用步骤 2 的 .NET 的 `SetAccessControl`，只写入 DACL |
+| `icacls /inheritance:r` 之后，所有者也不能创建子项 | 在 3 个父目录上重现 | 在停止继承的同一个操作中，添加自己的 ACE |
+| 未被允许的用户的读取看起来成功了 | 沿用了与同一个服务器名称之前的连接，或者没有查看连接的失败（1 次） | 执行 `net use * /delete /y` 之后，用 DNS 名称和 IP 地址区分服务器，确认连接的退出代码后重新测量 |
+| 用于管理的用户既不能列出父目录，也不能执行 `icacls`（加入 AD） | 没有放入父目录的 ACL 的目录管理员用户不是 Domain Admins 的成员，也没有被当作 SVM 的存储管理员 | 用于管理的用户也要放入父目录的 ACL |
+| SMB 的列出不是拒绝，而是“意外的网络错误”（加入 AD） | 未被允许的用户的 3 次列出中有 1 次 | 原因没有确认。与拒绝一样，读取父目录的 ACL 来确认 |
+| ONTAP 的审计中没有记录 | 没有 SACL 的父目录之下为 0 条。日志在关闭之前不能读取 | 回读父目录是否有 SACL、审计是否为 `enabled`，关闭日志之后再读取 |
+
+#### 设计的指引
+
+| 想知道的内容 | 查看的位置 | 该记录中不会出现的内容 |
+|---|---|---|
+| 哪个 IAM 主体，从哪个存储桶的哪个键，复制到了哪个键 | CloudTrail 的数据事件（`userIdentity`、`x-amz-copy-source`、`key`） | 文件系统一侧的用户（包括 SID） |
+| 哪个文件标识（SID）创建并读取了哪个路径 | ONTAP 的审计（`Source=HTTP`）。只限有 SACL 的父目录之下 | IAM 主体、调用方的 IP 地址（`SubjectIP` 是 AWS 一侧的地址）、是复制这件事、复制源的读取 |
+| 谁通过 SMB 打开了文件 | ONTAP 的审计（`Source=CIFS`） | S3 路径的操作 |
+
+- 审计由 2 种记录分担不同的作用，因此按键和时间进行比对。CloudTrail 的日志文件，在事件之后 9〜457 秒放置到 S3 中（工作组为 9〜301 秒的 36 条，加入 AD 为 10〜457 秒的 122 条）。ONTAP 的日志在关闭之前不能读取。每执行 1 次 `CopyObject`，会附带 1 条复制源读取的 `GetObject`（`AWS Internal`）的记录，因此统计条数时要排除
+- FSx for ONTAP 的 S3 Access Points 的兼容性表把 `PutObjectAcl` 列为不支持（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)），因此导入的文件的 ACL，只由继承自存放位置的父目录来决定。在导入之前，先在父目录上设置 ACL。导入之后更改父目录的 ACL 时，对已导入的文件的反映，没有测量（理由：范围外）
+- 导入的文件和隐式创建的目录的所有者，始终是 Access Point 的用户。执行导入的人不会出现在所有者中，因此用 CloudTrail 追踪。按部门的查看权限，是把查看的组放入父目录的 ACL，而对 Access Point 的用户只授予导入所需的范围。测量的是修改（Modify）权限，是否可以用更小的权限导入，没有测量（理由：时间）
+- POSIX 元数据（`file-owner`、`file-group`、`file-permissions`、`file-mtime`），在 NTFS 的卷中不会反映到所有者、ACL、更新时间。`HeadObject` 的响应是传入的元数据，不是文件实际的所有者，因此不用于权限的确认。`reapply.sh` 是在 NFS 上恢复 POSIX 的属性，不会恢复 NTFS 的 ACL 和所有者（[属性的重新设置](#属性的重新设置)）
+- 启用了 ONTAP 审计的卷和日志用的卷，在撤除之前要先删除审计的设置。审计的设置残留时，日志用的卷的删除无法完成，SVM 的删除以 `BadRequest` 停止（[故障时的处理](#故障时的处理)）
+- 快照、SnapMirror、ARP 是导入目标的卷的设置。本节的测量中没有设置。快照和 SnapMirror 在本模式中的行为，在“在实际环境的运行中确认的行为”中
 
 ## 批准操作
 
@@ -877,7 +1049,7 @@ aws ecr describe-images --repository-name <仓库> --image-ids imageTag=<tag> \
 | 5 | `delete` 和 `restore` 函数持有 `s3:ListBucket`。没有该权限的主体，对不存在的键执行 `HeadObject` 时返回的是 403 而不是 404 | 删除之后的重试和 `reconcile` 会因 403 而失败 | 在 IAM 和 Access Point 的策略中都允许 `s3:ListBucket` |
 | 6 | CloudWatch 告警可以发布到用 KMS 加密的主题。密钥策略和主题策略中都需要允许 `cloudwatch.amazonaws.com` | 告警的通知以 `CloudWatch Alarms is not authorized to perform: SNS:Publish` 失败 | 在密钥和主题两者的策略中都放置语句 |
 | 7 | 状态机的角色持有 `ecs:runTask.sync` 状态所需的 `events:PutRule` 等。即使不使用 Fargate（`FargateImageUri` 为空），定义中也有这个状态，所以创建时会被检查 | 部署以 `is not authorized to create managed-rule` 失败 | 把权限放在 `UseFargate` 的条件之外 |
-| 8 | 在加入 Active Directory 的 SVM 的 Access Point 中，数据操作需要能到达 AD 的域控制器 | 不能到达域控制器时，大约 3〜5 分钟之后，对 Access Point 的 `ListObjectsV2`、`GetObject`、`PutObject` 不会是 `AccessDenied`，而会以 `InvalidBucketState`（"The request is not valid for the current state of the bucket"）失败，`HeadBucket` 则交替返回成功和 `409 Conflict`（ONTAP 9.19.1P4D1，观测到 2 次）。恢复规则之后，在 5 分钟之内恢复 | 本模式没有专门的处理。保持通往域控制器的路径（安全组）。`HeadBucket` 成功不能作为可到达的证据 |
+| 8 | 在加入 Active Directory 的 SVM 的 Access Point 中，数据操作需要能到达 AD 的域控制器 | 不能到达域控制器时，大约 3〜5 分钟之后，对 Access Point 的 `ListObjectsV2`、`GetObject`、`PutObject` 不会是 `AccessDenied`，而会以 `InvalidBucketState`（"The request is not valid for the current state of the bucket"）失败，`HeadBucket` 则交替返回成功和 `409 Conflict`（ONTAP 9.19.1P4D1，观测到 2 次）。恢复规则之后，在 5 分钟之内恢复。在另一个文件系统（ONTAP 9.19.1P4D3，2026-12-09，1 次）中，失败的开始是在删除规则的 65 秒之后，恢复规则之后，`CopyObject` 和 `PutObject` 的失败也间歇性地持续到约 18 分钟 | 本模式没有专门的处理。保持通往域控制器的路径（安全组）。`HeadBucket` 成功不能作为可到达的证据 |
 
 ### 上线前确认项目
 
@@ -896,6 +1068,9 @@ aws ecr describe-images --repository-name <仓库> --image-ids imageTag=<tag> \
 | 对 ONTAP 管理端点的入站许可 | 用 `aws cloudformation describe-stack-resources --stack-name <stack> --logical-resource-id OntapRestSecurityGroup --query 'StackResources[0].PhysicalResourceId'` 获取 ID，并确认 FSx for ONTAP 网络接口的安全组的入站规则中，有来自该 ID 的 443 | 存在入站规则。`selection=ATIME` 的 dry run（`maxFiles` 为 1）可以通过 | 添加规则。在因超时而失败期间，不要继续重新执行（不要增加 ONTAP 一侧认证失败的次数） |
 | 网络路径 | 按照[网络的前提](#网络的前提)，确认 `ontap_rest` 和 Fargate 可以到达的目标。没有把 `ontap_rest` 放在公有子网中 | 把 `maxFiles` 设为 1 的 `selection=ATIME` 的 dry run，以及包含 1 个超过 5 GiB 的文件的 dry run 可以通过 | 添加路径（NAT 或 VPC 终端节点）。公有子网中的 Lambda 无法访问外部 |
 | 归档用存储桶的版本控制 | `aws s3api get-bucket-versioning --bucket <ArchiveBucketName>` | `EnableArchiveVersioning=true` 时为 `Enabled`，`false`（默认）时为 `Suspended`（2026-12-08，`false` 时 1 次）。在 `Suspended` 的存储桶中，`DeleteObject` 会加上不保留前一个版本的 `null` 的删除标记 | 希望能从覆盖和删除中恢复签名记录和副本时，设为 `EnableArchiveVersioning=true` 并更新 |
+| 导入目标的父目录的 ACL（NTFS 样式） | 在 Windows 中用 `icacls \\<SVM 的 DNS 名称>\<共享名>\<父目录>`，或读取 ONTAP REST 的 `/api/protocols/file-security/permissions/<SVM 的 UUID>/<URL 编码后的路径>` | Access Point 的用户（或其所属的组）有带继承（`(OI)(CI)`）的修改权限的 ACE。导入的文件的所有者是 Access Point 的用户，ACL 继承自父目录（ONTAP 9.19.1P4D3，2026-12-09，工作组和加入 AD，各 3 次以上） | 导入以 `AccessDenied` 结束且什么都没有创建时，把 Access Point 的用户添加到父目录的 ACL。在工作组中 `icacls /grant` 因转换错误而失败时，直接传入 SID 来写入 DACL（[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)） |
+| ONTAP 的审计（NTFS 样式） | `curl -sk --user fsxadmin "https://<管理端点>/api/protocols/audit?svm.name=<SVM 名称>&fields=*"`，以及用 ONTAP REST 读取父目录的 SACL | `enabled` 为 `true`，`events.file_operations` 为 `true`，`log_path` 在 junction path 上的日志用卷中。在有 SACL 的父目录之下，`CopyObject` 以 4656（Create Object）、`Source=HTTP`、只有 SID 来记录。没有 SACL 的父目录之下为 0 条（ONTAP 9.19.1P4D3，2026-12-09，各 3 次以上） | 没有记录时，确认父目录的 SACL、审计的 `enabled`、是否关闭了日志。日志用的卷要另外创建（[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)） |
+| CloudTrail 的数据事件（导入的调用方的记录） | 用 `aws cloudtrail get-event-selectors --trail-name <trail 的名称>` 确认 `AWS::S3::AccessPoint` 是否在对象之内 | 投递目标的 S3 的日志中，留有 `CopyObject` 的 `userIdentity`、存放位置的键、`x-amz-copy-source`。从事件到日志文件放置的延迟，最长 457 秒（122 条，加入 AD），最长 301 秒（36 条，工作组）。文件系统一侧的用户不会出现 | 默认不记录。在导入之前启用。在延迟期间，即使看不到记录，也不一定是导入失败 |
 
 #### 批准、删除、恢复
 
@@ -940,6 +1115,7 @@ aws ecr describe-images --repository-name <仓库> --image-ids imageTag=<tag> \
 | 撤除前的保存 | 公钥（[签名密钥的保存](#签名密钥的保存)）、台账的导出、`manifests/` 的副本、Step Functions 执行历史的导出（结束 90 天之后无法获取） | 导出的文件在堆栈之外 | 保存之后再执行 `aws cloudformation delete-stack` |
 | Lambda 运行时的期限 | `python3.13` 的预定废弃日期是 2029-06-30（[AWS 的记载](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html)，2026-12-08 确认。这是预定日期，可能变化） | 在期限的 6 个月之前，有更新的计划 | 把 `template.yaml` 的 `Runtime` 换成新的版本，并通过 `tests/` 和 dry run |
 | 文件系统的维护时间 | `aws fsx describe-file-systems --query 'FileSystems[].[FileSystemId,OntapConfiguration.WeeklyMaintenanceStartTime]'` | 与执行的时间段不重叠（重叠时的行为未测量。理由：无法有意触发） | 错开时间段 |
+| 启用了 ONTAP 审计的卷的撤除 | 撤除之前，用 `curl -sk --user fsxadmin -X DELETE "https://<管理端点>/api/protocols/audit/<SVM 的 UUID>"` 删除审计的设置，用 `GET /api/protocols/audit?svm.name=<SVM 名称>` 确认为空 | 审计的设置消失，可以删除日志用的卷和 SVM（ONTAP 9.19.1P4D3，2026-12-09，1 次） | 设置残留时，日志用的卷的删除等了 30 分钟也没有完成（`Cannot delete the volume because it is configured to hold audit logs`），SVM 的删除以 `BadRequest` 停止。删除之后立即返回“Final consolidation is in progress”的 500，第 2 次成功 |
 
 ### 故障时的处理
 
@@ -962,7 +1138,9 @@ aws ecr describe-images --repository-name <仓库> --image-ids imageTag=<tag> \
 | 台账的损坏或丢失 | `aws dynamodb describe-continuous-backups --table-name <stack>-ledger --query 'ContinuousBackupsDescription.PointInTimeRecoveryDescription'` | `ENABLED`，以及可以还原的范围（`EarliestRestorableDateTime`、`LatestRestorableDateTime`）。可以还原的期间，在不指定 `RecoveryPeriodInDays` 时，默认为最近 35 天。模板没有指定（[Point-in-time backups for DynamoDB](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Point-in-time-recovery.html)，2026-12-08 确认） | 用 `aws dynamodb restore-table-to-point-in-time` 还原到新名称的表中。写回原来的表，按照台账还原演练中决定的步骤进行。还原期间，不要开始新的执行 |
 | 无法到达 ONTAP REST，认证失败 | `/aws/lambda/<stack>-ontap-rest` 的日志、`OntapRestSecurityGroup` 的出站，以及 FSx for ONTAP 一侧的入站 | 因超时而失败时，原因是从 `ontap_rest` 函数到 ONTAP 管理端点的网络路径（安全组、子网的路由）。认证失败时，是密钥的值与 ONTAP 管理用户的密码不同 | 不要重复认证失败（ONTAP 的管理用户有因认证失败的反复发生而被锁定的设置。次数请在 ONTAP 的文档中确认）。修正值之后，把 `maxFiles` 设为 1 重新执行 |
 | Fargate 的任务不结束，或者失败 | `aws ecs list-tasks --cluster <stack>-archive --desired-status RUNNING`、`/ecs/<stack>-archive-task` 的日志 | 任务超过 `FargateTimeoutSeconds`（默认 7,200 秒）时，会以 `States.Timeout` 停止，重试 1 次之后，该条目变为 `FAILED` | 确认镜像的获取（ECR）、网络路径和内存不足（日志）。修复之后，用新的 `runId` 重新执行 |
-| 对 Access Point 的操作以 `InvalidBucketState` 失败（加入 AD 的 SVM） | [部署与运维的前提条件](#部署与运维的前提条件)的 8 | 缺少到域控制器的可达性（实测的症状） | 恢复安全组的规则。`HeadBucket` 成功不能作为可到达的证据 |
+| 对 Access Point 的操作以 `InvalidBucketState` 失败（加入 AD 的 SVM） | [部署与运维的前提条件](#部署与运维的前提条件)的 8 | 缺少到域控制器的可达性（实测的症状。在另一个环境的 1 次测量中，开始于 65 秒之后，恢复规则之后的失败持续到约 18 分钟） | 恢复安全组的规则。`HeadBucket` 成功不能作为可到达的证据 |
+| 导入以 `AccessDenied` 结束，存放位置什么都没有创建（NTFS 样式） | 用 `icacls` 或 ONTAP REST 读取存放位置的父目录的 ACL。CloudTrail 的 `CopyObject` 的 `errorCode` | 父目录的 ACL 中，既没有 Access Point 的用户，也没有其所属的组（工作组 6/6、加入 AD 7/7 被拒绝）。隐式创建的目录也不会创建 | 把 Access Point 的用户（或其所属的组）以修改权限添加到父目录的 ACL，然后重新导入。步骤见 [对导入的文件应用权限与审计](#对导入的文件应用权限与审计) |
+| ONTAP 的审计中没有导入的记录（NTFS 样式） | 回读审计的设置（`enabled`、`events.file_operations`、`log_path`），读取父目录的 SACL。关闭日志之后，读取日志文件 | 没有 SACL 的父目录之下为 0 条。S3 的路径以 `Source=HTTP`、只有 SID 来记录，`CopyObject` 和 `PutObject` 以相同的形式记录 | 在父目录上设置 SACL。调用方的 IAM 主体，用 CloudTrail 的数据事件确认 |
 | 证据的保全（事故之后） | 台账的查询结果、`manifests/` 的副本、`aws stepfunctions get-execution-history` 的导出、`aws cloudwatch describe-alarm-history --alarm-name <告警名称> --history-item-type StateUpdate`、函数的日志 | 导出的文件在堆栈之外。Step Functions 的历史在结束 90 天之后、告警的历史在 30 天之后无法获取 | 在删除堆栈或更改日志保留期限之前进行 |
 
 ### 中断的删除的修复
@@ -1011,7 +1189,7 @@ MOUNT_ROOT=/mnt/<volume> sh reapply.sh
 脚本只包含 `chown`、`chmod` 和 `touch -d`，台账的值要按严格的格式检查，键用 shell 的引号处理为 1 个词。不符合格式的值会变成注释，不会被执行。因为没有试过通过 ONTAP REST API 设置所有者、组、模式和修改时间，所以这条路径没有包含在内。
 
 - 执行之前，确认适用于该主机的导出策略规则的 `superuser`。ONTAP 导出策略规则的 `-superuser` 的默认值是 `none`，为 `none` 时 uid 0 的请求会被映射为匿名用户，`chown` 会失败（[vserver export-policy rule create](https://docs.netapp.com/us-en/ontap-cli/vserver-export-policy-rule-create.html)，2026-12-08 确认）。通过 SSH 连接到 SVM 的管理端点，执行 `vserver export-policy rule show -policyname <策略名称> -fields clientmatch,rorule,rwrule,superuser`。已确认环境的导出策略的值，没有记录
-- 在 NTFS 样式的卷中，原来的 ACL 和所有者不会恢复。`reapply.sh` 只处理 POSIX 的 uid、gid、mode 和 mtime。把 Windows 用户作为 Access Point 的用户时，恢复的文件的所有者是该用户，ACL 是继承来的 1 行（Everyone，完全控制）（通过 `PutObject` 测量。ONTAP 9.19.1P4D1，2026-11-30，Playbook 的[笔记](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-access-points-write-read-over-nfs-versions.md)）。没有通过 `CopyObject` 恢复之后读取 ACL 的记录。如果原来的访问权限是迁移的要求，恢复之后还需要另外重新设置 ACL
+- 在 NTFS 样式的卷中，原来的 ACL 和所有者不会恢复。`reapply.sh` 只处理 POSIX 的 uid、gid、mode 和 mtime。把 Windows 用户作为 Access Point 的用户时，恢复的文件的所有者是该用户，ACL 是继承来的 1 行（Everyone，完全控制）（通过 `PutObject` 测量。ONTAP 9.19.1P4D1，2026-11-30，Playbook 的[笔记](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/s3-access-points-write-read-over-nfs-versions.md)）。导入的 `CopyObject` 中，所有者是 Access Point 的用户，ACL 继承自存放位置的父目录（ONTAP 9.19.1P4D3，2026-12-09，工作组和加入 AD，各 3 次以上。[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)）。没有通过恢复的状态机的 `CopyObject` 读取 ACL 的记录。如果原来的访问权限是迁移的要求，恢复之后还需要另外重新设置 ACL
 - 在恢复之前，曾经查询过一次该文件的名称并得到“不存在”结果的 NFS 客户端，在恢复之后约 30 秒内，可能仍然看不到该文件（NFSv3、v4.0、v4.1 的默认挂载中为 29.6〜29.9 秒，各 5 次。Playbook 的笔记）
 
 ### 更新、撤除、重建
@@ -1210,15 +1388,15 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 - 导入中没有测量的内容。理由的分类：技术上困难，或者不在这次确认的范围内。SSE-KMS 的源存储桶，在 S3 Glacier Deep Archive 上使用 `Standard`、`Bulk` 导入。S3 Glacier Flexible Retrieval 的 `Standard` 还原完成之后的复制（测量了还原完成之前的时间，复制被签名确认拒绝），以及超过批准有效期的自然等待下的 `APPROVAL_EXPIRED`。2026-12-07 的确认中没有测量的下面 4 项，已在 2026-12-08 测量（“变更后版本的实际环境确认”）。复制的内容与源不同时的 `INGEST_MISMATCH`（并行运行改写复制目标 Access Point 的键的处理来重现）、1,000 个文件的执行和 `MapConcurrency` 的更改、对导入批准记录执行 `tools/verify_approval_chain.py` 的验证、`ApprovalSigning=false` 时的导入
 - 在不覆盖的确认与写入之间，仍留有空窗。因为 FSx for ONTAP 的 S3 Access Points 不支持条件写入（FSx for ONTAP User Guide 的“Access point compatibility”的 Limitations，2026-12-08 确认），所以在确认之后、写入完成之前，如果创建了同名的文件，就会被覆盖。空窗在阈值（默认 5 GiB）以下的文件中，是从确认到 `CopyObject` 完成为止。对于超过的文件，是从 Fargate 任务的确认到分段复制完成为止。空窗的长度没有测量。在恢复之前先创建卷的快照，就可以从快照恢复被覆盖之前的内容
 - 删除之前的确认的空窗：Access Point 的 `DeleteObject` 不支持条件删除，所以在用 `HeadObject` 确认之后到删除之前被改写，也检测不出来。这个空窗相当于 1 次 API 调用的往返
-- 恢复和导入不会恢复 NTFS 的 ACL 和所有者（“属性的重新设置”）
+- 恢复和导入不会恢复 NTFS 的 ACL 和所有者（“属性的重新设置”）。导入的文件的 ACL，由继承自存放位置的父目录来决定（[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)）
 - 请不要把表格式数据的目录指定为导入的对象（没有排除模式）。不能持续同步（“导入的使用区分”）
 
 ## 测量记录
 
-本模式的运行，通过单元测试和 AWS 上的实际环境确认进行了验证。实际环境的确认，从 2026-11-24 到 2026-12-08（UTC。按日本时间到 12-09 凌晨），在 ap-northeast-1 的 FSx for ONTAP（ONTAP 9.19.1P4D1。只有 2026-12-08 的确认没有记录版本）上进行，各项目均为 1 次。除非特别注明，文件系统是第 1 代 `SINGLE_AZ_1`（128 MBps）。第 2 代的 `MULTI_AZ_2`（384 MBps）只使用了 1 次。加入 AD 的 SVM 也只有 1 次。作为对照，创建在与未加入 AD 的 SVM 相同的文件系统（第 1 代）上（“在实际环境的运行中确认的行为”的 Active Directory 一项）。结论是：(1) 复制、核对、批准、删除、恢复、导入的流程走通了；(2) 没有批准的删除、副本核对的不一致、等待批准期间的改写，都没有删除文件；(3) 没有测量的范围，写在“没有确认的内容”和“限制与未确认事项”中。需要数值依据时，请展开下面的折叠部分。
+本模式的运行，通过单元测试和 AWS 上的实际环境确认进行了验证。实际环境的确认，从 2026-11-24 到 2026-12-09（UTC），在 ap-northeast-1 的 FSx for ONTAP（ONTAP 9.19.1P4D1。只有 2026-12-08 的确认没有记录版本。2026-12-09 的权限与审计的确认为 9.19.1P4D3）上进行。2026-12-09 的确认每个项目 3 次以上，其他各项目均为 1 次。除非特别注明，文件系统是第 1 代 `SINGLE_AZ_1`（128 MBps）。第 2 代的 `MULTI_AZ_2`（384 MBps）只使用了 1 次。加入 AD 的 SVM 也只有 1 次。作为对照，创建在与未加入 AD 的 SVM 相同的文件系统（第 1 代）上（“在实际环境的运行中确认的行为”的 Active Directory 一项）。2026-12-09 的权限与审计的确认中，工作组的 CIFS 服务器的 SVM 和加入 AD 的 SVM，创建在不同的文件系统上（均为第 1 代 `SINGLE_AZ_1`）。结论是：(1) 复制、核对、批准、删除、恢复、导入的流程走通了；(2) 没有批准的删除、副本核对的不一致、等待批准期间的改写，都没有删除文件；(3) 没有测量的范围，写在“没有确认的内容”和“限制与未确认事项”中。需要数值依据时，请展开下面的折叠部分。
 
 <details>
-<summary>确认的清单、各步骤的结果、使用量、在实际环境中确认的行为、签名与导入的确认结果（约 290 行）</summary>
+<summary>确认的清单、各步骤的结果、使用量、在实际环境中确认的行为、签名、导入、权限与审计的确认结果（约 330 行）</summary>
 
 ### 确认的清单
 
@@ -1360,6 +1538,19 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 - 在导入中，用 `MapConcurrency` 1 和 4，测量了 S3 Glacier Flexible Retrieval 的 `Standard` 还原完成之前的时间。各 5 个文件，`ApprovalValidityHours=24`。两次执行都在验证中途切换过 `ApprovalSigning`，所以还原之后的复制，全部文件都被签名确认拒绝
 - 结果见“[变更后版本的确认结果](#变更后版本的确认结果)”
 
+#### 对导入的文件的权限与审计的确认（2026-12-09 UTC）
+
+条件：ap-northeast-1，ONTAP 9.19.1P4D3，第 1 代 `SINGLE_AZ_1`（1,024 GiB，128 MBps），NTFS 样式的卷，Access Point 的用户为 WINDOWS。工作组的 CIFS 服务器的 SVM 和加入 AD 的 SVM，是不同的文件系统。Windows 客户端为 Windows Server 2022（t3.large）。每个项目 3 次以上（写了次数的除外）
+
+- 用 Windows 和 ONTAP REST，读取了通过 `CopyObject`（对照为 `PutObject`）导入的文件的所有者和 ACL
+- 事先在父目录上设置 ACL 后进行导入，读取了新文件和目录的 ACL。也导入了没有把 Access Point 的用户放入父目录 ACL 的对照
+- 在同一次执行中，确认了被允许的用户和未被允许的用户能否通过 SMB 打开同一个文件
+- 启用 ONTAP 的审计，在设置了 SACL 的父目录和没有设置的父目录（对照）之下，读取了 S3 路径和 SMB 路径的记录
+- 从投递目标的 S3 读取了 CloudTrail 的数据事件
+- 导入了带有 POSIX 元数据的对象
+- 在工作组中，用 5 个文件把导入的状态机完整执行了 1 次。在加入 AD 的环境中，制造了 1 次域控制器的不可达
+- 结果在“[权限与审计的确认结果](#权限与审计的确认结果)”中
+
 ### 环境与各步骤的结果
 
 环境为 ap-northeast-1、FSx for ONTAP 第 1 代 `SINGLE_AZ_1`、ONTAP 9.19.1P4D1、UNIX 安全样式的卷，Access Point 的文件系统用户为 UNIX root。运行日期为 2026-11-26（时间为日本标准时间），每个步骤只运行了 1 次。配置为 `selection=ATIME`、`GLACIER`、有第 2 份副本，Fargate 为 arm64 的 2 vCPU 和 8 GiB。数据为 6 个小文件（3 个 64 B、3 个 8 MiB，所有者 1234:5678，模式 640，mtime 和 atime 为 2020-01-02）和 1 个 5,905,580,032 B 的文件。
@@ -1431,8 +1622,11 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 
 - 收到 S3 的 HTTP 503 `SlowDown` 时的重试（在实际环境中没有发生）。S3 的服务模型中没有 `SlowDown` 的错误类型，在实际环境中看到的、模型中没有的 2 个错误（409 的还原重复提交和 412 的前提条件不一致），都以 `S3.S3Exception` 返回。因此，S3 SDK 集成的任务，除了 `S3.SlowDownException` 之外，也会重试 `S3.S3Exception`（412 也会重试最多 3 次，之后文件变为 `CHANGED`）。理由的分类：技术上困难（无法有意触发）
 - `kms:Verify` 的限流。理由的分类：技术上困难（需要超过 KMS 配额的请求速率）
-- 来自 Windows 客户端的 SMB。理由的分类：范围外（本模式不使用 SMB）
+- 本模式自身对 SMB 的使用。理由的分类：范围外（本模式不使用 SMB）。为确认导入的文件的 ACL，从 Windows 通过 SMB 打开的确认，已于 2026-12-09 进行（“权限与审计的确认结果”）
 - SNS 和 Parameter Store 之外的批准路径。理由的分类：范围外（本模式没有实现）
+- UNIX 样式的卷中的 ACL 和审计（包括 NFSv4 的审计 ACE）、把工作组的本地组用于 ACL 的配置、EVTX 格式的审计日志、用 ONTAP 的 CLI（`vserver security file-directory ntfs sacl`）设置 SACL 的方法。理由的分类：范围外（2026-12-09 的确认限定为 NTFS 样式、本地用户、XML 格式、REST 与 SMB）
+- 通过 NFS 执行 `reapply.sh` 时 NTFS 卷的行为。理由的分类：范围外（写入的路径是 NFS 的 root，对 NTFS 的所有者的影响是另一个问题）
+- `RequireSeparateApprover=true` 的导入中的 NTFS 确认、超过 5 GiB 的文件和 Fargate 路径的 NTFS 确认、1 MiB 以上的对象的导入的 NTFS 确认。理由的分类：时间（省略了启动者和批准者的角色的创建。加入 AD 的确认的对象为 21 字节）
 
 ### 导入的确认结果
 
@@ -1514,6 +1708,27 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 | 切换 `ApprovalSigning` 使签名密钥变新，切换之前的批准全部被拒绝。在 `MapConcurrency=1` 时，拒绝要到每个文件的轮次才被发现 | 没有修复。把切换的条件，写在本 README 的 `ApprovalSigning` 的行、签名密钥的保存、部署后不更改的参数中 |
 | 导入的签名失败、`EnableArchiveVersioning=false` 的 `Suspended`、dry run 的 atime 更新 | 没有更改代码。在本 README 中写明了实际的行为 |
 
+
+### 权限与审计的确认结果
+
+环境如“对导入的文件的权限与审计的确认（2026-12-09 UTC）”所述。表中的次数是成功或得到期望结果的次数 / 尝试的次数。
+
+| 确认的内容 | 工作组（本地用户） | 加入 AD（域用户） |
+|---|---|---|
+| 所有者和 ACL（只有 Everyone 的继承的父目录之下） | `CopyObject` 3/3、`PutObject`（对照）3/3，所有者均为 Access Point 的用户，ACL 均为继承来的 Everyone 完全控制的 1 行。隐式创建的目录的所有者也相同 | `CopyObject` 4/4、`PutObject`（对照）4/4 均相同。组为 `Domain Users`。ONTAP REST 的所有者的显示也一致 |
+| 包含 Access Point 的用户的父目录的 ACL（停止继承并明确指定） | 对条件不同的 2 种父目录，`CopyObject` 各 6/6 成功。父目录的 ACE 被继承到文件和目录（文件为 `ID`，目录为 `OICIID`） | 对包含 GrpA 的父目录，`CopyObject` 8/8（现有的目录 4，隐式创建的目录 4。包含 2 层）、`PutObject` 6/6 成功。继承了父目录的 3 行，ONTAP REST 的 `apply_to` 与 Windows 的显示一致 |
+| 不包含 Access Point 的用户的父目录的 ACL | `CopyObject` 6/6 为 `AccessDenied`。文件和隐式的目录都没有创建 | `CopyObject` 3/3、`PutObject` 4/4（包含对隐式目录的 1 次）、列出 1/1 为 `AccessDenied` |
+| SMB 的允许和拒绝 | 被允许的用户，读取 9/9、追加 9/9 成功。未被允许的用户，读取 9/9、追加 9/9、父目录的列出 3/3 被拒绝。只有 Everyone 的继承的 6 个文件（对照），2 个用户都 6/6 成功。通过状态机导入的文件，也是允许 7/7 成功、不允许 7/7 被拒绝 | 被允许的用户，读取、列出、创建、追加 3/3 成功。未被允许的用户 3/3 被拒绝（列出为拒绝 2 次和“意外的网络错误”1 次）。不属于任何一个组的管理员用户也是 3/3 被拒绝（因为是所有者，只有父目录的 ACL 的读取 3/3 成功）。Everyone 的对照，3 个用户都 3/3 成功 |
+| ONTAP 的审计（S3 的路径） | 在有 SACL 的父目录之下，`CopyObject` 3 次和 `PutObject` 3 次为 4656（Create Object），`GetObject` 3 次为 4663（Read Object）。`Source=HTTP`，只有 SID，`SubjectUserName` 为 `Not Present`。写入数据的 4663 没有出现。没有 SACL 的父目录之下为 0 条 | `CopyObject` 3 次和 `PutObject` 3 次为 4656，`GetObject` 1 次为 4663。`Source=HTTP`，只有 SID，为 `Not Present`。`CopyObject` 和 `PutObject` 的项目和 `HandleID` 的形式都相同。复制源的读取没有出现。没有 SACL 的父目录之下为 0 条 |
+| ONTAP 的审计（SMB 的路径） | 被允许的用户读取了 6 个文件，4656（Open Object）、4663 以 `Source=CIFS` 记录，用户名可以解析 | 被允许的用户 3 次、未被允许的用户 3 次的读取，以及 1 次写入，以 `Source=CIFS` 记录，用户名和域名可以解析。登录为 4624，Kerberos |
+| CloudTrail 的数据事件 | 记录了 `CopyObject` 36/36（成功 30，`AccessDenied` 6）。可以读到 `userIdentity`、存放位置的键、`x-amz-copy-source`。每执行 1 次 `CopyObject`，附带 1 条 `AWS Internal` 的 `GetObject` 的记录。日志的投递在事件之后 9〜301 秒（中位数 221 秒） | 记录了 `CopyObject` 122/122（成功 94，`AccessDenied` 3，`InvalidBucketState` 25）。可以读到相同的项目，附带 122 条 `AWS Internal` 的 `GetObject`。文件系统一侧的用户没有出现在任何事件中。投递为 10〜457 秒（中位数 154 秒）。`resources` 中，复制源的键以 Access Point 之下的对象的形式记载（复制源是另一个存储桶，这个 ARN 并不存在） |
+| 带有 POSIX 元数据的对象 | `CopyObject` 的 COPY 3/3、REPLACE 3/3 没有错误。所有者是 Access Point 的用户，ACL 是 Everyone 的继承 1 行，更新时间是复制的时间。`HeadObject` 返回了传入的值。对照的 UNIX 的 Access Point（3/3）也没有反映所有者等 | `CopyObject` 的 COPY 3/3、`PutObject` 3/3、REPLACE 1/1 结果相同。没有元数据的对照 3/3 也是相同的所有者和 ACL。没有用于元数据的备用数据流 |
+| 导入的状态机的完整执行（1 次） | 5 个文件为 `INGEST_VERIFIED`，`bytesCopied` 为 60，26 秒（包含批准的操作。`RequireSeparateApprover=false`）。所有者是 Access Point 的用户，ACL 继承自设置的父目录。生成了 `reapply.sh`，没有执行 | 没有测量 |
+| 域控制器的不可达（1 次） | 不适用 | 删除全部入站规则之后，从 65 秒之后起 `CopyObject` 和 `PutObject` 为 `InvalidBucketState`。恢复规则之后，`CopyObject` 和 `PutObject` 的最后一次失败在 1,076 秒之后，`ListObjectsV2` 在 1,350 秒之后。恢复之后的 84 次中，`CopyObject` 21 次、`PutObject` 23 次、`ListObjectsV2` 21 次失败。`HeadBucket` 和 `ListObjectsV2`，在 `CopyObject` 和 `PutObject` 失败期间也有时成功 |
+
+**有 1 处测量的错误。** 工作组的第一次确认中，未被允许的用户的读取 6/6 成功。认为是因为对同一个服务器的 IP 地址，已用另一个用户连接着另一个共享（审计日志用），因而沿用了该连接（或者连接失败了）。由于丢弃了连接的结果，没有读取错误。删除全部连接后重新测量，7/7 被拒绝。之后显示了连接的成败。
+
+这次确认中与期望不同的有下面 3 点。在加入 AD 的 SVM 中，原本期望 ONTAP 审计的 `SubjectUserName` 在 S3 的路径中也能解析，但仍是 `Not Present`（SID 在 Windows 中可以转换为 `<域>\<用户名>`）。目录管理员用户不是 Domain Admins 的成员，在没有放入父目录的 ACL 时，父目录之下的列出失败了。ONTAP 的审计，在删除启用了审计的卷之前如果不删除设置，卷和 SVM 的删除就会停止。
 
 </details>
 
