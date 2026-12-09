@@ -122,6 +122,10 @@ Access Point への権限は、IAM のロール側と Access Point のポリシ�
 | 戻しの項目が失敗する、または待ちの上限を超える | 台帳の項目に理由を記録する（`restoreOutcome`、`restoreError`。ステータスは変えない）。結果の `failed` に載り、`outcome` は `COMPLETED_WITH_ERRORS`。結果は `manifests/<runId>-restore-<restoreRunId>-result.json` にも書く（書く変更は単体テストのみ。2026-12-08 の実機の戻しでは、実行の出力にだけあった） | そのファイル |
 | 戻し先に同名のファイルがある | `EXISTS` で上書きしない。台帳に `restoreOutcome=EXISTS` と `restoreNote` を書き、`status` は変えない（書く変更は単体テストのみ。2026-12-08 の実機の確認では、実行の出力にだけ残った） | そのファイル |
 | 取り込み先が NTFS スタイルのボリュームで、置き先の親の ACL に Access Point のユーザー（またはそのグループ）がない | Access Point への `CopyObject` が `AccessDenied` で、ファイルも暗黙のディレクトリも作られない（`CopyObject` を直接呼んだ測定。ステートマシンの項目の状態は測っていない）。取り込んだファイルの所有者は Access Point のユーザー、ACL は親からの継承（[README](../README.md#取り込んだファイルへの権限と監査の適用)） | そのファイル |
+| 取り込み先が UNIX スタイルのボリュームで、`UnixUser` の名前の解決（LDAP と ns-switch）に失敗する | Access Point の作成の API はエラーにならず、約 40 秒後に `FAILED`（`Failed to lookup the provided user in ONTAP.`）。`describe-s3-access-point-attachments` で分かる。`FAILED` の Access Point は一覧に残る（[README](../README.md#ldap-の-access-point-が-failed-になるときの見方)） | Access Point |
+| LDAP のサーバーが止まった（UNIX スタイル） | 解決済みのユーザーの Access Point は `AVAILABLE` のままで、データ操作が続く（32 分 25 秒の停止で 96/96）。新しい名前の作成は `FAILED`。LDAP の `uidNumber` の変更は反映されない（[README](../README.md#ldap-のユーザーで期待する結果)） | Access Point |
+| 取り込みで、S3 Glacier の復元の待ちが承認の有効期間を超える | 復元の後の再確認で `APPROVAL_EXPIRED`（`NOT_APPROVED`）。コピーしない。復元の料金は払った後。`ApprovalValidityHours=1` では 5/5 が期限切れ、24 では 0/5（2026-12-09、各 1 回） | そのファイル |
+| 呼び出し側の OIDC の ID が、ロールの信頼ポリシーまたは Access Point のポリシーを満たさない | 引き受けが `AccessDenied`、または Access Point が `AccessDenied`（`with an explicit deny in a resource-based policy`）。ファイルは作られない。OIDC の ID はファイルの所有者にも ONTAP の監査にも出ず、CloudTrail に残る（[README](../README.md#呼び出し側を-oidc-の-id-にする構成)） | その呼び出し |
 
 ## ロールバック
 

@@ -272,14 +272,14 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 | `ApprovalSigning` | 기본값 가능 | String, `true` | AllowedValues: true, false | 조회하는 값이 아닙니다 | `true`에서는 승인마다 KMS 비대칭 키로 서명하고, 삭제 전에 검증합니다. 원장이나 매니페스트의 변조를 삭제 전에 검출합니다. 비용은 키 1개와 `Sign`, `Verify` 요청입니다(단가는 [AWS KMS 요금](https://aws.amazon.com/kms/pricing/)에서 확인). `false`는 키를 만들지 않으며 승인 기록의 변조를 검출하지 않습니다. 운영에서 `false`로 할지는 조직이 정합니다. 서명 키는 스택을 삭제해도 남으며 월 요금이 계속됩니다([서명 키의 보존](#서명-키의-보존)). `true` → `false` → `true`로 전환하면 서명 키가 새로 만들어지고, 전환 전에 승인한 가져오기는 모두 `APPROVAL_SIGNATURE_INVALID`로 거부되었습니다(2026-12-08, 2회 실행의 전체 10개 파일). 승인 대기 중인 실행이 없는 상태에서 전환하고, 승인했지만 아직 실행하지 않은 가져오기와 삭제는 승인부터 다시 합니다([서명 키의 보존](#서명-키의-보존)) | 보안 담당자. `AuditPrincipalArn`, `RequireSeparateApprover` |
 | `AuditPrincipalArn` | 조건부 | String, 빈 값(검증할 수 있는 것은 delete 함수의 역할뿐) | AllowedPattern: `^$\|^arn:aws[a-z-]*:iam::[0-9]{12}:(role\|user)/[A-Za-z0-9+=,.@_/-]+$` | `aws iam get-role --role-name <이름> --query Role.Arn --output text` | `tools/verify_approval_chain.py`를 실행하는 감사용 IAM 역할(또는 사용자)의 ARN입니다. `kms:Verify`와 `kms:GetPublicKey`만 허용되며 `kms:Sign`은 부여되지 않습니다. assumed-role의 세션 ARN은 전달하지 않습니다. 키 정책이 이 ARN을 지명하므로 역할은 배포 전에 만듭니다([승인자 역할과 시작하는 사람의 역할 예](#승인자-역할과-시작하는-사람의-역할-예)). `ApprovalSigning=false`일 때는 무시됩니다 | 감사 담당자. `ApprovalSigning` |
 | `ApprovalTimeoutHours` | 기본값 가능 | Number, `72` | 1~720 | 승인하는 사람에게 언제까지 응답할 수 있는지 묻습니다 | 범위는 1~720. 승인 대기가 이 시간을 넘으면 실행은 `States.Timeout`으로 끝나며 아무것도 삭제되지 않습니다(1시간으로 확인). 연휴를 넘기는 운용에서는 길게, 당일 중에 결정하는 운용에서는 짧게 합니다 | 승인자의 조직. `ApprovalAlarmHours`(이것보다 작게), `NotificationEmail` |
-| `ApprovalValidityHours` | 기본값 가능 | Number, `24` | 1~720 | 개수와 `MapConcurrency`로 승인 후 삭제의 소요 시간을 추정합니다(256 KiB 파일 1,000개의 실행은 `MapConcurrency=1`에서 전체 69분 10초, 10에서 7분 7초. 승인 대기를 포함하며 각 1회의 값) | 범위는 1~720. 승인부터 삭제가 끝날 때까지의 허용 시간입니다. 짧으면 삭제가 끝나기 전에 승인이 만료되어, 나머지는 `VERIFIED`로 돌아가 재승인이 필요합니다. 길면 승인 후에 실행을 멈췄을 때 승인된 항목이 유효한 채로 있는 시간이 늘어납니다. 가져오기에서는 S3 Glacier 복원 대기도 이 시간에 포함됩니다. 기본값 24는 S3 Glacier Deep Archive의 `Bulk`에는 부족합니다. S3 Glacier Flexible Retrieval의 `Standard`는 `MapConcurrency=1`에서 5개 파일을 가져오면 복원을 파일 하나씩 기다리므로 약 16~17.5시간으로 계산됩니다(관측이 아니라 계산. AWS 기재의 5시간 쪽이면 25시간이며 마지막 파일은 `APPROVAL_EXPIRED`가 될 수 있습니다). `Standard` 이하의 꺼내기로 가져온다면 `MapConcurrency`를 올리거나 이 값을 늘립니다. 근거는 한 환경의 1회 관측과 계산이며 일반 법칙이 아닙니다([가져오기](#가져오기)). 근거는 "선택의 근거와 경고"의 `ApprovalValidityHours`에 있습니다 | 보안 담당자와 운영 담당자. `MapConcurrency`, `ApprovalTimeoutHours` |
+| `ApprovalValidityHours` | 기본값 가능 | Number, `24` | 1~720 | 개수와 `MapConcurrency`로 승인 후 삭제의 소요 시간을 추정합니다(256 KiB 파일 1,000개의 실행은 `MapConcurrency=1`에서 전체 69분 10초, 10에서 7분 7초. 승인 대기를 포함하며 각 1회의 값) | 범위는 1~720. 승인부터 삭제가 끝날 때까지의 허용 시간입니다. 짧으면 삭제가 끝나기 전에 승인이 만료되어, 나머지는 `VERIFIED`로 돌아가 재승인이 필요합니다. 길면 승인 후에 실행을 멈췄을 때 승인된 항목이 유효한 채로 있는 시간이 늘어납니다. 가져오기에서는 S3 Glacier 복원 대기도 이 시간에 포함됩니다. 기본값 24는 S3 Glacier Deep Archive의 `Bulk`에는 부족합니다. S3 Glacier Flexible Retrieval의 `Standard`는 5개 파일을 `MapConcurrency=5`로 가져왔을 때 복원이 3시간 1분~3시간 11분에 끝났고, 실행의 전체는 3시간 30분 26초였습니다. 이때 `ApprovalValidityHours=1`은 5/5가 `APPROVAL_EXPIRED`, 24는 5/5가 `INGEST_VERIFIED`였습니다(2026-12-09, 각 1회). `Standard` 이하의 꺼내기로 가져온다면 복원의 소요에 `RestorePollMinutes`의 지연을 더한 시간보다 길게 합니다. 근거는 한 환경의 각 1회의 관측이며 일반 법칙이 아닙니다([가져오기](#가져오기)). 근거는 "선택의 근거와 경고"의 `ApprovalValidityHours`에 있습니다 | 보안 담당자와 운영 담당자. `MapConcurrency`, `ApprovalTimeoutHours` |
 | `ApprovalAlarmHours` | 기본값 가능 | Number, `24` | 1~720 | 조회하는 값이 아닙니다 | 범위는 1~720. 승인 요청이 이 시간보다 오래 응답을 기다리면 `ApprovalPendingAlarm`이 울립니다. `ApprovalTimeoutHours`보다 작게 합니다(크면 경보 전에 시간 초과로 끝납니다). 측정은 15분마다이므로, 1시간 미만으로 해도 15분 단위로만 반응합니다 | 운영 담당자. `ApprovalTimeoutHours`, `NotificationEmail` |
 
 #### 그룹 5: 병렬도와 되돌리기 대기
 
 | 이름 | 구분 | 타입과 기본값 | 제약 | 조회 방법 | 선택 방법 | 정하는 사람과 함께 정하는 것 |
 |---|---|---|---|---|---|---|
-| `MapConcurrency` | 기본값 가능 | Number, `1` | 1~1000 | CloudWatch의 파일 시스템 메트릭 `DataReadBytes`와 `NetworkThroughputUtilization`, 업무 클라이언트의 지연 시간을 실행 중에 봅니다 | 동시에 처리하는 파일의 수이며, 아카이브와 되돌리기 양쪽에서 사용됩니다. 각 파일은 2회 읽히고, 같은 볼륨이 업무의 읽기와 쓰기도 받으므로 기본값은 1입니다. 올리기 전에 업무에 미치는 영향을 측정합니다. 실측값과 Lambda 동시 실행 수의 상한에 닿았을 때의 동작은 "선택의 근거와 경고"의 `MapConcurrency`와 [병렬도 결정 방법](#병렬도-결정-방법)에 있습니다. 가져오기에서 S3 Glacier의 `Standard` 이하 복원을 사용할 때는 1로 두면 복원을 파일 하나씩 기다리므로, 5개 파일에 약 16~17.5시간으로 계산됩니다. 올리면 복원 요청이 동시에 나갑니다(`MapConcurrency=4`에서 4개 요청이 0.2초 이내에 나가 3시간 2분~3시간 13분에 끝났다. 2026-12-08, 1회). 승인 유효 기간과의 관계는 `ApprovalValidityHours`의 행에 있습니다 | 운영 담당자와 스토리지 관리자. `ApprovalValidityHours`, `RestorePollMinutes` |
+| `MapConcurrency` | 기본값 가능 | Number, `1` | 1~1000 | CloudWatch의 파일 시스템 메트릭 `DataReadBytes`와 `NetworkThroughputUtilization`, 업무 클라이언트의 지연 시간을 실행 중에 봅니다 | 동시에 처리하는 파일의 수이며, 아카이브와 되돌리기 양쪽에서 사용됩니다. 각 파일은 2회 읽히고, 같은 볼륨이 업무의 읽기와 쓰기도 받으므로 기본값은 1입니다. 올리기 전에 업무에 미치는 영향을 측정합니다. 실측값과 Lambda 동시 실행 수의 상한에 닿았을 때의 동작은 "선택의 근거와 경고"의 `MapConcurrency`와 [병렬도 결정 방법](#병렬도-결정-방법)에 있습니다. 가져오기에서 S3 Glacier의 `Standard` 이하 복원을 사용할 때는 1로 두면 복원을 파일 하나씩 기다립니다(5개 파일의 직렬은 측정하지 않았습니다). 올리면 복원 요청이 동시에 나갑니다(`MapConcurrency=5`에서 5개 요청이 2초 사이에 나가 3시간 1분~3시간 11분에 끝났습니다. 2026-12-09, 2개의 스택에서 각 1회). 승인 유효 기간과의 관계는 `ApprovalValidityHours`의 행에 있습니다 | 운영 담당자와 스토리지 관리자. `ApprovalValidityHours`, `RestorePollMinutes` |
 | `RestorePollMinutes` | 기본값 가능 | Number, `30` | 1~720 | AWS의 기재: S3 Glacier Flexible Retrieval은 `Expedited`가 1~5분, `Standard`가 3~5시간, `Bulk`가 5~12시간. S3 Glacier Deep Archive는 `Standard`가 12시간 이내, `Bulk`가 48시간 이내([Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), 2026-12-08 열람) | 범위는 1~720. 복원의 완료를 확인하는 간격입니다. 짧으면 상태 전이가 늘고, 길면 완료를 알아차리는 것이 늦어집니다. 복원이 몇 분에 끝나는 `Expedited`는 짧게, 몇 시간이 걸리는 `Standard`, `Bulk`와 S3 Glacier Deep Archive는 기본값 이상으로 합니다. `RestoreMaxWaitHours`에 비해 너무 짧은 값은 스택의 생성과 업데이트 시점에 거부됩니다(템플릿의 `Rules`의 `RestorePollMinutes1FitsRestoreMaxWaitHours`부터 `RestorePollMinutes7FitsRestoreMaxWaitHours`까지. CloudFormation 자체에서의 평가는 아직 확인하지 않았습니다). 거부되는 조합은 `1`분이면 `RestoreMaxWaitHours`가 24 이상, `2`분이면 48 이상, `3`분이면 72 이상, `4`분이면 96 이상, `5`분이면 120 이상, `6`분이면 143 이상, `7`분이면 167 이상입니다. `8`분 이상은 168시간까지 받아들입니다. `Expedited`에서 짧은 간격으로 할 때는 `RestoreMaxWaitHours`도 낮춥니다(예: `RestorePollMinutes=1`과 `RestoreMaxWaitHours=6`). `Rules`가 없는 버전의 스택에서는 업데이트는 통과하고, 첫 되돌리기(`restore`의 `select`)가 `InvalidConfiguration`으로 실패합니다. 2026-12-08에 `RestorePollMinutes=1`과 `RestoreMaxWaitHours=72`로 1회 확인했으며, 실행은 시작 1초 후에 실패했습니다(`RestorePollMinutes=1 is too short for RestoreMaxWaitHours=72: the wait would add up to 60480 events`). 실행 시의 거부(`restore`와 `ingest`의 `select`)는 `Rules`와 별도로 남아 있습니다([이력 상한에 들어가는 최솟값](#복원-대기-간격)). 실측 대기 시간은 "선택의 근거와 경고"의 `RestorePollMinutes`에 있습니다 | 운영 담당자. `RestoreMaxWaitHours`, `tier`(되돌리기의 입력) |
 | `RestoreMaxWaitHours` | 기본값 가능 | Number, `72` | 1~168 | 사용하는 스토리지 클래스와 `tier`의 복원 시간을 [Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)(2026-12-08 열람)에서 확인합니다 | 범위는 1~168. 대기의 상한이며, 넘은 항목은 `RESTORE_TIMEOUT`으로 보고됩니다. S3 Glacier Deep Archive의 `Standard`는 12시간 이내, `Bulk`는 48시간 이내가 AWS의 기재이며, 72는 그 48시간에 여유를 더한 값에 해당합니다. Deep Archive의 `Bulk`를 사용하지 않으면 낮출 수 있습니다 | 운영 담당자. `RestorePollMinutes`, `storageClass`(시작 시의 입력) |
 
@@ -330,7 +330,7 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 
 - `AccessPointAlias`: 네트워크 오리진은 `aws s3control get-access-point --account-id <12자리> --name <이름> --query NetworkOrigin`으로 확인합니다. VPC 오리진 Access Point는 그 VPC의 VPC 엔드포인트를 거치지 않는 요청을 거부하므로, VPC 밖에서 동작하는 함수는 통과하지 못합니다([Configuring network access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/configuring-network-access-for-s3-access-points.html), 2026-12-08 열람). 파일 시스템 사용자는 생성 후에 바꿀 수 없습니다. 선택 방법은 [Access Point의 파일 시스템 사용자](#access-point의-파일-시스템-사용자)에 있습니다
 - `ExcludePatterns`: 1개만 쓰면 VM 디스크 이미지와 데이터베이스 파일의 보호가 해제됩니다. 추가할 때는 `template.yaml`의 기본 목록 전체에 이어서 쓰거나, 시작 시의 입력 `excludePatterns`(추가만 가능)를 사용합니다. 구분자는 쉼표이며, 쉼표를 포함한 이름은 쓸 수 없습니다
-- `ApprovalValidityHours`: 가져오기는 복원이 끝났을 때 승인을 한 번 더 확인합니다. 복원 대기가 길면 승인의 기한이 지나, 그 파일은 복사되지 않습니다(`NOT_APPROVED`, 이유 `APPROVAL_EXPIRED`). S3 Glacier Deep Archive의 `Bulk`는 48시간 이내, `Standard`는 12시간 이내가 AWS의 기재입니다([Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), 2026-12-08 열람). 가져오기의 `tier` 기본값은 `Bulk`이므로, `ApprovalValidityHours`를 48보다 긴 값(예 72)으로 하거나 가져오기의 `tier`를 `Standard`로 합니다. AWS의 기재는 통상의 소요 시간(`Bulk`는 통상 48시간 이내, `Standard`는 통상 12시간 이내)이며 상한의 보증이 아닙니다. 이 값은 아카이브 삭제의 유효 기간에도 사용하는 공유 파라미터이므로, 올리면 승인 후에 실행을 멈췄을 때 승인된 항목이 유효한 채로 있는 시간도 늘어납니다. 거부된 항목은 결과 JSON의 `approvalExpired`와 원장의 `notCopiedReason=APPROVAL_EXPIRED`에 남습니다. 복원 요금은 이미 지불한 뒤이므로, `ApprovalValidityHours`를 올려서 가져오기를 다시 실행합니다. S3 Glacier Flexible Retrieval의 `Standard`는 256 KiB 객체 4개를 동시에 요청하여 3시간 2분~3시간 13분에 복원이 끝났습니다(2026-12-08, ap-northeast-1, 1회. AWS의 기재는 3~5시간. [Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), 2026-12-08 열람). 이 관측은 복원이 끝날 때까지의 시간뿐입니다. 대기 후의 복사는 이 실행에서는 관측하지 않았습니다("측정 기록"). `MapConcurrency=1`에서 5개 파일이면 약 16~17.5시간으로 계산됩니다(계산이며 관측이 아닙니다). 5시간 쪽이면 25시간이며, 기본값 24에서는 마지막 파일이 `APPROVAL_EXPIRED`가 될 수 있습니다. 가져오기에서 `Standard` 이하의 꺼내기를 사용한다면 `MapConcurrency`를 올리거나 `ApprovalValidityHours`를 늘립니다. 값의 근거는 한 환경의 관측과 계산이며 일반 법칙이 아닙니다
+- `ApprovalValidityHours`: 가져오기는 복원이 끝났을 때 승인을 한 번 더 확인합니다. 복원 대기가 길면 승인의 기한이 지나, 그 파일은 복사되지 않습니다(`NOT_APPROVED`, 이유 `APPROVAL_EXPIRED`). S3 Glacier Deep Archive의 `Bulk`는 48시간 이내, `Standard`는 12시간 이내가 AWS의 기재입니다([Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), 2026-12-08 열람). 가져오기의 `tier` 기본값은 `Bulk`이므로, `ApprovalValidityHours`를 48보다 긴 값(예 72)으로 하거나 가져오기의 `tier`를 `Standard`로 합니다. AWS의 기재는 통상의 소요 시간(`Bulk`는 통상 48시간 이내, `Standard`는 통상 12시간 이내)이며 상한의 보증이 아닙니다. 이 값은 아카이브 삭제의 유효 기간에도 사용하는 공유 파라미터이므로, 올리면 승인 후에 실행을 멈췄을 때 승인된 항목이 유효한 채로 있는 시간도 늘어납니다. 거부된 항목은 결과 JSON의 `approvalExpired`와 원장의 `notCopiedReason=APPROVAL_EXPIRED`에 남습니다. 복원 요금은 이미 지불한 뒤이므로, `ApprovalValidityHours`를 올려서 가져오기를 다시 실행합니다. S3 Glacier Flexible Retrieval의 `Standard`는 256 KiB 객체 5개를 `MapConcurrency=5`, `RestorePollMinutes=30`으로 가져오면, 복원 요청부터 완료까지 3시간 1분~3시간 11분이었습니다(2026-12-09, ap-northeast-1, 2개의 스택에서 각 1회. AWS의 기재는 3~5시간. [Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), 2026-12-08 열람). 실행이 완료를 알아차리는 것은 30분마다의 확인이며, 복원의 완료로부터 최대 28분 34초 후였습니다. 승인부터 실행의 종료까지 3시간 30분 26초이며, `ApprovalValidityHours=1`에서는 5/5가 `APPROVAL_EXPIRED`, 24에서는 5/5가 `INGEST_VERIFIED`였습니다. 복원 요금은 기한이 지났을 때도 이미 지불한 뒤입니다. `Standard` 이하의 꺼내기로 가져온다면 `ApprovalValidityHours`를 복원의 소요에 `RestorePollMinutes`의 지연을 더한 시간보다 길게 합니다. `MapConcurrency=1`의 5개 파일의 직렬은 측정하지 않았습니다(이유: 시간). 값의 근거는 한 환경의 관측이며 일반 법칙이 아닙니다
 - `MapConcurrency`: 128 MBps 파일 시스템에서 2 GiB 파일 4개를 처리하면서 같은 볼륨에서 다른 NFS 클라이언트로 4 KiB를 읽으면, 그 지연 시간은 `MapConcurrency=4`에서 p99 554 ms, 1에서 p99 2.7 ms였습니다(각 1회). 256 KiB 파일이 많을 때는 10에서 전체 소요 시간이 69분에서 7분으로 짧아졌습니다. 계정의 Lambda 동시 실행 수의 상한에 닿으면 `Lambda.TooManyRequestsException`을 최대 3회 재시도하고, 소진된 항목은 `FAILED`가 됩니다. 가져오기에서 S3 Glacier의 복원을 기다릴 때 `MapConcurrency=1`은 파일마다 차례로 기다리므로, 전체 소요는 복원 시간의 약 파일 수 배입니다. `MapConcurrency=4`에서는 4개의 복원 요청이 0.2초 이내에 나가고, 5번째 파일은 빈 슬롯을 기다렸습니다(2026-12-08, S3 Glacier Flexible Retrieval의 `Standard`, 1회)
 - `RestorePollMinutes`: 실측 대기 시간(모두 1회)은 S3 Glacier Flexible Retrieval의 `Standard`에서 첫 번째가 3시간 10분, `Bulk`에서 5시간 28분, S3 Glacier Deep Archive의 `Standard`에서 약 8시간 21분이었습니다. AWS의 기재는 S3 Glacier Flexible Retrieval의 `Expedited`가 1~5분, `Standard`가 3~5시간, `Bulk`가 5~12시간, S3 Glacier Deep Archive의 `Standard`가 12시간 이내, `Bulk`가 48시간 이내입니다([Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html), 2026-12-08 열람)
 - `SubnetIds`: Lambda를 공개 서브넷에 연결해도 인터넷으로 나갈 수 없습니다([Enable internet access for VPC-connected Lambda functions](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc-internet.html), 2026-12-08 열람). Fargate를 위해 공개 서브넷(`FargateAssignPublicIp=ENABLED`)을 고르면, 같은 서브넷의 ONTAP REST 함수는 Secrets Manager와 S3에 닿지 못합니다. 공개 서브넷에 연결한 Lambda의 ENI에는 공개 IP가 붙지 않기 때문입니다
@@ -406,6 +406,7 @@ Access Point의 파일 시스템 사용자는 생성 후에 바꿀 수 없습니
 |---|---|---|
 | UNIX root | 소유자 1234:5678, 모드 640인 파일을 읽고, 복사하고, 삭제할 수 있었다 | 소유자와 모드에 의한 거부가 일어나지 않습니다. 권한의 경계는 AWS 쪽(IAM과 Access Point 정책)뿐이 됩니다 |
 | root 이외의 UNIX 사용자(`pcuser`, uid 65534, 1회 측정) | 자신이 소유한 디렉터리의 파일은 삭제되었다. root 소유의 755 디렉터리에서는 복사는 되었지만 `DeleteObject`가 `AccessDenied`가 되었고, 항목은 `DELETING`인 채로, 결과는 `COMPLETED_WITH_ERRORS`, 파일은 남았다 | 대상 디렉터리에 쓸 수 있는 사용자를 선택합니다. 지울 수 없는 파일은 남습니다 |
+| LDAP의 UNIX 사용자(UNIX 스타일. 이름을 LDAP과 ns-switch로 해석한다) | `ldapuser1`과 `ldapuser2`로, 생성이 각 3/3과 1/1 `AVAILABLE`. 가져온 파일의 소유자는 LDAP의 `uidNumber`와 주 그룹의 `gidNumber`(NFSv3에서 20001:20100과 20002:20200) | SVM의 LDAP 구성과, ns-switch의 `passwd`와 `group`이 필요합니다. 해석할 수 없으면 약 40초 후에 `FAILED`. LDAP을 멈춰도, 해석된 사용자의 데이터 조작은 32분 25초 계속되었습니다. 절차는 [LDAP의 UNIX 사용자를 Access Point의 파일 시스템 사용자로 하는 절차](#ldap의-unix-사용자를-access-point의-파일-시스템-사용자로-하는-절차) |
 | Windows 사용자(NTFS 스타일. AD에 가입하지 않은 CIFS 서버의 로컬 사용자와, AD에 가입한 SVM의 도메인 사용자) | 3개 파일의 아카이브, 삭제, `Expedited` 되돌리기가 통과했다 | AD에 가입한 SVM은 도메인 컨트롤러에 대한 도달성이 필요합니다([배포와 운영의 전제 조건](#배포와-운영의-전제-조건)의 8). NTFS의 소유자와 ACL은 되돌아오지 않습니다([속성 재적용](#속성-재적용)). 가져오기에서는 놓는 위치의 부모에 먼저 ACL을 붙이고 Access Point의 사용자를 포함시킵니다([가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)) |
 
 ### 네트워크 전제
@@ -614,7 +615,7 @@ Iceberg, Delta, Hive 형식의 표 데이터 파일, 사용 중인 데이터베�
 
 가져오기의 항목은 아카이브의 항목과 섞이지 않습니다. 항목에 `direction: INGEST`가 붙고, 상태 이름(`INGEST_LISTED`, `INGEST_APPROVED`, `INGESTED`, `INGEST_VERIFIED`, `INGEST_MISMATCH`, `EXISTS`)이 겹치지 않으며, `APPROVED`도 되지 않으므로 `delete` 함수가 선택하는 일은 없습니다. 만일을 위해 `delete` 함수는 `direction`이 `INGEST`인 항목을 `NOT_APPROVED`로 거부하고, 되돌리기의 선택에서도 제외합니다.
 
-S3 Glacier의 `Standard` 이하의 꺼내기로 가져올 때는, 복원 대기와 승인 유효 기간의 관계를 정합니다. S3 Glacier Flexible Retrieval의 `Standard`는 256 KiB 객체 4개를 동시에 요청하여 3시간 2분~3시간 13분에 복원이 끝났습니다(2026-12-08, ap-northeast-1, 1회. AWS의 기재는 3~5시간). `MapConcurrency=1`에서는 다음 파일의 복원 요청이 이전 파일의 실행이 끝난 뒤에 나갑니다. 5개 파일이면 약 16~17.5시간으로 계산됩니다(계산이며 관측이 아닙니다). AWS 기재의 5시간 쪽이면 25시간이며, 기본값 `ApprovalValidityHours=24`에서는 마지막 파일이 `APPROVAL_EXPIRED`가 될 수 있습니다. `MapConcurrency`를 올리거나 `ApprovalValidityHours`를 늘립니다. 이 값은 한 환경의 관측과 계산이며 일반 법칙이 아닙니다. 대기 후의 복사는 `Standard`에서는 관측하지 않았습니다(복원이 끝난 후의 서명 확인에서 거부되었기 때문. "측정 기록"). `Expedited` 복원 후의 복사는 통과했습니다(2026-12-08, 1회).
+S3 Glacier의 `Standard` 이하의 꺼내기로 가져올 때는, 복원 대기와 승인 유효 기간의 관계를 정합니다. S3 Glacier Flexible Retrieval의 `Standard`에서, 256 KiB 객체 5개를 `MapConcurrency=5`, `RestorePollMinutes=30`으로 가져오면, 5개의 복원 요청이 2초 사이에 나가고, 요청부터 복원 완료까지 3시간 1분~3시간 11분이었습니다(2026-12-09, ap-northeast-1, 2개의 스택에서 각 1회. AWS의 기재는 3~5시간). 실행이 완료를 알아차리는 것은 30분마다의 확인이므로, 복원이 끝나고 나서 최대 28분 34초 후였습니다. 승인부터 실행의 종료까지는 3시간 30분 26초입니다. 같은 5개 파일을 `ApprovalValidityHours=1`로 가져오면 5/5가 `APPROVAL_EXPIRED`로 복사되지 않았고(`COMPLETED_WITH_ERRORS`), 24에서는 5/5가 `INGEST_VERIFIED`(`COMPLETED`)였습니다. 1일 때는 복원이 끝나 있어도 재확인이 승인의 3시간 30분 후였으며 유효 기간을 넘어 있었습니다. 복원 요금은 기한이 지났을 때도 이미 지불한 뒤입니다. `ApprovalValidityHours`는 복원의 소요에 `RestorePollMinutes`의 지연(완료를 알아차릴 때까지의 최대)을 더한 시간보다 길게 합니다. `MapConcurrency=1`에서는 다음 파일의 복원 요청이 이전 파일의 실행이 끝난 뒤에 나가므로, 대기가 파일의 수만큼 쌓입니다. 이 직렬의 5개 파일은 측정하지 않았습니다(이유: 시간). 이 값은 한 환경의, 설정마다 1회의 관측이며 일반 법칙이 아닙니다. `Expedited` 복원 후의 복사는 통과했습니다(2026-12-08, 1회).
 
 원본 객체에 POSIX 메타데이터(`file-owner`, `file-group`, `file-permissions`, `file-mtime`. [Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-posix-permissions.html)와 [FSx for Lustre](https://docs.aws.amazon.com/fsx/latest/LustreGuide/posix-metadata-support.html)의 가이드에 있는 형식)가 붙어 있을 때는, `INGEST_VERIFIED`인 파일에 대해 되돌리기와 같은 형태의 `manifests/<runId>-reapply.sh`를 씁니다. 사용법은 "속성 재적용"과 같습니다. 모드는 하위 9비트만 사용하며 setuid 등은 이어받지 않습니다. 메타데이터가 없으면 소유자는 Access Point의 파일 시스템 사용자(이 환경에서는 0:1, 모드 644, 수정 시각은 복사한 시각)가 됩니다.
 
@@ -627,14 +628,15 @@ aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
 
 | 상황 | 적합한 수단 | 수단 쪽의 조건 |
 |---|---|---|
-| 단 한 번, 1,000건 이하이며 승인과 대조를 남기고 싶다 | 이 패턴의 가져오기 | 스택 1개에 원본 버킷 1개만. 키가 이미 있으면 `EXISTS`로 덮어쓰지 않습니다. 원본 객체가 갱신되어도 2회째 이후의 실행에 반영되지 않습니다(지속적인 동기화 용도로는 사용하지 않습니다). 1,000건 실행의 소요 시간은 1 KiB 객체 1,000개(S3 Standard, `ApprovalSigning=true`, 승인 대기 13초 포함)에서 `MapConcurrency=1`이 37분 46초, 4가 10분 7초였습니다(2026-12-08, 각 1회. 다른 객체 크기와 복원을 포함하는 경우는 측정하지 않았습니다. 아카이브 쪽은 256 KiB 파일 1,000개, `MapConcurrency=1`에서 69분 10초) |
+| 단 한 번, 1,000건 이하이며 승인과 대조를 남기고 싶다 | 이 패턴의 가져오기 | 스택 1개에 원본 버킷 1개만. 키가 이미 있으면 `EXISTS`로 덮어쓰지 않습니다. 원본 객체가 갱신되어도 2회째 이후의 실행에 반영되지 않습니다(지속적인 동기화 용도로는 사용하지 않습니다). 1,000건 실행의 소요 시간은 1 KiB 객체 1,000개(S3 Standard, `ApprovalSigning=true`, 승인 대기 13초 포함)에서 `MapConcurrency=1`이 37분 46초, 4가 10분 7초였습니다(2026-12-08, 각 1회. NTFS 스타일 볼륨(워크그룹의 CIFS 서버, WINDOWS의 Access Point, 부모에 명시의 ACL)에 같은 1 KiB 객체 1,000개를 `MapConcurrency=4`로 가져오면 10분 2초였습니다(2026-12-09, 1회). UNIX의 측정과는 다른 파일 시스템이므로 속도의 차이로는 읽지 않습니다. 다른 객체 크기와 복원을 포함하는 경우는 측정하지 않았습니다. 아카이브 쪽은 256 KiB 파일 1,000개, `MapConcurrency=1`에서 69분 10초) |
 | 가져온 파일에 NTFS의 ACL과 ONTAP의 감사를 적용하고 싶다(NTFS 스타일 볼륨) | 이 패턴의 가져오기. 놓는 위치의 부모 디렉터리에 먼저 ACL을 붙입니다 | 원본 객체의 권한과 메타데이터는 인계되지 않습니다. 절차와 측정 결과는 [가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)에 있습니다 |
+| 가져온 파일의 소유자를 LDAP의 UNIX 사용자로 하고, NFSv4의 감사 ACE로 감사하고 싶다(UNIX 스타일 볼륨). 호출 측을 OIDC의 ID로 하고 싶다 | 이 패턴의 가져오기. Access Point의 파일 시스템 사용자를 LDAP의 이름으로 하고, 호출 측은 IAM의 역할로 좁힙니다 | LDAP과 ns-switch의 설정이 필요합니다. 호출 측의 ID는 파일의 소유자에도 ONTAP의 감사에도 나오지 않습니다. 절차와 측정 결과는 [가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)의 LDAP, OIDC, NFSv4 소절에 있습니다 |
 | 지속적인 동기화, 1,000건을 넘는 마이그레이션, 메타데이터의 완전한 인계(ACL 포함)가 필요하다 | 마이그레이션이나 복제용 AWS 서비스, ONTAP의 기능 | 각각의 문서에서 FSx for ONTAP의 S3 Access Points 지원과 인계할 수 있는 메타데이터를 확인하고 선택합니다 |
 | 수작업으로 충분한 소수의 파일 | `aws s3 cp` 등으로 직접 복사한다 | 대조와 승인의 기록은 직접 남깁니다 |
 
 ### 가져온 파일에 대한 권한과 감사의 적용
 
-버킷의 객체를 가져오면 볼륨의 파일이 되어 NTFS의 ACL과 ONTAP 감사의 대상이 됩니다. 이 절은 가져오기에 맞춰 ACL과 감사를 설정하는 절차, 기대하는 결과, 실패했을 때의 보는 법, 설계 지침을 설명합니다. 대상은 NTFS 보안 스타일 볼륨과, WINDOWS 파일 시스템 사용자를 가진 Access Point입니다. 이 절은 기술적인 설계 지침이며, 법령이나 규제에의 적합 여부를 판단하는 것이 아닙니다.
+버킷의 객체를 가져오면 볼륨의 파일이 되어 NTFS의 ACL(UNIX 스타일에서는 모드와 NFSv4의 ACL)과 ONTAP 감사의 대상이 됩니다. 이 절은 가져오기에 맞춰 권한과 감사를 설정하는 절차, 기대하는 결과, 실패했을 때의 보는 법, 설계 지침을 설명합니다. 대상은 2가지입니다. NTFS 보안 스타일 볼륨과 WINDOWS 파일 시스템 사용자를 가진 Access Point는 "ACL과 감사의 설정 절차" 이후의 소절에 있습니다. UNIX 보안 스타일 볼륨과 UNIX 파일 시스템 사용자를 가진 Access Point는 LDAP, OIDC, NFSv4의 감사 ACE 소절에 있습니다. 이 절은 기술적인 설계 지침이며, 법령이나 규제에의 적합 여부를 판단하는 것이 아닙니다.
 
 #### 가져오기로 풀고 싶은 요건과 적합한 수단
 
@@ -646,12 +648,12 @@ aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
 | SMB(Windows) 이용자에게 버킷의 데이터를 AD 그룹 단위로 건넨다 | AD에 가입한 SVM에서 AD 그룹을 부모의 ACL에 넣는다 | 1,000건을 넘는 마이그레이션이나 지속적인 동기화가 필요하다. AWS DataSync는 S3에서 SMB 위치로 복제할 때 소유자를 지정한 사용자로 하고, 권한을 놓는 위치의 부모에서 상속합니다([Understanding how DataSync handles file and object metadata](https://docs.aws.amazon.com/datasync/latest/userguide/metadata-copied.html)) |
 | 누가 언제 열었는지를 파일 쪽 감사 로그에 남긴다 | SACL을 붙인 부모 아래에서 가져온 파일의 생성과 읽기가 ONTAP 감사에 남는다 | 호출한 IAM 주체나 IP 주소로 좁히고 싶다. 이들은 ONTAP 감사에 나오지 않으므로 CloudTrail의 데이터 이벤트가 적합합니다 |
 | 가져온 데이터를 스냅샷, SnapMirror, 백업, Autonomous Ransomware Protection(ARP)으로 보호한다 | 볼륨의 기능이며, 가져오기는 설정을 바꾸지 않는다. 이 절의 측정에서는 설정하지 않았다 | 버킷 쪽 보호(버저닝, 복제, 라이프사이클)로 충분하다. 이들은 버킷의 기능이다 |
-| 버킷의 과거 데이터를 볼륨에 한 번만 넣는다 | 목록, 승인, 대조의 기록을 갖춰 1개 버킷에서 가져온다 | 지속적인 동기화, 1,000건을 넘는 마이그레이션, 메타데이터의 완전한 인계. "가져오기의 구분 사용" 표의 3번째 행 |
+| 버킷의 과거 데이터를 볼륨에 한 번만 넣는다 | 목록, 승인, 대조의 기록을 갖춰 1개 버킷에서 가져온다 | 지속적인 동기화, 1,000건을 넘는 마이그레이션, 메타데이터의 완전한 인계. "가져오기의 구분 사용" 표의 "지속적인 동기화" 행 |
 | 버킷을 정본으로 둔 채 NFS나 SMB 파일로 읽는다 | 해당하지 않는다. 가져오기는 복제본을 만들므로 데이터가 버킷과 볼륨의 2곳에 남는다 | Amazon S3 Files는 POSIX 소유자와 권한을 객체의 사용자 정의 메타데이터에 저장합니다([POSIX permissions in S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-posix-permissions.html)). AWS Storage Gateway의 S3 File Gateway는 SMB ACL을 최대 10개 항목까지 저장하며 SACL을 다루지 않습니다([Using Windows ACLs to limit SMB file share access](https://docs.aws.amazon.com/filegateway/latest/files3/smb-acl.html)) |
 
 #### 전제
 
-- 볼륨이 NTFS 보안 스타일이고, Access Point의 파일 시스템 사용자가 WINDOWS일 것. UNIX 스타일 볼륨과 UNIX 사용자의 권한은 모드 비트나 NFSv4 ACL로 판정됩니다([Managing access point access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/s3-ap-manage-access-fsxn.html)). UNIX 스타일에서의 ACL과 감사는 이 절에서 측정하지 않았습니다(이유: 범위 밖. NTFS로 좁혔다)
+- NTFS 절차는 볼륨이 NTFS 보안 스타일이고, Access Point의 파일 시스템 사용자가 WINDOWS인 것이 전제입니다. UNIX 스타일 볼륨과 UNIX 사용자의 권한은 모드 비트나 NFSv4 ACL로 판정됩니다([Managing access point access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/s3-ap-manage-access-fsxn.html)). UNIX 스타일의 절차와 측정은 LDAP, OIDC, NFSv4의 감사 ACE 소절에 있습니다
 - SVM의 CIFS 서버가 워크그룹이거나 AD 가입 중 하나일 것. 다음 표의 차이가 있습니다
 - SMB로 ACL을 붙이고 허가와 거부를 확인하기 위한 Windows 클라이언트가 1대 있을 것. 측정에서는 Windows Server 2022(t3.large)를 SSM 세션으로 조작했습니다
 - ONTAP 관리 엔드포인트에 HTTPS로 도달할 수 있는 곳(파일 시스템의 VPC 안)과 파일 시스템 관리자의 자격 증명이 있을 것. 감사 설정과 ACL 되읽기에 사용합니다. 이 작업은 스택의 `OntapSecretArn`과는 별개이며, 관리자의 자격 증명을 스택의 시크릿에 넣을 이유가 되지 않습니다
@@ -779,6 +781,200 @@ aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
 | SMB의 목록이 거부가 아니라 "예기치 않은 네트워크 오류"가 된다(AD 가입) | 허가되지 않은 사용자의 목록 3회 중 1회 | 원인은 확인하지 않았다. 거부와 마찬가지로 부모의 ACL을 읽어 확인한다 |
 | ONTAP 감사에 기록이 없다 | SACL이 없는 부모 아래는 0건. 로그는 닫기 전에는 읽을 수 없다 | 부모에 SACL이 있는지, 감사가 `enabled`인지 되읽고, 로그를 닫은 뒤에 읽는다 |
 
+#### LDAP의 UNIX 사용자를 Access Point의 파일 시스템 사용자로 하는 절차
+
+UNIX 보안 스타일 볼륨의 Access Point는 파일 시스템 사용자(UNIX)를 이름으로 받고, ONTAP이 그 이름을 UID와 GID로 해석합니다. 해석은 SVM의 name service switch(ns-switch) 설정으로 정해지며, `passwd`와 `group` 양쪽에 `files`(ONTAP의 로컬 UNIX 사용자와 UNIX 그룹)나 `ldap` 등 유효한 source가 필요합니다([Troubleshooting S3 access point issues](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/troubleshooting-access-points-for-fsxn.html), 2026-12-09 확인). `UnixUser` 항목은 이름뿐이며, UID와 GID를 넘기는 항목은 없습니다([OntapUnixFileSystemUser](https://docs.aws.amazon.com/fsx/latest/APIReference/API_OntapUnixFileSystemUser.html), 2026-12-09 확인). LDAP의 UNIX 사용자를 사용하면, 가져온 파일의 소유자를 LDAP의 `uidNumber`와 `gidNumber`로 할 수 있습니다.
+
+다음 명령은 측정에서 사용한 것입니다. `<...>`는 자신의 환경 값으로 바꿔 읽습니다. ONTAP REST는 파일 시스템의 관리 엔드포인트에 `fsxadmin`으로 호출합니다. 요청의 본문은 다시 읽은 설정으로 조립한 것이며, 실측에서 보낸 본문의 전문은 남기지 않았습니다. LDAP 서버는 같은 VPC의 OpenLDAP 2.6.10(Ubuntu 24.04)이며, 포트 389, 평문, 익명 읽기입니다. 389는 FSx for ONTAP의 보안 그룹에서 허용합니다. LDAPS, STARTTLS, 바인드 있음은 측정하지 않았습니다(이유: 시간).
+
+1. SVM의 LDAP 클라이언트 구성을 RFC 2307 스키마로 만듭니다. `schema`는 ONTAP의 기본 스키마 이름 `RFC-2307`(대문자, 하이픈)로 넘깁니다. `rfc_2307`은 ONTAP이 스키마 이름으로 받아들이지 않고 코드 4915203으로 거부했습니다(1회).
+
+      ```bash
+   curl -sk --user fsxadmin -X POST "https://<관리 엔드포인트>/api/name-services/ldap" \
+     -H 'Content-Type: application/json' \
+     -d '{"svm": {"name": "<SVM 이름>"}, "servers": ["<LDAP 서버의 IP 주소>"], "schema": "RFC-2307", "base_dn": "<베이스 DN>", "port": 389, "min_bind_level": "anonymous"}'
+   curl -sk --user fsxadmin "https://<관리 엔드포인트>/api/name-services/ldap?svm.name=<SVM 이름>&fields=*"
+   ```
+
+2. ns-switch의 `passwd`와 `group`을 `files,ldap`로 합니다. PATCH는 비동기 작업을 반환하므로 다시 읽어서 확인합니다.
+
+      ```bash
+   curl -sk --user fsxadmin -X PATCH "https://<관리 엔드포인트>/api/svm/svms/<SVM의 UUID>" \
+     -H 'Content-Type: application/json' \
+     -d '{"nsswitch": {"passwd": ["files", "ldap"], "group": ["files", "ldap"]}}'
+   curl -sk --user fsxadmin "https://<관리 엔드포인트>/api/svm/svms/<SVM의 UUID>?fields=nsswitch"
+   ```
+
+3. LDAP에 있는 이름을 `UnixUser`에 지정하여 Access Point를 만듭니다. 생성 API는 사용자를 해석할 수 있었는지와 관계없이 `CREATING`을 반환합니다. `describe-s3-access-point-attachments`로 `AVAILABLE` 또는 `FAILED`가 될 때까지 기다립니다. 측정에서는 12~45초였습니다.
+
+      ```bash
+   echo '{"VolumeId": "<fsvol-ID>", "FileSystemIdentity": {"Type": "UNIX", "UnixUser": {"Name": "<LDAP에 있는 사용자 이름>"}}}' > ap-config.json
+   aws fsx create-and-attach-s3-access-point --name <Access Point 이름> --type ONTAP --ontap-configuration file://ap-config.json
+   aws fsx describe-s3-access-point-attachments --names <Access Point 이름> --query 'S3AccessPointAttachments[0].[Lifecycle,LifecycleTransitionReason.Message]'
+   ```
+
+4. 가져옵니다(`CopyObject` 또는 상태 머신의 `targetPrefix`). 파일의 소유자는 NFS로 마운트하여 `ls -ln`으로 숫자를 읽습니다. ID 도메인의 대응을 설정하지 않은 환경에서는 NFSv4.1의 소유자가 어느 사용자든 65534로 표시되었으므로, 소유자의 확인은 NFSv3으로 합니다(아래 표).
+
+      ```bash
+   aws s3api copy-object --bucket <AccessPointAlias> --key <키> --copy-source <원본 버킷>/<키>
+   sudo mount -t nfs -o vers=3 <SVM의 NFS 엔드포인트>:/<접합 경로> /mnt/v3
+   ls -ln /mnt/v3/<키>
+   ```
+
+   SVM의 unix-user 캐시 설정은 다음 명령으로 읽습니다. 측정에서는 `ttl`을 기본값 `P1D`와 `PT1M`의 2가지로 했습니다(`PT1M`일 때 다시 읽은 값은 `ttl`과 `negative_ttl`이 모두 `PT1M`).
+
+      ```bash
+   curl -sk --user fsxadmin "https://<관리 엔드포인트>/api/name-services/cache/unix-user/settings/<SVM의 UUID>"
+   ```
+
+#### LDAP 사용자에서 기대하는 결과
+
+조건: ONTAP 9.19.1P4D3, 2026-12-09 UTC, ap-northeast-1, 1세대 `SINGLE_AZ_1`(1,024 GiB, 128 MBps), UNIX 보안 스타일 볼륨. LDAP의 사용자는 `ldapuser1`(uid 20001, 주 그룹 gid 20100)과 `ldapuser2`(uid 20002, 주 그룹 gid 20200)입니다. 그룹 `ldapgrp`(gid 20100)의 멤버는 `ldapuser1`뿐입니다. 횟수와 각 조건은 [LDAP, OIDC, UNIX의 감사, 복원 대기의 확인 결과](#ldap-oidc-unix의-감사-복원-대기의-확인-결과)에 있습니다.
+
+| 확인할 항목 | 기대하는 결과 |
+|---|---|
+| LDAP에만 있는 사용자로 Access Point를 만든다 | `AVAILABLE`(3/3). LDAP 설정 전(1/1), ns-switch에서 `ldap`를 뺀 상태(3/3), LDAP에도 로컬에도 없는 이름(3/3), 숫자 UID를 이름으로 한 경우(3/3)는 `FAILED`. API 호출은 성공하고, 39~45초 후에 `FAILED`가 된다 |
+| 가져온 파일의 소유자(NFSv3) | uid는 LDAP의 `uidNumber`, gid는 LDAP의 `gidNumber`(사용자의 주 그룹), 모드 644. `ldapuser1`은 20001:20100, `ldapuser2`는 20002:20200. `CopyObject`와 `PutObject`가 같다(각 Access Point에서 3회씩). 그룹의 `memberUid`는 사용되지 않는다 |
+| 같은 파일의 소유자(NFSv4.1) | LDAP의 사용자도 로컬 UNIX 사용자(대조)도 uid 65534, gid 65534(`nobody`). NFSv3에서는 숫자로 읽을 수 있다. ID 도메인의 대응을 설정한 경우는 측정하지 않았다 |
+| 모드 640 파일의 읽기(소유자 20001, 그룹 20100) | uid 20001, gid 20100(소유자와 그룹이 맞는 쪽)은 NFSv3에서 3/3 읽힌다. uid 20002, gid 20200은 3/3 `Permission denied`. NFSv4.1도 같다(각 1회). S3에서는 `ldapuser1`의 Access Point의 `GetObject`는 3/3 성공, `ldapuser2`의 Access Point는 3/3 `AccessDenied` |
+| LDAP 서버의 정지(`slapd`를 정지하고 포트 389를 닫았다) | 해석된 사용자의 Access Point는 `AVAILABLE`인 채이며, `CopyObject`와 `PutObject`가 계속 성공한다. `ttl=P1D`에서 5분 8초에 28/28, `ttl=PT1M`에서 32분 25초에 96/96. 정지 중에 해석된 이름으로 Access Point를 만들면 `AVAILABLE`(3/3), 한 번도 해석하지 않은 이름이면 `FAILED`(1/1) |
+| LDAP의 `uidNumber` 변경 | 반영되지 않는다. 기존 Access Point의 3회 `PutObject`도, 약 4분 후에 `ttl=PT1M`으로 만든 새 Access Point도, 변경 전 uid의 파일을 만들었다 |
+
+이 결과에서 다음을 전제로 합니다.
+
+- 사용자는 이름으로 넘깁니다. 숫자 UID를 이름 칸에 넘겼을 때의 취급은 확인한 범위의 문서(API 레퍼런스와 사용자 가이드)에는 보이지 않았고, 실기에서는 3/3이 `FAILED`였습니다.
+- 해석한 UID와 GID는 요청마다 LDAP을 조회하고 있지 않습니다. LDAP을 멈춰도 데이터 조작이 계속되었고 `uidNumber`의 변경도 반영되지 않았으므로, ONTAP의 어딘가에 해석이 끝난 값이 남아 있다고 읽을 수 있습니다. 어느 계층에 남는지, `ttl`의 변경이 어디에 작용하는지는 확인하지 않았습니다.
+- `uidNumber`를 바꾸는 운용이 있을 때는, 변경이 Access Point에 반영되었는지를 파일의 소유자로 확인하고 나서 사용합니다. 반영시키는 수단(캐시의 삭제, Access Point의 재작성)은 측정하지 않았습니다(이유: `fsxadmin`의 REST에서 해당하는 API가 보이지 않았고, ONTAP의 CLI는 사용하지 않았다).
+- 정지가 길 때의 동작은 측정하지 않았습니다. 32분 25초의 정지에서는 Access Point가 `MISCONFIGURED`가 되지 않았습니다.
+
+#### LDAP의 Access Point가 FAILED가 될 때의 보는 법
+
+| 증상 | 확인한 것 | 보는 법과 대처 |
+|---|---|---|
+| 생성의 약 40초 후에 `Lifecycle=FAILED`, `LifecycleTransitionReason.Message`가 `Failed to lookup the provided user in ONTAP.` | LDAP 설정 전, LDAP에도 로컬에도 없는 이름, 숫자 UID, ns-switch에서 `ldap`를 뺀 상태의 합계 10회가 모두 이 형태 | 순서대로 확인한다. (1) 이름이 LDAP에 있는지(`ldapsearch`). (2) SVM의 LDAP 구성을 읽는다(절차 1의 다시 읽기). (3) ns-switch의 `passwd`와 `group` 양쪽에 `ldap`가 있는지. (4) 이름을 문자열로 넘기고 있는지. 고친 뒤에는 `FAILED`인 Access Point를 `aws fsx detach-and-delete-s3-access-point --name <이름>`으로 지우고 다시 만든다(`FAILED`인 것은 목록에 남는다) |
+| `LifecycleTransitionReason`의 `OntapError`가 비어 있다 | `FAILED` 어느 것이든 비어 있고 `Message`만 들어 있었다 | API 레퍼런스에 있는 `OntapError` 항목은 이 실패에서는 비어 있었다. `Message`를 읽는다 |
+| ONTAP에서 이름 해석을 확인하고 싶지만 `show-creds`가 `405 invalid operation` | `private/cli/vserver/services/access-check/authentication/show-creds`가 `405`, `cluster/nodes`가 0건(`fsxadmin`의 REST, 1회) | REST로는 확인할 수 없었다. Access Point 생성의 성공과 실패로 확인한다 |
+| ns-switch를 `files,ldap`로 되돌린 직후 | 70초 후의 생성이 3/3 `AVAILABLE` | 되돌린 뒤, 기다리지 않고 만들 수 있었다 |
+| LDAP이 멈춰 있는 동안의 생성 | 해석된 이름은 `AVAILABLE`(3/3), 한 번도 해석하지 않은 이름은 `FAILED`(1/1) | LDAP을 되돌린 뒤에 만든다 |
+
+#### 호출 측을 OIDC의 ID로 하는 구성
+
+호출 측(`CopyObject` 등을 호출하는 주체)을 IAM의 사용자나 역할이 아니라 외부 OIDC IdP의 ID로 하는 구성입니다. 측정에서는 Amazon Cognito의 사용자 풀을 IdP로 했습니다. IAM에 OIDC 공급자를 등록하고, 역할의 신뢰 정책에서 `sts:AssumeRoleWithWebIdentity`를 허용합니다. 맡은 역할이 Access Point의 정책과 IAM의 정책으로 인가됩니다. 파일 시스템 측의 인가는 OIDC의 ID가 아니라 Access Point의 파일 시스템 사용자입니다.
+
+1. IAM에 OIDC 공급자를 등록합니다. issuer는 `https://cognito-idp.<리전>.amazonaws.com/<사용자 풀 ID>`, 클라이언트 ID는 Cognito의 앱 클라이언트 ID입니다. 다음 명령은 IAM 문서의 형태로 쓴 것이며, 측정에서 실행한 인수의 전문은 남기지 않았습니다.
+
+      ```bash
+   aws iam create-open-id-connect-provider \
+     --url https://cognito-idp.<리전>.amazonaws.com/<사용자 풀 ID> \
+     --client-id-list <앱 클라이언트 ID>
+   ```
+
+2. 역할의 신뢰 정책에 `aud`와 `sub`의 조건을 씁니다. `<ISS>`는 issuer에서 `https://`를 뺀 `cognito-idp.<리전>.amazonaws.com/<사용자 풀 ID>`입니다.
+
+      ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Principal": {"Federated": "arn:aws:iam::<계정 ID>:oidc-provider/<ISS>"},
+       "Action": "sts:AssumeRoleWithWebIdentity",
+       "Condition": {"StringEquals": {"<ISS>:aud": "<앱 클라이언트 ID>", "<ISS>:sub": "<허용하는 사용자의 sub>"}}
+     }]
+   }
+   ```
+
+   IAM의 OIDC 기본 조건 키는 `amr`, `aud`, `email`, `oaud`, `sub`입니다([OIDC federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html), 2026-12-09 확인). 그룹으로 좁히려고 `<ISS>:cognito:groups`와 `<ISS>:groups`를 조건에 쓰면, `create-role`이 `MalformedPolicyDocument: Conditions must be prefaced by a vendor.`로 거부했습니다(2회). 측정에서는 `sub`로 좁혔습니다. 사용자 풀 쪽에서 그룹별로 앱 클라이언트(`aud`)를 나누는 설계는 시도하지 않았습니다(이유: 시간).
+
+3. Access Point의 정책에서 역할을 이름으로 허용하고, 그 밖은 거부합니다. 관리에 쓰는 역할은 예외에 넣습니다. 정책은 `aws s3control put-access-point-policy --account-id <12자리> --name <Access Point 이름> --policy file://ap-policy.json`으로 붙입니다.
+
+      ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [
+       {"Sid": "AllowOidcRole", "Effect": "Allow",
+        "Principal": {"AWS": "arn:aws:iam::<계정 ID>:role/<OIDC용 역할>"},
+        "Action": ["s3:PutObject", "s3:GetObject", "s3:ListBucket"],
+        "Resource": ["arn:aws:s3:<리전>:<계정 ID>:accesspoint/<Access Point 이름>", "arn:aws:s3:<리전>:<계정 ID>:accesspoint/<Access Point 이름>/object/*"]},
+       {"Sid": "DenyEveryoneElse", "Effect": "Deny", "Principal": {"AWS": "*"}, "Action": "s3:*",
+        "Resource": ["arn:aws:s3:<리전>:<계정 ID>:accesspoint/<Access Point 이름>", "arn:aws:s3:<리전>:<계정 ID>:accesspoint/<Access Point 이름>/object/*"],
+        "Condition": {"ArnNotLike": {"aws:PrincipalArn": ["arn:aws:iam::<계정 ID>:role/<OIDC용 역할>", "arn:aws:iam::<계정 ID>:role/<관리용 역할>"]}}}
+     ]
+   }
+   ```
+
+4. IdP가 발급한 ID 토큰으로 역할을 맡아 호출합니다. 토큰은 파일에 저장하지 않거나 사용한 뒤에 지웁니다.
+
+      ```bash
+   aws sts assume-role-with-web-identity --role-arn <OIDC용 역할의 ARN> --role-session-name <사용자별 이름> --web-identity-token file://<토큰 파일>
+   ```
+
+   반환된 임시 자격 증명으로 `aws s3api copy-object`를 호출합니다. 사용자를 구별하려면 역할이 아니라 세션 이름(`roleSessionName`)과 `sub`를 사용합니다.
+
+측정 결과입니다. 조건은 ONTAP 9.19.1P4D3, 2026-12-09 UTC, ap-northeast-1, UNIX 스타일 볼륨, Access Point의 사용자는 ONTAP의 로컬 UNIX 사용자(uid 30001, gid 30100)입니다.
+
+| 확인할 항목 | 기대하는 결과 |
+|---|---|
+| 허용된 사용자의 토큰으로 역할을 맡아 `CopyObject` | 맡기 3/3 성공, `CopyObject` 3/3 성공 |
+| 허용되지 않은 사용자의 토큰으로 역할을 맡기 | 3/3 `AccessDenied`(`Not authorized to perform sts:AssumeRoleWithWebIdentity`). 신뢰의 `sub`가 다른 역할을 허용된 사용자가 맡는 대조도 `AccessDenied`(1/1) |
+| Access Point의 정책으로 다른 역할을 거부 | 허용한 역할은 3/3 성공. 맡기는 성공하지만 정책이 허용하지 않는 역할은 3/3 `AccessDenied`(CloudTrail의 `errorMessage`는 `with an explicit deny in a resource-based policy`)이며 파일은 만들어지지 않는다. 예외로 한 관리용 SSO 역할은 3/3 성공 |
+| CloudTrail의 관리 이벤트(`AssumeRoleWithWebIdentity`) | `userIdentity.type`은 `WebIdentityUser`. `identityProvider`(issuer), `userName`(`sub`), `principalId`, `responseElements`의 `subjectFromWebIdentityToken`, `provider`, `audience`, `requestParameters.roleArn`, `roleSessionName`에 OIDC의 ID가 남는다(성공 11건) |
+| CloudTrail의 데이터 이벤트(`CopyObject`, `GetObject`) | `userIdentity.type`은 `AssumedRole`(`WebIdentityUser`가 아님). 역할의 ARN에 세션 이름이 붙고, OIDC의 ID는 `sessionContext.webIdFederationData`의 `federatedProvider`와 `attributes`(`<ISS>:amr`, `:aud`, `:sub`)에 남는다. `CopyObject` 1회마다 `AWS Internal`의 `GetObject`가 1건 붙는다 |
+| 실패한 `AssumeRoleWithWebIdentity` | 사용한 trail에 0건(`lookup-events`로도 0건). 실패한 것은 4회. trail에 나오지 않는 이유는 확인하지 않았다 |
+| 파일 측(소유자와 ONTAP의 감사) | OIDC 6회와 SSO 6회의 생성이 모두 uid 30001, gid 30100, ONTAP의 감사는 `Source=HTTP`, `uid=30001 gid=30100`의 12건. OIDC의 `sub`, 역할, 세션 이름은 파일에도 감사에도 나오지 않는다 |
+
+"누가" 호출했는지는 CloudTrail에, "어느 파일의 ID로" 만들어졌는지는 ONTAP의 감사에 남으므로, 키와 시각으로 대조합니다. CloudTrail의 기록에 쓴 trail은 이 세션이 만든 것이 아닌 기존 trail이었습니다.
+
+S3 Access Grants로 OIDC의 ID에 권한을 건네는 구성도 시도했습니다. S3 Access Grants의 문서가 위치로 드는 것은 기본의 `s3://`, 버킷, 버킷 안의 접두사입니다([concepts](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-grants-concepts.html), [locations](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-grants-location.html), 2026-12-09 확인). FSx for ONTAP의 문서가 Access Point의 인가로 드는 것은 호출자의 IAM 정책, Access Point의 정책, VPC 엔드포인트의 정책, SCP, 파일 시스템 사용자입니다([Managing access point access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/s3-ap-manage-access-fsxn.html), 2026-12-09 확인). 실측에서는 범용 버킷의 접두사에 대한 grant는 만들 수 있었고, `GetDataAccess`가 `s3://<버킷>/t5/*`를 반환했습니다(대조). FSx for ONTAP의 Access Point를 대상으로 한 grant는, 별칭을 버킷으로 지정하면 `InvalidAccessGrant`(요청한 S3 버킷을 찾을 수 없다는 취지의 메시지), Access Point의 ARN 형태에서는 `InvalidAccessGrant: The specified Access Grant is invalid`로 만들 수 없었습니다(각 1회). 그래서 호출 측의 제한은 Access Point의 정책과 IAM의 역할로 합니다. 위치를 등록하는 역할의 신뢰 정책에는 `aws:SourceArn`과 `aws:SourceAccount`의 조건이 필요했습니다(추가하기 전에는 `InvalidIamRole`, 1회).
+
+#### UNIX 볼륨에서 NFSv4의 감사 ACE를 붙여 감사하는 절차
+
+UNIX 보안 스타일 볼륨에서는 SMB의 SACL 대신, NFSv4 ACL의 감사 ACE로 ONTAP 감사의 대상을 정합니다. 측정의 조건은 ONTAP 9.19.1P4D3, 2026-12-09 UTC, ap-northeast-1, UNIX 스타일 볼륨(Access Point의 사용자는 root)입니다.
+
+1. SVM의 NFSv4 ACL을 활성화합니다. 기본값은 `v40_features.acl_enabled`와 `v41_features.acl_enabled`가 모두 `false`입니다. `nfs4_setfacl`은 활성화하기 전에는 사용할 수 없습니다(클라이언트에는 `nfs4-acl-tools`를 설치합니다).
+
+      ```bash
+   curl -sk --user fsxadmin -X PATCH "https://<관리 엔드포인트>/api/protocols/nfs/services/<SVM의 UUID>" \
+     -H 'Content-Type: application/json' \
+     -d '{"protocol": {"v40_features": {"acl_enabled": true}, "v41_features": {"acl_enabled": true}}}'
+   curl -sk --user fsxadmin "https://<관리 엔드포인트>/api/protocols/nfs/services/<SVM의 UUID>?fields=protocol"
+   ```
+
+2. ONTAP의 감사를 활성화합니다. 로그용 볼륨은 NTFS 절차 5와 마찬가지로 FSx의 API로 따로 만듭니다(이 측정의 접합 경로는 `/audit_log`). 본문은 다시 읽은 설정으로 조립한 것입니다.
+
+      ```bash
+   curl -sk --user fsxadmin -X POST "https://<관리 엔드포인트>/api/protocols/audit" \
+     -H 'Content-Type: application/json' \
+     -d '{"svm": {"name": "<SVM 이름>"}, "enabled": true, "log_path": "/audit_log", "log": {"format": "xml"}, "events": {"file_operations": true}}'
+   ```
+
+3. NFSv4.1로 마운트하고, 놓는 위치의 부모에 감사 ACE를 붙입니다. `U`는 감사의 ACE, `f`와 `d`는 파일과 디렉터리로의 상속, `S`와 `F`는 성공과 실패의 기록입니다. 다시 읽어서, 부모의 ACE와 그 아래에 만든 새 파일에 상속된 ACE(`U:SF:EVERYONE@:rwadxtTnNcCoy`)를 확인했습니다.
+
+      ```bash
+   sudo mount -t nfs -o vers=4.1 <SVM의 NFS 엔드포인트>:/<접합 경로> /mnt/v4
+   sudo nfs4_setfacl -a U:fdSF:EVERYONE@:rwaDdxtTnNcCoy /mnt/v4/<부모>
+   sudo nfs4_getfacl /mnt/v4/<부모>
+   ```
+
+4. `CopyObject`, `PutObject`, `GetObject`를 실행하고, 로그를 닫아서 읽습니다. 로그 파일(`audit_<SVM 이름>_D….xml`)이 보일 때까지 닫은 뒤 20~60초 걸렸습니다. NFS의 읽기는 클라이언트의 페이지 캐시를 버릴 때까지(`echo 3 > /proc/sys/vm/drop_caches`) 감사에 0건이었습니다. 쓰기 직후의 읽기가 캐시에서 반환되기 때문입니다.
+
+      ```bash
+   curl -sk --user fsxadmin -X POST "https://<관리 엔드포인트>/api/private/cli/vserver/audit/rotate-log" \
+     -H 'Content-Type: application/json' -d '{"vserver": "<SVM 이름>"}'
+   ```
+
+기록의 결과입니다(NFSv4 감사 ACE가 있는 부모 아래. 각 3회, `uid 20001`의 NFSv4.1 쓰기는 1회).
+
+| 조작 | 감사의 기록 | `Source` | 주체 |
+|---|---|---|---|
+| S3의 `CopyObject`, `PutObject` | `4656 Create Object`(`CopyObject`와 `PutObject`가 같은 형태. 구별하는 필드는 없다. `4663 Write Object`는 붙지 않는다) | HTTP | `SubjectUnix Uid=0 Gid=1`(Access Point의 root. 숫자) |
+| S3의 `GetObject` | `4663 Read Object` | HTTP | 같다 |
+| NFSv3의 쓰기 | `4656 Create Object`와 `4663 Write Object` | NFSv3 | `Uid=0 Gid=0` |
+| NFSv4.1의 쓰기 | `4656 Open Object`, `4663 Write Object`, `4658 Close Object` | NFSv4 | `Uid=0`, `uid 20001`로의 쓰기는 `Uid=20001 Gid=20100`(이름이 아니라 숫자) |
+| NFS의 읽기(캐시를 버린 뒤. NFSv3은 6회, NFSv4.1은 3회) | `4663 Read Object`(NFSv4에는 `4656`과 `4658`도 붙는다) | NFSv3, NFSv4 | `Uid=0 Gid=0` |
+| 감사 ACE가 없는 부모 아래의 모든 조작(S3와 NFS, 각 3회) | 0건 | | |
+
+NFSv4의 감사 ACE를 붙여도, Access Point의 `CopyObject`, `PutObject`, `GetObject`(9/9)는 `AccessDenied`가 되지 않았습니다. UNIX 스타일에서는 NTFS의 SMB 기록과 달리 `SubjectUnix`에 숫자의 uid와 gid가 들어가고 사용자 이름은 들어가지 않습니다. IAM의 주체는 감사에 나오지 않습니다. 로그용 볼륨의 철거는 NTFS와 마찬가지로 감사 설정을 먼저 삭제합니다([장애 시 대처](#장애-시-대처)).
+
 #### 설계 지침
 
 | 알고 싶은 것 | 보는 곳 | 그 기록에 나오지 않는 것 |
@@ -786,6 +982,20 @@ aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
 | 어느 IAM 주체가, 어느 버킷의 어느 키에서 어느 키로 복사했는가 | CloudTrail의 데이터 이벤트(`userIdentity`, `x-amz-copy-source`, `key`) | 파일 시스템 쪽 사용자(SID도) |
 | 어느 파일 식별(SID)이 어느 경로를 만들고 읽었는가 | ONTAP 감사(`Source=HTTP`). SACL이 있는 부모 아래만 | IAM 주체, 호출자의 IP 주소(`SubjectIP`는 AWS 쪽 주소), 복사라는 사실, 복사 원본의 읽기 |
 | 누가 SMB로 열었는가 | ONTAP 감사(`Source=CIFS`) | S3 경로의 조작 |
+
+다음 2개의 표는 ID의 종류별로 파일과 기록에 무엇이 나오는지를 정리한 것입니다. 첫 번째는 Access Point의 파일 시스템 사용자의 종류, 두 번째는 호출 측의 ID의 종류입니다.
+
+| Access Point의 파일 시스템 사용자 | 가져온 파일의 소유자 | ONTAP 감사의 주체(S3 경로) |
+|---|---|---|
+| 워크그룹 CIFS 서버의 로컬 사용자(WINDOWS) | `<CIFS 서버 이름>\<사용자명>`, 그룹은 `<CIFS 서버 이름>\None` | SID뿐. `SubjectUserName`은 `Not Present` |
+| AD의 도메인 사용자(WINDOWS) | `<도메인>\<사용자명>`, 그룹은 `Domain Users` | SID뿐. `SubjectUserName`은 `Not Present` |
+| LDAP의 UNIX 사용자(UNIX) | uid는 LDAP의 `uidNumber`, gid는 LDAP의 `gidNumber`(NFSv3으로 읽은 숫자) | LDAP 사용자로의 감사는 측정하지 않았다(이유: 시간). 로컬 UNIX 사용자에서는 숫자의 uid와 gid |
+| ONTAP의 로컬 UNIX 사용자(UNIX) | ONTAP unix-user의 uid와 gid(측정의 `localuser1`은 30001:30100) | `SubjectUnix`의 숫자 uid와 gid(`uid=30001 gid=30100`). root는 `Uid=0 Gid=1`. 이름은 나오지 않는다 |
+
+| 호출 측의 ID | CloudTrail의 주체 | 파일의 소유자와 ONTAP의 감사에 나오는가 |
+|---|---|---|
+| IAM의 역할(Identity Center의 역할을 포함) | 데이터 이벤트의 `userIdentity.type`은 `AssumedRole`. 역할의 ARN과 세션 이름이 나온다. Identity Center의 사용자는 `onBehalfOf` | 나오지 않는다. 소유자와 감사의 주체는 Access Point의 파일 시스템 사용자 |
+| OIDC의 ID(`AssumeRoleWithWebIdentity`) | 관리 이벤트는 `WebIdentityUser`(`identityProvider`, `userName`이 `sub`). 데이터 이벤트는 `AssumedRole`이며, OIDC의 ID는 `sessionContext.webIdFederationData`에 남는다 | 나오지 않는다. 소유자와 감사의 주체는 Access Point의 파일 시스템 사용자 |
 
 - 감사는 2개의 기록으로 역할이 다르므로, 키와 시각으로 대조합니다. CloudTrail의 로그 파일은 이벤트 후 9~457초에 S3에 놓였습니다(워크그룹은 9~301초의 36건, AD 가입은 10~457초의 122건). ONTAP의 로그는 닫기 전에는 읽을 수 없습니다. `CopyObject` 1회마다 복사 원본 읽기의 `GetObject`(`AWS Internal`) 기록이 1건 붙으므로, 건수를 셀 때는 제외합니다
 - FSx for ONTAP의 S3 Access Points 호환성 표는 `PutObjectAcl`을 미지원으로 하고 있으므로([Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)), 가져온 파일의 ACL은 놓는 위치의 부모에서 상속하는 것만으로 정해집니다. 가져오기 전에 부모에 ACL을 붙입니다. 가져온 뒤에 부모의 ACL을 바꿨을 때 가져온 파일에 반영되는지는 측정하지 않았습니다(이유: 범위 밖)
@@ -1070,6 +1280,9 @@ aws ecr describe-images --repository-name <리포지토리> --image-ids imageTag
 | 아카이브용 버킷의 버저닝 | `aws s3api get-bucket-versioning --bucket <ArchiveBucketName>` | `EnableArchiveVersioning=true`이면 `Enabled`, `false`(기본값)이면 `Suspended`(2026-12-08, `false`에서 1회). `Suspended`인 버킷에서는 `DeleteObject`가 이전 버전을 남기지 않는 `null` 삭제 마커를 붙인다 | 서명 기록이나 사본을 덮어쓰기와 삭제에서 되돌릴 수 있게 하고 싶을 때는 `EnableArchiveVersioning=true`로 하여 업데이트한다 |
 | 가져오기 대상 부모 디렉터리의 ACL(NTFS 스타일) | Windows에서 `icacls \\<SVM의 DNS 이름>\<공유 이름>\<부모>`, 또는 ONTAP REST의 `/api/protocols/file-security/permissions/<SVM의 UUID>/<URL 인코딩한 경로>`를 읽는다 | Access Point의 사용자(또는 그 그룹)에 변경 권한의 ACE가 상속 포함(`(OI)(CI)`)으로 있다. 가져온 파일의 소유자는 Access Point의 사용자이며 ACL은 부모에서의 상속이 된다(ONTAP 9.19.1P4D3, 2026-12-09, 워크그룹과 AD 가입, 각 3회 이상) | 가져오기가 `AccessDenied`가 되고 아무것도 만들어지지 않을 때는 Access Point의 사용자를 부모의 ACL에 추가한다. 워크그룹에서 `icacls /grant`가 변환 오류로 실패하면 SID를 직접 넘겨 DACL을 쓴다([가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)) |
 | ONTAP 감사(NTFS 스타일) | `curl -sk --user fsxadmin "https://<관리 엔드포인트>/api/protocols/audit?svm.name=<SVM 이름>&fields=*"`와 부모의 SACL을 ONTAP REST로 읽는다 | `enabled`가 `true`, `events.file_operations`가 `true`, `log_path`가 접합 경로에 있는 로그용 볼륨. SACL이 있는 부모 아래에서 `CopyObject`가 4656(Create Object), `Source=HTTP`, SID만으로 기록된다. SACL이 없는 부모 아래는 0건(ONTAP 9.19.1P4D3, 2026-12-09, 각 3회 이상) | 기록이 없을 때는 부모의 SACL, 감사의 `enabled`, 로그를 닫았는지를 확인한다. 로그용 볼륨은 따로 만든다([가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)) |
+| LDAP의 UNIX 사용자(UNIX 스타일. ns-switch와 캐시) | `curl -sk --user fsxadmin "https://<관리 엔드포인트>/api/name-services/ldap?svm.name=<SVM 이름>&fields=*"`, `curl -sk --user fsxadmin "https://<관리 엔드포인트>/api/svm/svms/<SVM의 UUID>?fields=nsswitch"`, `aws fsx describe-s3-access-point-attachments --query 'S3AccessPointAttachments[].[Name,Lifecycle,LifecycleTransitionReason.Message]'` | LDAP 구성의 `schema`가 `RFC-2307`, `servers`와 `base_dn`이 자신의 LDAP, ns-switch의 `passwd`와 `group` 양쪽에 `ldap`가 있다. 이름을 지정한 Access Point가 `AVAILABLE`. 가져온 파일의 소유자가 LDAP의 `uidNumber`와 `gidNumber`(ONTAP 9.19.1P4D3, 2026-12-09, 3회 이상). LDAP을 멈춰도 해석된 사용자의 데이터 조작은 32분 25초 계속되었으나(96/96), `uidNumber`의 변경은 반영되지 않았다 | `FAILED`는 이름, LDAP의 구성, ns-switch의 순서로 읽는다([LDAP의 Access Point가 FAILED가 될 때의 보는 법](#ldap의-access-point가-failed가-될-때의-보는-법)). `uidNumber`를 바꾸는 운용이 있을 때는 반영을 파일의 소유자로 확인한다. 반영시키는 수단은 측정하지 않았다 |
+| OIDC의 ID를 호출 측으로 할 때의 신뢰 정책 | `aws iam get-role --role-name <역할 이름> --query Role.AssumeRolePolicyDocument`, `aws s3control get-access-point-policy --account-id <12자리> --name <Access Point 이름>` | 신뢰 정책의 조건이 `aud`와 `sub` 등 IAM의 OIDC 기본 조건 키뿐. 허용되지 않은 사용자의 토큰에서는 맡기가 `AccessDenied`(3/3). Access Point의 정책이 역할을 이름으로 허용하고, 그 밖은 거부한다(2026-12-09, 각 3회) | 조건에 그룹(`cognito:groups` 등)을 쓰면 `create-role`이 `MalformedPolicyDocument`로 거부한다(2회). `sub`로 좁히거나, 앱 클라이언트를 나누는 설계로 한다(후자는 미측정. 이유: 시간). 실패한 맡기는 사용한 trail에 남지 않았으므로, 클라이언트 측의 오류로 구분한다 |
+| NFSv4의 감사 ACE(UNIX 스타일) | `curl -sk --user fsxadmin "https://<관리 엔드포인트>/api/protocols/nfs/services/<SVM의 UUID>?fields=protocol"`, `nfs4_getfacl <부모의 경로>`, `curl -sk --user fsxadmin "https://<관리 엔드포인트>/api/protocols/audit?svm.name=<SVM 이름>&fields=*"` | `v40_features.acl_enabled`와 `v41_features.acl_enabled`가 `true`, 부모에 `U:fdSF:EVERYONE@`의 감사 ACE, 감사가 `enabled`. S3 경로는 `4656`(Create Object), `4663`(Read Object), `Source=HTTP`, 숫자의 uid와 gid로 기록된다. 감사 ACE가 없는 부모 아래는 0건(ONTAP 9.19.1P4D3, 2026-12-09, 각 3회) | NFSv4의 ACL을 활성화하고 나서 `nfs4_setfacl`을 사용한다(기본값은 `false`). NFS의 읽기가 0건일 때는 클라이언트의 페이지 캐시를 버리고 나서 읽는다. 로그를 닫은 뒤에 읽는다([UNIX 볼륨에서 NFSv4의 감사 ACE를 붙여 감사하는 절차](#unix-볼륨에서-nfsv4의-감사-ace를-붙여-감사하는-절차)) |
 | CloudTrail의 데이터 이벤트(가져오기 호출자의 기록) | `aws cloudtrail get-event-selectors --trail-name <trail 이름>`으로 `AWS::S3::AccessPoint`가 대상인지 확인한다 | 전달 대상 S3의 로그에 `CopyObject`의 `userIdentity`, 놓는 위치의 키, `x-amz-copy-source`가 남는다. 이벤트에서 로그 파일이 놓이기까지의 지연은 최대 457초(122건, AD 가입), 최대 301초(36건, 워크그룹). 파일 시스템 쪽 사용자는 나오지 않는다 | 기본으로는 기록되지 않는다. 가져오기 전에 활성화한다. 지연되는 동안 기록이 보이지 않는다고 해서 반드시 가져오기의 실패인 것은 아니다 |
 
 #### 승인, 삭제, 되돌리기
@@ -1101,7 +1314,7 @@ aws ecr describe-images --repository-name <리포지토리> --image-ids imageTag
 | Lambda 동시 실행 수 | `aws lambda get-account-settings --query 'AccountLimit'` | `UnreservedConcurrentExecutions`가 `MapConcurrency`의 몇 배이다 | `Lambda.TooManyRequestsException`이 계속되면 항목은 `FAILED`가 된다. `MapConcurrency`를 낮추거나 Service Quotas에서 상향을 요청한다 |
 | `MapConcurrency` | [병렬도 결정 방법](#병렬도-결정-방법)으로 출발점을 정하고, 실행 중에 FSx for ONTAP의 `NetworkThroughputUtilization`과 업무 클라이언트의 지연 시간을 본다 | 사용률의 최댓값이 58 % 이하, 클라이언트의 p99가 실행 전의 2배 이내 | `MapConcurrency`를 1 낮춘다 |
 | 되돌리기의 폴링 간격 | `RestoreMaxWaitHours`에 대해 [복원 대기 간격](#복원-대기-간격)의 표의 값 이상의 `RestorePollMinutes` | 표의 값 이상. `Rules`가 있는 버전에서는 부족한 조합(1분과 24시간 이상 등)은 업데이트 시점에 거부된다(`Rules`의 평가는 CloudFormation 자체에서는 미확인. 먼저 거부되는 조합 `1`과 `72`, 받아들이는 조합 `4`와 `72`를 변경 세트로 1회씩 시험한다). `Rules`가 없는 버전에서는 업데이트가 통과하고 첫 되돌리기가 `InvalidConfiguration`으로 실패한다(2026-12-08, 1회). 1회 폴링의 실제 이벤트 수를 `aws stepfunctions get-execution-history --execution-arn <자식 실행의 ARN> --reverse-order --max-items 1 --query 'events[0].id'`로, 1회째와 2회째의 폴링 뒤에 읽어 차이를 구한다 | 14보다 크면 표의 최솟값을 다시 계산한다 |
-| 가져오기의 복원 대기와 승인 유효 기간 | 가져오기에서 S3 Glacier의 `Standard` 이하의 꺼내기를 사용할 때, (파일 수 ÷ `MapConcurrency`, 올림) × 복원 소요가 `ApprovalValidityHours` 미만인지 계산한다. `MapConcurrency=1`에서는 파일 수 × 복원 소요 | 계산 결과가 `ApprovalValidityHours`보다 짧다. 참고: S3 Glacier Flexible Retrieval의 `Standard`는 4개 파일을 동시에 요청하여 3시간 2분~3시간 13분(2026-12-08, 1회). 5개 파일을 `MapConcurrency=1`에서 가져오면 약 16~17.5시간으로 계산된다(계산이며 관측이 아니다). 이 값은 한 환경의 것이며 일반 법칙이 아니다. `Standard` 복원 후의 복사는 관측하지 않았다 | 계산이 `ApprovalValidityHours`를 넘을 때는 `MapConcurrency`를 올리거나 `ApprovalValidityHours`를 늘린다. 넘어서 거부된 항목은 `approvalExpired`에 나온다(복원 요금은 낸 뒤) |
+| 가져오기의 복원 대기와 승인 유효 기간 | 가져오기에서 S3 Glacier의 `Standard` 이하의 꺼내기를 사용할 때, (파일 수 ÷ `MapConcurrency`, 올림) × 복원의 소요 + `RestorePollMinutes`가 `ApprovalValidityHours` 미만인지 견적한다. `MapConcurrency=1`에서는 파일 수 × 복원의 소요 | 견적이 `ApprovalValidityHours`보다 짧다. 참고: S3 Glacier Flexible Retrieval의 `Standard`는 5개 파일을 `MapConcurrency=5`, `RestorePollMinutes=30`으로 가져와서 복원이 3시간 1분~3시간 11분, 실행의 전체가 3시간 30분 26초. `ApprovalValidityHours=1`은 5/5가 `APPROVAL_EXPIRED`, 24는 5/5가 `INGEST_VERIFIED`(2026-12-09, 각 1회). 이 값은 한 환경의 것이며 일반 법칙이 아니다. `MapConcurrency=1`의 직렬은 측정하지 않았다(이유: 시간) | 견적이 `ApprovalValidityHours`를 넘을 때는 `MapConcurrency`를 올리거나 `ApprovalValidityHours`를 늘린다. 넘어서 거부된 항목은 `approvalExpired`에 나온다(복원 요금은 이미 지불한 뒤) |
 | 규모와 소요 시간 | [규모와 소요 시간](#규모와-소요-시간)에서 건수로 소요 시간과 상태 전이의 비용을 추정한다 | 1회 실행이 승인자가 목록을 확인할 수 있는 건수이며, 예정한 시간대에 들어간다 | `prefix`로 나누고 `maxFiles`를 정해 반복한다 |
 | 보존 기간의 결정 | 원장, `manifests/`, dry run의 사본, 로그의 보존 기간을 기록을 관리하는 사람과 정한다 | 정한 기간과 기한 후의 삭제 방법이 문서에 있다 | 정해질 때까지 원장과 `manifests/`는 지우지 않는다 |
 
@@ -1141,6 +1354,9 @@ aws ecr describe-images --repository-name <리포지토리> --image-ids imageTag
 | Access Point 조작이 `InvalidBucketState`로 실패한다(AD에 가입한 SVM) | [배포와 운영의 전제 조건](#배포와-운영의-전제-조건)의 8 | 도메인 컨트롤러에 대한 도달성의 결여(실측의 증상. 다른 환경의 1회 측정에서는 시작이 65초 후, 규칙을 되돌린 뒤의 실패가 약 18분까지 이어졌다) | 보안 그룹의 규칙을 되돌린다. `HeadBucket`의 성공은 도달성의 증거가 되지 않는다 |
 | 가져오기가 `AccessDenied`가 되고 놓는 위치에 아무것도 만들어지지 않는다(NTFS 스타일) | 놓는 위치의 부모 ACL을 `icacls`나 ONTAP REST로 읽는다. CloudTrail의 `CopyObject`의 `errorCode` | 부모의 ACL에 Access Point의 사용자도 그 그룹도 없다(워크그룹은 6/6, AD 가입은 7/7이 거부되었다). 암묵적으로 만들어지는 디렉터리도 만들어지지 않는다 | Access Point의 사용자(또는 그 그룹)를 부모의 ACL에 변경 권한으로 추가하고 다시 가져온다. 절차는 [가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용) |
 | ONTAP 감사에 가져오기의 기록이 없다(NTFS 스타일) | 감사 설정을 되읽고(`enabled`, `events.file_operations`, `log_path`), 부모의 SACL을 읽는다. 로그를 닫은 뒤에 로그 파일을 읽는다 | SACL이 없는 부모 아래는 0건. S3 경로는 `Source=HTTP`, SID뿐으로 기록되며, `CopyObject`와 `PutObject`는 같은 형태로 기록된다 | 부모에 SACL을 붙인다. 호출한 IAM 주체는 CloudTrail의 데이터 이벤트로 확인한다 |
+| LDAP의 UNIX 사용자의 Access Point가 `FAILED`(UNIX 스타일) | `aws fsx describe-s3-access-point-attachments --names <이름> --query 'S3AccessPointAttachments[0].[Lifecycle,LifecycleTransitionReason.Message]'`, `curl -sk --user fsxadmin "https://<관리 엔드포인트>/api/svm/svms/<SVM의 UUID>?fields=nsswitch"` | 생성의 약 40초 후에 `FAILED`, `Message`가 `Failed to lookup the provided user in ONTAP.`. `OntapError`는 `FAILED` 어느 것이든 비어 있다 | 이름이 LDAP에 있는지, LDAP의 구성, ns-switch의 `passwd`와 `group` 양쪽의 `ldap`를 확인한다. 고친 뒤에 `FAILED`인 Access Point를 `aws fsx detach-and-delete-s3-access-point --name <이름>`으로 지우고 다시 만든다 |
+| LDAP 서버가 멈췄다(UNIX 스타일) | `aws fsx describe-s3-access-point-attachments --query 'S3AccessPointAttachments[].[Name,Lifecycle]'`, LDAP 서버의 포트 389의 통신 | 해석된 사용자의 Access Point는 `AVAILABLE`인 채이며, `CopyObject`와 `PutObject`가 계속된다(32분 25초에 96/96). 한 번도 해석하지 않은 이름의 생성은 `FAILED` | LDAP을 되돌린다. 멈춰 있는 동안에 새 이름의 Access Point를 만들지 않는다. `MISCONFIGURED`는 32분 25초의 정지에서는 나오지 않았고, 그보다 긴 정지는 측정하지 않았다 |
+| OIDC의 ID의 역할을 맡을 수 없거나, Access Point가 `AccessDenied` | 클라이언트 측의 오류, `aws iam get-role --role-name <역할 이름> --query Role.AssumeRolePolicyDocument`, `aws s3control get-access-point-policy --account-id <12자리> --name <Access Point 이름>`, CloudTrail의 `errorMessage` | 맡기의 실패는 `Not authorized to perform sts:AssumeRoleWithWebIdentity`(3/3). Access Point의 거부는 `with an explicit deny in a resource-based policy`(3/3). 실패한 맡기는 사용한 trail에 나오지 않았다 | 맡기의 실패는 신뢰 정책의 `aud`와 `sub`를 토큰의 값과 비교한다. Access Point의 거부는 정책의 `aws:PrincipalArn`에 역할이 있는지를 읽는다 |
 | 증적의 보전(인시던트 후) | 원장 쿼리의 결과, `manifests/`의 사본, `aws stepfunctions get-execution-history`의 내보내기, `aws cloudwatch describe-alarm-history --alarm-name <경보 이름> --history-item-type StateUpdate`, 함수의 로그 | 내보낸 파일이 스택 밖에 있다. Step Functions의 이력은 종료 후 90일, 경보의 이력은 30일이 지나면 가져올 수 없다 | 스택의 삭제나 로그 보존 기간의 변경 전에 한다 |
 
 ### 중단된 삭제의 복구
@@ -1385,7 +1601,8 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 - 50 GiB를 넘는 파일은 기본으로 선택하지 않습니다. `allowOversize: true`로 포함한 경우, 되돌리기에서는 S3 Glacier의 복원을 요청하지만 Access Point로는 복사하지 않고, 원장은 `RESTORED_IN_BUCKET`이 됩니다. 버킷의 키에서 직접 다운로드합니다
 - `requestedBy`와 `approver`는 신고입니다. 주체 단위의 분리는 IAM과 CloudTrail로 확인하십시오
 - 가져오기는 스택 1개에서 원본 버킷 1개만을 대상으로 합니다(`IngestSourceBucketName`). 1회 실행은 1,000건까지이며, 목록의 `HeadObject`는 1개의 Lambda가 합니다. 중단된 실행을 이어가는 구조는 없으며, 같은 내용을 다시 가져올 때는 새 `runId`를 사용합니다. 복사가 끝난 키는 `EXISTS`가 됩니다
-- 가져오기에서 측정하지 않은 것. 이유의 구분: 기술적으로 어렵다, 또는 이 확인의 범위 밖. SSE-KMS의 원본 버킷, S3 Glacier Deep Archive와 `Standard`, `Bulk`에서의 가져오기. S3 Glacier Flexible Retrieval의 `Standard`로 복원이 끝난 뒤의 복사(복원이 끝날 때까지의 시간은 측정했고, 복사는 서명 확인에서 거부되었다)와, 승인의 유효 기간을 넘는 자연스러운 대기에서의 `APPROVAL_EXPIRED`. 2026-12-07의 확인에서는 측정하지 않았던 다음 4개 항목은 2026-12-08에 측정했습니다("변경 후 버전의 실기 확인"). 복사한 내용이 원본과 다를 때의 `INGEST_MISMATCH`(복사 대상인 Access Point의 키를 바꿔 쓰는 처리를 병행시켜 재현), 1,000건의 실행과 `MapConcurrency`의 변경, 가져오기의 승인 기록에 대한 `tools/verify_approval_chain.py`의 검증, `ApprovalSigning=false`에서의 가져오기
+- 가져오기에서 측정하지 않은 것. 이유의 구분: 기술적으로 어렵다, 또는 이 확인의 범위 밖. SSE-KMS의 원본 버킷, S3 Glacier Deep Archive와 `Standard`, `Bulk`에서의 가져오기. S3 Glacier Flexible Retrieval의 `Standard` 복원 뒤의 복사와, 승인의 유효 기간을 넘는 자연스러운 대기에서의 `APPROVAL_EXPIRED`는 2026-12-09에 각 1회 측정했습니다("LDAP, OIDC, UNIX의 감사, 복원 대기의 확인 결과"). `MapConcurrency=1`의 5개 파일의 직렬 대기와 `Bulk` 복원 뒤의 복사는 측정하지 않았습니다(이유: 시간). 2026-12-07의 확인에서는 측정하지 않았던 다음 4개 항목은 2026-12-08에 측정했습니다("변경 후 버전의 실기 확인"). 복사한 내용이 원본과 다를 때의 `INGEST_MISMATCH`(복사 대상인 Access Point의 키를 바꿔 쓰는 처리를 병행시켜 재현), 1,000건의 실행과 `MapConcurrency`의 변경, 가져오기의 승인 기록에 대한 `tools/verify_approval_chain.py`의 검증, `ApprovalSigning=false`에서의 가져오기
+- LDAP의 UNIX 사용자, OIDC, UNIX 스타일의 감사에서 측정하지 않은 것. 이유의 구분은 시간, 범위 밖, 기술적으로 어렵다 중 하나입니다. LDAPS, STARTTLS, 바인드 있음의 LDAP, 복수의 LDAP 서버, LDAP 응답의 지연(이유: 시간. 측정은 평문, 익명, 1대). 캐시의 `ttl`이 작용하는 곳의 특정과 캐시의 강제 삭제(이유: `fsxadmin`의 REST에서 해당하는 API가 보이지 않았고, ONTAP의 CLI는 사용하지 않았다). `MISCONFIGURED`로의 전이(32분 25초의 정지에서는 나오지 않았다. 더 긴 정지는 이유: 시간). AD의 사용자를 UnixUser로 하는 구성(이유: 범위 밖). LDAP 사용자의 Access Point에서의 ONTAP의 감사(이유: 시간). OIDC의 그룹에 의한 제한(앱 클라이언트의 분리)과, 토큰의 유효 기간이 지난 뒤의 동작(이유: 시간). S3 Access Grants로 FSx for ONTAP의 Access Point를 대상으로 하는 다른 지정 형태(이유: 2가지 형태가 거부되어 더 이상은 시도하지 않았다)
 - 덮어쓰지 않는 확인과 쓰기 사이에는 틈이 남습니다. FSx for ONTAP의 S3 Access Points는 조건부 쓰기를 지원하지 않으므로(FSx for ONTAP User Guide의 "Access point compatibility"의 Limitations, 2026-12-08 확인), 확인 후 쓰기가 완료되기까지 같은 이름의 파일이 만들어지면 덮어씁니다. 틈은 임계값(기본 5 GiB) 이하의 파일에서는 확인부터 `CopyObject`의 완료까지입니다. 그것을 넘는 파일에서는 Fargate 태스크의 확인부터 멀티파트 복사가 완료될 때까지입니다. 틈의 길이는 측정하지 않았습니다. 되돌리기 전에 볼륨의 스냅샷을 만들어 두면, 덮어써진 이전 내용을 스냅샷에서 되돌릴 수 있습니다
 - 삭제 전 확인의 틈: Access Point의 `DeleteObject`는 조건부 삭제를 지원하지 않으므로, `HeadObject`로 확인하고 나서 삭제하기까지 사이에 바뀌어도 검출할 수 없습니다. 이 틈은 API 호출 1왕복분입니다
 - 되돌리기와 가져오기에서는 NTFS의 ACL과 소유자를 되돌리지 않습니다("속성 재적용"). 가져온 파일의 ACL은 놓는 위치의 부모에서의 상속으로 정해집니다([가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용))
@@ -1393,10 +1610,10 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 
 ## 측정 기록
 
-이 패턴의 동작은 단위 테스트와 AWS에서의 실기 확인으로 확인했습니다. 실기 확인은 2026-11-24부터 2026-12-09(UTC)까지 ap-northeast-1의 FSx for ONTAP(ONTAP 9.19.1P4D1. 2026-12-08의 확인만 버전을 기록하지 않았습니다. 2026-12-09의 권한과 감사의 확인은 9.19.1P4D3)에서 했습니다. 2026-12-09의 확인은 항목마다 3회 이상이며, 그 밖의 각 항목은 1회씩입니다. 특별히 쓰지 않는 한 파일 시스템은 1세대 `SINGLE_AZ_1`(128 MBps)입니다. 2세대의 `MULTI_AZ_2`(384 MBps)는 1회만 사용했습니다. AD에 가입한 SVM도 1회뿐입니다. 대조로 삼은, AD에 가입하지 않은 SVM과 같은 파일 시스템(1세대)에 만들었습니다("실기 통합 실행으로 확인한 동작"의 Active Directory 항목). 2026-12-09의 권한과 감사의 확인에서는 워크그룹의 CIFS 서버 SVM과 AD에 가입한 SVM을 서로 다른 파일 시스템(둘 다 1세대 `SINGLE_AZ_1`)에 만들었습니다. 결론은 (1) 복사, 대조, 승인, 삭제, 되돌리기, 가져오기의 흐름이 통과했다는 것, (2) 승인 없는 삭제, 사본 대조의 불일치, 승인 대기 중의 변경은 파일을 삭제하지 않았다는 것, (3) 측정하지 않은 범위는 "확인하지 않은 것"과 "제약과 미확인 사항"에 썼다는 것입니다. 수치의 근거가 필요할 때는 다음 접힌 부분을 엽니다.
+이 패턴의 동작은 단위 테스트와 AWS에서의 실기 확인으로 확인했습니다. 실기 확인은 2026-11-24부터 2026-12-09(UTC)까지 ap-northeast-1의 FSx for ONTAP(ONTAP 9.19.1P4D1. 2026-12-08의 확인만 버전을 기록하지 않았습니다. 2026-12-09의 확인은 9.19.1P4D3)에서 했습니다. 2026-12-09의 확인은 항목마다 3회 이상(회수를 쓴 것은 제외)이며, 그 밖의 각 항목은 1회씩입니다. 특별히 쓰지 않는 한 파일 시스템은 1세대 `SINGLE_AZ_1`(128 MBps)입니다. 2세대의 `MULTI_AZ_2`(384 MBps)는 1회만 사용했습니다. AD에 가입한 SVM도 1회뿐입니다. 대조로 삼은, AD에 가입하지 않은 SVM과 같은 파일 시스템(1세대)에 만들었습니다("실기 통합 실행으로 확인한 동작"의 Active Directory 항목). 2026-12-09의 권한과 감사의 확인에서는 워크그룹의 CIFS 서버 SVM과 AD에 가입한 SVM을 서로 다른 파일 시스템(둘 다 1세대 `SINGLE_AZ_1`)에 만들었습니다. LDAP, OIDC, UNIX의 감사, 복원 대기의 확인은 또 다른 파일 시스템(1세대 `SINGLE_AZ_1`, 1,024 GiB, 128 MBps)에 만들었습니다. 결론은 (1) 복사, 대조, 승인, 삭제, 되돌리기, 가져오기의 흐름이 통과했다는 것, (2) 승인 없는 삭제, 사본 대조의 불일치, 승인 대기 중의 변경은 파일을 삭제하지 않았다는 것, (3) 측정하지 않은 범위는 "확인하지 않은 것"과 "제약과 미확인 사항"에 썼다는 것입니다. 수치의 근거가 필요할 때는 다음 접힌 부분을 엽니다.
 
 <details>
-<summary>확인 목록, 단계별 결과, 사용량, 실기에서 확인한 동작, 서명과 가져오기와 권한과 감사의 확인 결과(약 330행)</summary>
+<summary>확인 목록, 단계별 결과, 사용량, 실기에서 확인한 동작, 서명과 가져오기와 권한과 감사, LDAP과 OIDC의 확인 결과(약 440행)</summary>
 
 ### 확인 목록
 
@@ -1618,13 +1835,23 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 - Active Directory에 가입한 SVM(AWS Managed Microsoft AD, `FileSystemAdministratorsGroup`은 "Domain Admins", 중간 OU 있음, NTFS 스타일 볼륨, Access Point의 사용자는 도메인 사용자)에서 3개 파일의 아카이브, 승인, 삭제, `Expedited` 되돌리기가 통과하여 `RESTORE_VERIFIED`가 되었고 SHA-256은 일치했습니다. 디렉터리 컨트롤러의 보안 그룹의 인바운드 규칙을 모두 취소하여 도메인 컨트롤러에 닿지 않게 하자, 약 3~5분은 조작이 계속 통과했고, 그 뒤에는 그 Access Point에 대한 `ListObjectsV2`, `GetObject`, `PutObject`가 `AccessDenied`가 아니라 `InvalidBucketState`("The request is not valid for the current state of the bucket")로 실패했으며, `HeadBucket`은 성공과 `409 Conflict`를 번갈아 반환했습니다. AD에 가입하지 않은 같은 파일 시스템의 SVM의 Access Point는 계속 동작했습니다(대조). 규칙을 되돌리자 5분 이내에 회복했습니다. 1개의 세션에서 2회 관측했습니다(ONTAP 9.19.1P4D1)
 - `allowOversize: true`로 51 GiB(54,760,833,024 B) 파일을 패턴에 통과시켰습니다(Fargate arm64, 2 vCPU, 8 GiB, `GLACIER`). 선택, 해시 계산, 복사는 Fargate에서 이루어졌고, 시작부터 승인 요청까지 13분이었습니다. 원장의 SHA-256은 NFS에서 계산한 값과 일치했고, 아카이브용 버킷의 객체는 같은 길이로 CRC64NVME를 가지고 있었으며, 승인 후에 `DELETED`가 되었습니다(1회). 이 파일을 `Standard`(`GLACIER`)로 되돌리자 요청부터 되돌리기 완료까지 약 3시간 5분이었습니다(1회)
 
+#### LDAP의 UNIX 사용자, UNIX 볼륨의 감사, 복원 대기, OIDC의 확인(2026-12-09 UTC)
+조건: ap-northeast-1, ONTAP 9.19.1P4D3, 1세대 `SINGLE_AZ_1`(1,024 GiB, 128 MBps), UNIX 스타일 볼륨(Access Point의 기본 사용자는 root)과 NTFS 스타일 볼륨(워크그룹의 CIFS 서버). 클라이언트는 Amazon Linux 2023(t3.large). LDAP 서버는 Ubuntu 24.04의 t3.small, OpenLDAP 2.6.10, 평문, 익명. 항목별 횟수는 결과의 표에 썼다
+- LDAP의 UNIX 사용자를 `UnixUser`로 한 Access Point의 생성, 소유자, 모드, LDAP 서버의 정지, `uidNumber`의 변경을 확인했다
+- UNIX 스타일 볼륨에 NFSv4의 감사 ACE를 붙이고, S3와 NFS 조작의 ONTAP 감사 기록을 읽었다
+- S3 Glacier Flexible Retrieval의 `Standard` 복원을 기다리는 가져오기를, `ApprovalValidityHours`가 1과 24인 스택에서 5개 파일씩 확인했다
+- NTFS 스타일 볼륨에 1,000건을 가져왔다
+- Amazon Cognito를 IdP로 한 OIDC의 ID로, 역할 맡기, Access Point의 정책, CloudTrail, 파일 측의 기록을 확인했다. S3 Access Grants를 시도했다
+- 결과는 "[LDAP, OIDC, UNIX의 감사, 복원 대기의 확인 결과](#ldap-oidc-unix의-감사-복원-대기의-확인-결과)"에 있다
+
 ### 확인하지 않은 것
 
 - S3의 HTTP 503 `SlowDown`을 받았을 때의 재시도(실기에서는 일어나지 않았습니다). S3 서비스 모델에 `SlowDown`의 오류 타입은 없고, 실기에서 본 모델에 없는 2개 오류(409의 복원 이중 투입과 412의 전제 조건 불일치)는 둘 다 `S3.S3Exception`으로 반환되었습니다. 그래서 S3 SDK 통합의 태스크는 `S3.SlowDownException`과 나란히 `S3.S3Exception`도 재시도합니다(412도 최대 3회 재시도한 뒤에 파일이 `CHANGED`가 됩니다). 이유의 구분: 기술적으로 어렵다(의도해서 일으킬 수 없다)
 - `kms:Verify`의 스로틀링. 이유의 구분: 기술적으로 어렵다(KMS 쿼터를 넘는 요청률이 필요하다)
 - 이 패턴 자체의 SMB 이용. 이유의 구분: 범위 밖(이 패턴은 SMB를 사용하지 않는다). 가져온 파일의 ACL을 확인하기 위해 Windows에서 SMB로 여는 확인은 2026-12-09에 했습니다("권한과 감사의 확인 결과")
 - SNS와 Parameter Store 이외의 승인 경로. 이유의 구분: 범위 밖(패턴이 구현하지 않았다)
-- UNIX 스타일 볼륨에서의 ACL과 감사(NFSv4의 감사 ACE 포함), 워크그룹의 로컬 그룹을 ACL에 쓰는 구성, EVTX 형식의 감사 로그, ONTAP CLI(`vserver security file-directory ntfs sacl`)로 SACL을 붙이는 방법. 이유의 구분: 범위 밖(2026-12-09의 확인은 NTFS 스타일, 로컬 사용자, XML 형식, REST와 SMB로 좁혔다)
+- 워크그룹의 로컬 그룹을 ACL에 쓰는 구성, EVTX 형식의 감사 로그, ONTAP CLI(`vserver security file-directory ntfs sacl`)로 SACL을 붙이는 방법. 이유의 구분: 범위 밖(2026-12-09의 NTFS의 확인은 로컬 사용자, XML 형식, REST와 SMB로 좁혔다)
+- LDAP 사용자의 Access Point에 대한 ONTAP의 감사. 이유의 구분: 시간(UNIX 스타일의 감사는 root와 로컬 UNIX 사용자의 Access Point로 측정했다)
 - NFS에서 `reapply.sh`를 실행했을 때의 NTFS 볼륨의 동작. 이유의 구분: 범위 밖(쓰기 경로가 NFS의 root이며, NTFS 소유자에 미치는 영향은 별개의 물음)
 - `RequireSeparateApprover=true`의 가져오기에서의 NTFS 확인, 5 GiB를 넘는 파일과 Fargate 경로의 NTFS 확인, 1 MiB 이상의 객체를 가져오는 NTFS 확인. 이유의 구분: 시간(기동자와 승인자의 역할 작성을 생략했다. AD 가입의 확인 객체는 21바이트)
 
@@ -1687,7 +1914,7 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 | 가져오기의 1,000건(1 KiB 객체, S3 Standard, `maxFiles` 1,000) | `MapConcurrency=1`은 37분 46초, 4는 10분 7초(3.7배). 둘 다 1,000건이 `INGEST_VERIFIED`. 승인 대기 13초를 포함. 파일 1개의 자식 실행은 상태 11회의 전이, Lambda 3회의 호출. 금액은 추정하지 않았습니다(단가를 얻지 못했다) |
 | 가져오기의 `INGEST_MISMATCH`(128 MiB 객체 3개. 키가 Access Point에 나타난 직후에 21바이트로 덮어쓰는 처리를 병행) | 3건 모두 `INGEST_MISMATCH`, `outcome`은 `COMPLETED_WITH_ERRORS`, `mismatches`에 3건. 덮어쓴 21바이트의 파일은 Access Point에 남는다. 덮어쓰기는 키가 보이고 나서 58~169 ms 뒤. 작은 객체에서는 시험하지 않았습니다 |
 | 가져오기에서, S3 Glacier Flexible Retrieval(`GLACIER`)의 `Standard` 복원(256 KiB 객체 4개를 `MapConcurrency=4`로 동시에 요청. 5번째는 빈 슬롯을 기다렸다) | 요청에서 복원 완료까지 3시간 2분 23초, 3시간 4분 23초, 3시간 12분 26초, 3시간 13분 27초(60초마다 확인, 2026-12-08, 1회). AWS의 기재는 3~5시간. 4개 요청은 0.2초 사이에 나갔지만 동시에는 끝나지 않았다. 객체 1개를 `MapConcurrency=1`로 30분마다 확인한 다른 실행에서는 3시간 0분~3시간 30분에 끝났다. 5번째 파일은 첫 번째가 끝난 뒤(3시간 2분 뒤)에 시작했다. 측정하지 않은 것은 객체 크기에 따른 차이(모두 256 KiB), 시간대에 따른 차이, 2회째의 실행 |
-| 가져오기에서, `Standard` 복원이 끝난 후의 복사, `MapConcurrency=1`의 5개 파일의 대기 | 관측하지 않았다. 2회의 실행(합계 10개 파일)은 `ApprovalSigning`을 전환한 뒤였으므로, 모든 파일이 `NOT_APPROVED`, 이유 `APPROVAL_SIGNATURE_INVALID`로 서명 확인에서 거부되었다(승인에서 마지막 거부까지 3시간 14분과 3시간 30분. 유효 기간 24시간의 안쪽이며 기한 만료가 아니다). `MapConcurrency=1`의 실행에서는 2~5번째 파일은 복원을 요청하기 전에, 승인의 3시간 30분 뒤에 거부되었다. 5개 파일의 대기 16~17.5시간은 관측이 아니라 계산 |
+| 가져오기에서 `Standard` 복원이 끝난 뒤의 복사, `MapConcurrency=1`의 5개 파일의 대기 | 이 실행에서는 관측하지 않았다. 2회의 실행(합계 10개 파일)은 `ApprovalSigning`을 전환한 뒤였기 때문에 모든 파일이 `NOT_APPROVED`, 이유 `APPROVAL_SIGNATURE_INVALID`로 서명 확인에서 거부되었다(승인부터 마지막 거부까지 3시간 14분과 3시간 30분으로 유효 기간 24시간 이내. 기한 만료가 아니다). `MapConcurrency=1`의 실행에서는 2~5번째 파일은 복원을 요청하기 전에 승인의 3시간 30분 후에 거부되었다. 복원이 끝난 뒤의 복사는 2026-12-09에 다른 환경에서 관측했다("LDAP, OIDC, UNIX의 감사, 복원 대기의 확인 결과"). `MapConcurrency=1`의 5개 파일의 직렬은 측정하지 않았다 |
 | `ApprovalSigning`을 `true` → `false` → `true`로 전환(2분간, 2026-12-08) | `false` 업데이트에서 별칭이 사라지고 키는 남았으며, `true` 업데이트에서 새 키가 만들어졌다. 전환 전에 승인한 가져오기 2회의 전체 10개 파일이 `kms:Verify failed: KMSInvalidSignatureException`으로 `APPROVAL_SIGNATURE_INVALID`. 원장은 `INGEST_APPROVED`인 채로 이유 없음 |
 | 감사 도구의 전체(기록 15건) | 병렬 승인에서 수 밀리초(9 ms) 차이의 2개 승인을 시각순으로 늘어놓아, 연쇄가 올바른데도 3건이 `BREAK`(`prevSignature is not the signature of the record before it`). 연쇄의 선두는 마지막 기록과 일치. 최초 회의 `BREAK`(`resume`의 매니페스트 덮어쓰기)가 별도로 1건. 1,000개 파일의 기록을 포함한 나머지는 `OK` |
 | atime의 갱신(각 3개 파일, atime을 10일 전으로 한 뒤 `olderThanDays=5`) | "처리 흐름"의 `selection=ATIME` 설명에 있다. dry run의 읽기로 3회 중 3회, NFS의 읽기와 `touch -a`로 3회 중 3회, 현재 시각이 되었다. 지연은 7초보다 뒤, 28초 이내(3회). atime을 되돌린 직후의 선택이 0건이 된 2회는 설명하지 못했다 |
@@ -1728,6 +1955,101 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 **측정의 오류가 1건 있었습니다.** 워크그룹의 첫 확인에서 허가되지 않은 사용자의 읽기가 6/6 성공했습니다. 같은 서버의 IP 주소에 다른 공유(감사 로그용)를 다른 사용자로 연결한 채여서, 그 연결을 이어받았거나(또는 연결이 실패했기) 때문이라고 생각합니다. 연결의 결과를 버리고 있었으므로 오류는 읽지 않았습니다. 모든 연결을 지우고 다시 측정하자 7/7 거부였습니다. 이후에는 연결의 성공 여부를 표시했습니다.
 
 이 확인에서 기대와 달랐던 점은 다음 3건입니다. AD에 가입한 SVM에서 ONTAP 감사의 `SubjectUserName`이 S3 경로에서도 해석될 것으로 기대했으나 `Not Present`인 채였습니다(SID는 Windows에서 `<도메인>\<사용자명>`으로 변환할 수 있습니다). 디렉터리의 관리자 사용자는 Domain Admins의 멤버가 아니며, 부모의 ACL에 넣지 않았을 때 부모 아래의 목록이 실패했습니다. ONTAP 감사는 감사를 활성화한 볼륨을 삭제하기 전에 설정을 삭제하지 않으면, 볼륨과 SVM의 삭제가 멈췄습니다.
+
+### LDAP, OIDC, UNIX의 감사, 복원 대기의 확인 결과
+
+환경은 "LDAP의 UNIX 사용자, UNIX 볼륨의 감사, 복원 대기, OIDC의 확인(2026-12-09 UTC)"와 같습니다. 표의 횟수는 기대대로의 결과였던 횟수 / 시도한 횟수입니다. 시각은 UTC입니다.
+
+LDAP의 UNIX 사용자로 Access Point를 만든 결과입니다. 생성 API는 모두 `CREATING`을 반환했습니다.
+
+| 확인한 내용 | 결과 |
+|---|---|
+| `ldapuser1`. LDAP 설정 전 | `FAILED` 1/1(44초). `Failed to lookup the provided user in ONTAP.` |
+| `ldapuser1`. LDAP과 ns-switch를 설정한 상태 | `AVAILABLE` 3/3 |
+| `ldapuser2`. 같은 설정 | `AVAILABLE` 1/1(24초) |
+| 대조: ONTAP의 로컬 UNIX 사용자 `localuser1` | `AVAILABLE` 3/3(29~40초) |
+| 대조: LDAP에도 로컬에도 없는 `nosuchuser` | `FAILED` 3/3(45초) |
+| 숫자 UID `20001`을 이름으로 지정 | `FAILED` 3/3(45초) |
+| 대조: `ldapuser5`에서 ns-switch의 `passwd`와 `group`에서 `ldap`를 뺀다 | `FAILED` 3/3(39초) |
+| 같은 `ldapuser5`. `files,ldap`로 되돌린 70초 후 | `AVAILABLE` 3/3(23초) |
+
+`LifecycleTransitionReason`의 `OntapError`는 `FAILED` 어느 것이든 비어 있고 `Message`만 들어 있었습니다.
+
+가져오기와 쓰기의 소유자, 모드 640의 읽기입니다. 볼륨의 `t1/`(모드 777), 복사 원본은 같은 계정의 범용 버킷, NFSv3은 `ls -ln`입니다.
+
+| 확인한 내용 | 결과 |
+|---|---|
+| 소유자(NFSv3). `ldapuser1`, `ldapuser2`, `localuser1`의 각 Access Point에서 `CopyObject` 3회와 `PutObject` 3회 | 각 6/6, 20001:20100, 20002:20200, 30001:30100. 모드는 모두 644. `ldapgrp`의 `memberUid`는 사용되지 않았다 |
+| 소유자(NFSv4.1) | 3개의 Access Point 모두 65534:65534. ID 도메인의 대응은 설정하지 않았다 |
+| 모드 640의 읽기(`setpriv`로 uid와 gid를 전환) | uid 20001, gid 20100은 NFSv3에서 3/3 읽혔다. uid 20002, gid 20200은 3/3 `Permission denied`. NFSv4.1도 각 1회 같았다. S3의 `GetObject`는 `ldapuser1`의 Access Point에서 3/3 성공, `ldapuser2`의 Access Point에서 3/3 `AccessDenied` |
+
+LDAP 서버의 정지(`slapd`를 정지하고 포트 389가 닫힌 것을 확인)입니다. 프로브는 `CopyObject`, `PutObject`, `describe-s3-access-point-attachments`를 한 세트로 하여 일정한 간격으로 반복했습니다.
+
+| 조건 | 결과 |
+|---|---|
+| 기본의 `ttl=P1D`. 15:26:04부터 15:31:12(5분 8초). 14회, 약 21초 간격. `ldapuser1`의 Access Point | 28/28 성공(0.30~0.67초). `AVAILABLE`인 채 |
+| `ttl=PT1M`. 15:32:30부터 16:04:55(32분 25초). 48회(12초 간격 18회, 55초 간격 30회). `ldapuser3`의 Access Point | 96/96 성공(0.28~0.79초). `AVAILABLE`인 채. `MISCONFIGURED`는 나오지 않았다 |
+| 정지 중의 Access Point 생성. 해석된 이름(`ldapuser1`을 정지의 약 3분 후와 13분 후, `ldapuser3`을 13분 후) | `AVAILABLE` 3/3(12~22초) |
+| 정지 중의 생성. LDAP에도 존재하지 않는 `ldapuser9` | `FAILED` 1/1(43초) |
+| LDAP의 `ldapuser3`의 `uidNumber`를 20003에서 29003으로 변경(16:05:47, LDAP은 가동 중) | 기존 Access Point의 `PutObject` 3회(5초 후, 약 1분 20초 후, 약 3분 50초 후)와, `ttl=PT1M`으로 약 4분 후에 만든 새 Access Point의 1회가 모두 변경 전의 uid 20003의 파일을 만들었다 |
+
+UNIX 볼륨의 NFSv4 감사 ACE입니다. SVM의 `v40_features.acl_enabled`와 `v41_features.acl_enabled`를 `true`로 하고(다시 읽어서 확인, 1회), 부모 `t2/audited/`에 `U:fdSF:EVERYONE@:rwaDdxtTnNcCoy`를 붙였습니다. `t2/plain/`은 감사 ACE가 없는 대조입니다. 조작은 S3의 `CopyObject`, `PutObject`, `GetObject`(root의 Access Point, 각 3회), NFSv3의 쓰기와 읽기, NFSv4.1의 쓰기와 읽기(root), `uid 20001`의 NFSv4.1의 쓰기(1회)입니다.
+
+| 확인한 내용 | 결과 |
+|---|---|
+| S3의 9회(`audited`) | 9/9 성공. `AccessDenied`는 나오지 않았다. `4656 Create Object`가 6건, `4663 Read Object`가 3건, `Source=HTTP`, `SubjectUnix Uid=0 Gid=1` |
+| NFS의 쓰기 | NFSv3은 `4656 Create Object`와 `4663 Write Object`(`Uid=0 Gid=0`). NFSv4.1은 `4656 Open Object`, `4663 Write Object`, `4658 Close Object`(`Uid=0`. `uid 20001`은 `Uid=20001 Gid=20100`) |
+| NFS의 읽기(캐시를 버린 뒤) | NFSv3의 6회와 NFSv4.1의 3회에서 `4663 Read Object`가 9건. 캐시를 버리기 전에는 0건 |
+| `plain`(감사 ACE 없음)의 모든 조작 | 0건 |
+
+S3 Glacier Flexible Retrieval의 `Standard` 복원을 기다리는 가져오기입니다. 조건은 256 KiB 객체 5개(`GLACIER`, `tier=Standard`, `days=7`), UNIX 스타일 볼륨(root의 Access Point), `ApprovalSigning=true`(전환 없음), `RequireSeparateApprover=false`, `MapConcurrency=5`, `RestorePollMinutes=30`, `RestoreMaxWaitHours=72`입니다. 2개의 스택을 같은 시각에 기동했고, 실행의 시작은 15:22:18부터 15:22:19, 승인은 15:22:28입니다.
+
+| 항목 | `ApprovalValidityHours=1` | `ApprovalValidityHours=24` |
+|---|---|---|
+| 복원의 요청 | 15:22:32~15:22:34(5건) | 15:22:33~15:22:34(5건) |
+| 요청부터 복원의 완료(60초마다의 `head-object`) | 3시간 1분 32초~3시간 11분 | 3시간 3분 38초~3시간 8분 54초 |
+| 실행이 완료를 알아차린 시각(30분 간격의 7번째 확인) | 18:52:40~18:52:41 | 18:52:40~18:52:41 |
+| 결과 | 5/5가 `APPROVAL_EXPIRED`(`COMPLETED_WITH_ERRORS`). 복사 없음, `bytesCopied=0`. 원장은 `INGEST_APPROVED`인 채이며, 전체에 `notCopiedReason=APPROVAL_EXPIRED` | 5/5가 `INGEST_VERIFIED`(`COMPLETED`). `bytesCopied=1,310,720` |
+| 실행의 전체 | 3시간 30분 26초 | 3시간 30분 28초 |
+
+복원의 완료(18:24~18:33)부터 실행이 알아차릴 때까지는 최대 28분 34초였습니다. 서명의 불일치(`APPROVAL_SIGNATURE_INVALID`)는 나오지 않았습니다. 2026-12-08의 4개 파일의 복원은 3시간 2분~3시간 13분이며, 이번과 같은 범위입니다.
+
+NTFS 스타일 볼륨으로의 1,000건입니다. 조건은 1 KiB 객체 1,000개(`t4src/`), `MapConcurrency=4`, WINDOWS의 Access Point(워크그룹의 로컬 사용자), 놓는 위치의 부모에 ONTAP REST로 명시의 ACE를 더한 상태입니다.
+
+| 확인한 내용 | 결과 |
+|---|---|
+| 가져오기 1회 | 1,000/1,000이 `INGEST_VERIFIED`. 승인의 7초 후에 시작. 실행의 전체 10분 2초(가져오기의 Map은 9분 43초). `bytesCopied=1,024,000`. 불일치, 실패, 기존은 0 |
+| 샘플 1개 | 소유자는 Access Point의 사용자. ACL은 부모의 3행(Administrators, Access Point의 사용자, Everyone)을 상속. 상속된 `Everyone`의 ACE는 REST로 제거할 수 없어 남았다 |
+
+UNIX의 1,000건은 다른 파일 시스템에서 10분 7초(2026-12-08, `MapConcurrency=4`)였습니다. 둘 다 1회의 측정이므로, 차이 5초는 속도의 차이로 읽지 않습니다.
+
+OIDC의 ID와 S3 Access Grants입니다. IdP는 Cognito의 사용자 풀(사용자 `oidc-allowed`와 `oidc-denied`, 그룹 `ingest-writers`는 `oidc-allowed`뿐, ID 토큰의 유효 기간 60분), Access Point의 사용자는 ONTAP의 로컬 UNIX 사용자입니다.
+
+| 확인한 내용 | 결과 |
+|---|---|
+| `oidc-allowed`의 토큰으로 OIDC용 역할을 맡아 `CopyObject` | 맡기 3/3, `CopyObject` 3/3 |
+| `oidc-denied`의 토큰으로 같은 역할을 맡기 | 3/3이 `AccessDenied`(맡을 수 없었다) |
+| 대조: `oidc-allowed`의 토큰으로, 신뢰의 `sub`가 다른 역할을 맡기 | 1/1이 `AccessDenied`(맡을 수 없었다) |
+| 대조: Identity Center의 역할로 `CopyObject` | 6/6 성공(Access Point의 정책을 붙이기 전에 3, 붙인 뒤에 3) |
+| Access Point의 정책. 허용한 역할 | 3/3 성공 |
+| 같은 정책. 허용되지 않은 역할(맡기는 성공) | 3/3 `AccessDenied`. 파일은 만들어지지 않았다 |
+| 같은 정책. 예외로 한 Identity Center의 관리용 역할 | 3/3 성공 |
+| CloudTrail | 관리 이벤트의 `AssumeRoleWithWebIdentity`(성공) 11건. 실패한 4회는 사용한 trail에도 `lookup-events`에도 0건. 데이터 이벤트의 `CopyObject`는 15건(OIDC 6, Identity Center 6, `AccessDenied` 3)이며, 각 1건의 `GetObject`(`AWS Internal`)가 붙었다 |
+| 파일 측 | OIDC의 6건과 Identity Center의 6건의 12개 파일이 모두 uid 30001, gid 30100, 모드 644. ONTAP의 감사는 12건의 `4656 Create Object`, `Source=HTTP`, `uid=30001 gid=30100` |
+| S3 Access Grants. 범용 버킷의 접두사에 대한 grant(대조) | 생성 1/1. `GetDataAccess`가 `s3://<버킷>/t5/*`를 반환했다(`s3:GetDataAccess`를 역할에 더한 뒤. 더하기 전에는 `AccessDenied`) |
+| S3 Access Grants. FSx for ONTAP의 Access Point를 대상으로 한 grant | 별칭을 버킷으로 지정: 만들 수 없었다 1/1(`InvalidAccessGrant`, 요청한 S3 버킷을 찾을 수 없다는 취지의 메시지). Access Point의 ARN 형태: 만들 수 없었다 1/1(`The specified Access Grant is invalid`). `GetDataAccess`의 대상으로 별칭을 넘기면 `AccessDenied`(grant가 없다) |
+| 위치의 등록 | 신뢰 정책에 `aws:SourceArn`이 없을 때 `InvalidIamRole`(1회). 조건을 더해 성공. 뒷정리에서 grant, 위치, 인스턴스, 역할을 삭제했다 |
+
+이 확인에서 기대와 달랐던 점은 다음과 같습니다.
+
+- LDAP 서버를 멈춰도, Access Point의 데이터 조작은 32분간 한 번도 실패하지 않았습니다. `ttl=PT1M`으로 바꿔도 같았습니다. LDAP의 `uidNumber`를 바꿔도 반영되지 않았던 것과 합쳐서, 해석된 값이 ONTAP의 어딘가에 남아 있다고 읽을 수 있습니다(기구는 확인하지 않았습니다).
+- 사용자의 해석 실패는 API의 오류가 아니라, 약 40초 후의 `FAILED`였습니다.
+- NFSv4.1에서는 ID 도메인의 대응을 설정하지 않은 환경에서, LDAP의 사용자도 로컬의 사용자도 65534로 표시되었습니다.
+- 숫자 UID를 `UnixUser`의 이름에 넘기면 `FAILED`였습니다.
+- S3 경로의 생성 감사는 `Create Object`뿐이며, NFS의 생성에 붙는 `Write Object`는 붙지 않았습니다.
+- OIDC 역할의 신뢰 정책에 그룹의 조건 키를 쓸 수 없었습니다.
+- 실패한 `AssumeRoleWithWebIdentity`가 사용한 trail에 나오지 않았습니다.
+- OIDC의 ID의 데이터 이벤트의 `userIdentity.type`은 `AssumedRole`이며, `WebIdentityUser`는 관리 이벤트뿐이었습니다.
 
 </details>
 
