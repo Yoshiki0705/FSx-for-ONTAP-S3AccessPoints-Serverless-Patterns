@@ -121,6 +121,7 @@ Access Point への権限は、IAM のロール側と Access Point のポリシ�
 | 戻したファイルが Access Point のアップロード上限（50 GiB）を超える | S3 Glacier の復元は要求し、コピーはせず `RESTORED_IN_BUCKET`。結果の `restoredInBucketOnly` に載り、`outcome` は `COMPLETED_WITH_ERRORS` | そのファイル |
 | 戻しの項目が失敗する、または待ちの上限を超える | 台帳の項目に理由を記録する（`restoreOutcome`、`restoreError`。ステータスは変えない）。結果の `failed` に載り、`outcome` は `COMPLETED_WITH_ERRORS`。結果は `manifests/<runId>-restore-<restoreRunId>-result.json` にも書く（書く変更は単体テストのみ。2026-12-08 の実機の戻しでは、実行の出力にだけあった） | そのファイル |
 | 戻し先に同名のファイルがある | `EXISTS` で上書きしない。台帳に `restoreOutcome=EXISTS` と `restoreNote` を書き、`status` は変えない（書く変更は単体テストのみ。2026-12-08 の実機の確認では、実行の出力にだけ残った） | そのファイル |
+| 取り込み先が NTFS スタイルのボリュームで、置き先の親の ACL に Access Point のユーザー（またはそのグループ）がない | Access Point への `CopyObject` が `AccessDenied` で、ファイルも暗黙のディレクトリも作られない（`CopyObject` を直接呼んだ測定。ステートマシンの項目の状態は測っていない）。取り込んだファイルの所有者は Access Point のユーザー、ACL は親からの継承（[README](../README.md#取り込んだファイルへの権限と監査の適用)） | そのファイル |
 
 ## ロールバック
 
