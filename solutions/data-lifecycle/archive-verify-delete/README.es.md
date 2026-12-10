@@ -2080,6 +2080,8 @@ Para confirmar que se detecta una decisión de borrado defectuosa, `test_does_no
 - [Arquitectura](docs/architecture.md)
 - [Notas de compatibilidad de S3 Access Points](../../../docs/s3ap-compatibility-notes.md)
 - [Comparación de 9 mecanismos para mover a clases de archivado](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/reference/comparison/archive-tiering-library-options.md)
+- [Usos e integraciones al mover archivos a S3 Glacier y retirarlos del volumen (Adoption Playbook)](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/archive-use-cases-and-integrations.md) (JA)
+- [Propietario, ACL y auditoría de los archivos ingeridos (Adoption Playbook)](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md#owner-acl-and-audit-for-files-created-by-ingest-copyobject) (EN)
 
 ---
 

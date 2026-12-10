@@ -1,14 +1,14 @@
 # FSx for ONTAP S3 Access Points — Serverless Patterns
 
-![tests](https://img.shields.io/badge/tests-2%2C162%2B%20passed-brightgreen) ![cfn-lint](https://img.shields.io/badge/cfn--lint-0%20errors-brightgreen) ![ruff](https://img.shields.io/badge/ruff-0%20errors-brightgreen) ![patterns](https://img.shields.io/badge/patterns-45%2B-blue) ![region](https://img.shields.io/badge/verified-ap--northeast--1-blue)
+![tests](https://img.shields.io/badge/tests-2%2C162%2B%20passed-brightgreen) ![cfn-lint](https://img.shields.io/badge/cfn--lint-0%20errors-brightgreen) ![ruff](https://img.shields.io/badge/ruff-0%20errors-brightgreen) ![region](https://img.shields.io/badge/verified-ap--northeast--1-blue)
 
 🌐 **Language / 言語**: 日本語 | [English](README.en.md) | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md)
 
 ---
 
-> FSx for ONTAP 上のエンタープライズ NAS データを、**データコピーなしに** S3 API 経由でサーバーレス処理する **45+ パターン**のリファレンス実装集です。
+> FSx for ONTAP 上のエンタープライズ NAS データを、**データコピーなしに** S3 API 経由でサーバーレス処理する **パターン**のリファレンス実装集です。
 >
-> 28 業界別 UC + 7 Operations (OPS) + 10 FlexCache/FlexClone/SnapMirror + 2 GenAI + SAP + HA 監視 + Event-Driven + Edge 配信 + ファイルポータル UI
+> 28 業界別 UC + 7 Operations (OPS) + 10 FlexCache/FlexClone/SnapMirror + GenAI + SAP + HA 監視 + Event-Driven + Edge 配信 + ファイルポータル UI
 
 | | |
 |---|---|
@@ -113,14 +113,18 @@ Web UI からファイルを閲覧・処理する場合の動線です。まず
 | [`edge/content-delivery/`](solutions/edge/content-delivery/) | CDN/エッジ配信（ベンダー非依存） |
 | [`amplify-portal/`](solutions/amplify-portal/) | ファイルポータル UI（Amplify Gen2） |
 | [`nextcloud-test/`](solutions/nextcloud-test/) | ファイルポータル UI（Nextcloud Docker） |
-| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | アクセス頻度の低いファイルを S3 Glacier 系へ移し、照合と承認の後にボリュームから取り除く。逆向きの S3 からの取り込みも同じテンプレート |
+
+### データライフサイクル
+| ディレクトリ | 概要 |
+|---|---|
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | アクセス頻度の低いファイルを S3 Glacier 系のバケットへ写し、照合と承認の後にボリュームから取り除く。逆向きに、S3 バケットのオブジェクトを FSx for ONTAP のボリュームへ写す取り込みも、同じ AWS SAM テンプレートで持つ |
 
 ### インフラ・共通
 
 | ディレクトリ | 概要 |
 |---|---|
 | [`shared/`](shared/) | 共通 Python モジュール（S3ApHelper, OntapClient, Observability） |
-| [`operations/`](operations/) | 運用最適化 6 パターン（容量/効率/ティアリング/スナップショット/コスト/QoS） |
+| [`operations/`](operations/) | 運用最適化 7 パターン（容量/効率/ティアリング/スナップショット/コスト/QoS/ONTAP カタログ） |
 | [`infrastructure/handson-lab/`](infrastructure/handson-lab/) | ハンズオン Lab IaC（VPC/AD/FSx/EC2/S3AP） |
 | [`infrastructure/s3ap-data-collection/`](infrastructure/s3ap-data-collection/) | S3 AP データ収集インフラ（設計 TIPS 組込テンプレート） |
 | [`docs/`](docs/) | 設計ガイド・ベンチマーク（40+ ドキュメント） |

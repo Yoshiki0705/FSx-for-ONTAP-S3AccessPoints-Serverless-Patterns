@@ -2083,6 +2083,8 @@ python3 -m pytest shared/tests/test_archive_verify_*.py shared/tests/test_s3ap_h
 - [Architecture](docs/architecture.md) (JA)
 - [S3 Access Points 호환성 메모](../../../docs/s3ap-compatibility-notes.md)
 - [아카이브용 클래스로 옮기는 9가지 방식의 비교](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/reference/comparison/archive-tiering-library-options.md) (JA)
+- [파일을 S3 Glacier 계열로 옮기고 볼륨에서 제거하는 용도와 연계 대상(Adoption Playbook)](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/archive-use-cases-and-integrations.md) (JA)
+- [가져온 파일의 소유자·ACL·감사(Adoption Playbook)](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md#owner-acl-and-audit-for-files-created-by-ingest-copyobject) (EN)
 
 ---
 

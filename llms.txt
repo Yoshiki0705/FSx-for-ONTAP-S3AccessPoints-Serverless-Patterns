@@ -2,9 +2,9 @@
 
 > Deployable reference implementations for reaching data on Amazon FSx for NetApp ONTAP through
 > S3 Access Points, plus a second pillar of operations-optimisation patterns that do not use them.
-> 53 patterns, each independently deployable from one CloudFormation/SAM template or one CDK app.
+> Each pattern deploys independently from one CloudFormation/SAM template or one CDK app. Counts are given per category; the repository has no single total.
 > This repository holds **implementations**. Specifications, limits and the reasoning behind design
-> decisions live in a sibling repository; see "Division of labour" below before answering a question
+> decisions live in the FSx-for-ONTAP-Adoption-Playbook repository; see "Division of labour" below before answering a question
 > about how FSx for ONTAP behaves.
 
 ## Division of labour — read this before citing anything here as a specification
@@ -53,7 +53,7 @@ production. Those links are generated, not hand-written, so they are consistent 
 - [Pattern selection guide](docs/pattern-selection-guide.md) ([English](docs/pattern-selection-guide.en.md)):
   **Start here for "which pattern do I need".** Organised by the question a reader arrives with —
   business problem, how the data is placed, how it reaches its users, how it is triggered, operations
-  — and it covers all 53 patterns. A check fails the build when a pattern is absent from it.
+  — and it covers every pattern. A check fails the build when a pattern is absent from it.
 - [Documentation index](docs/index.md): Intent-to-destination routing, the sibling projects, and
   every cross-cutting document grouped by what a reader came to do.
 - [README](README.md): Repository front door. Also in en, ko, zh-CN, zh-TW, fr, de, es.
@@ -66,7 +66,7 @@ production. Those links are generated, not hand-written, so they are consistent 
 
 ## The two pillars
 
-**`solutions/` — data processing through an S3 Access Point.** 47 patterns. A trigger
+**`solutions/` — data processing through an S3 Access Point.** The categories and a per-category count are in [`solutions/README.md`](solutions/README.md). A trigger
 (EventBridge Scheduler polling, or an FPolicy-driven EventBridge rule), a Step Functions state
 machine, and Lambda handlers on Python 3.13 that read and write through
 [`shared/s3ap_helper.py`](shared/s3ap_helper.py). AI services where the use case needs them: Amazon
@@ -83,9 +83,9 @@ through Amazon Athena and the AWS Glue Data Catalog.
 - `solutions/genai/`, `solutions/edge/`, `solutions/event-driven/`, `solutions/sap/`,
   `solutions/ha/` — agentic workspaces and self-service knowledge bases; CDN and VOD delivery;
   real-time FPolicy detection; ERP-adjacent file workflows; HA monitoring.
-- `solutions/data-lifecycle/archive-verify-delete/` — moving rarely accessed files to S3 Glacier classes through the access point,
-  verifying them, and removing the originals only after a recorded approval; the same template
-  ingests objects from S3 back into the volume, waiting for a restore when needed.
+- `solutions/data-lifecycle/archive-verify-delete/` — moving rarely accessed files to S3 Glacier storage classes through the access point,
+  verifying the copies, and removing the originals only after a recorded approval. The same template
+  ingests objects from S3 back into the volume, and waits for a restore when one is needed.
 
 **`operations/` — optimising a file system that already runs.** 7 patterns (OPS1-OPS7):
 capacity rightsizing, storage efficiency, FabricPool tiering, snapshot lifecycle, cost optimisation,
@@ -129,8 +129,13 @@ These state what was run, in which environment, and what was not covered.
   ([English](docs/en/snaplock-audit-log-console-guardrails.md)): what the console warning covers and
   does not, and why a retention field that looks like the audit log's is not.
 - [Archive and ingest measurements](solutions/data-lifecycle/archive-verify-delete/README.en.md#measurement-records)
-  ([Japanese](solutions/data-lifecycle/archive-verify-delete/README.md#測定の記録)): copy, verify, approve and remove runs, restore waits
-  per S3 Glacier class, and who owns an ingested file under local, AD, LDAP and OIDC identities.
+  ([Japanese](solutions/data-lifecycle/archive-verify-delete/README.md#測定の記録)): runs of the copy, verify, approve and remove steps; restore waits
+  for each S3 Glacier storage class; and who owns an ingested file for each identity type measured (local, AD, LDAP and OIDC).
+- [Which data suits archiving, by industry](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/archive-use-cases-and-integrations.md)
+  (Japanese, Adoption Playbook): the design decision before using archive-verify-delete, including
+  which AWS services connect to the archive bucket and which to the access point.
+- [Owner, ACL and audit of files ingested with CopyObject](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md#owner-acl-and-audit-for-files-created-by-ingest-copyobject)
+  (Adoption Playbook): the measured behaviour of the ingest direction on the volume side.
 
 ## Feature requests submitted to AWS
 
