@@ -92,6 +92,7 @@
 | [`edge/content-delivery/`](solutions/edge/content-delivery/) | Distribución CDN/edge (neutral en proveedor) |
 | [`amplify-portal/`](solutions/amplify-portal/) | File Portal UI (Amplify Gen2) |
 | [`nextcloud-test/`](solutions/nextcloud-test/) | File Portal UI (Nextcloud Docker) |
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | Mueve los archivos de acceso poco frecuente a clases S3 Glacier y los retira del volumen tras la verificación y la aprobación. La misma plantilla ingiere desde S3 en sentido inverso |
 
 ### Infraestructura y módulos compartidos
 

@@ -113,6 +113,7 @@ Web UI からファイルを閲覧・処理する場合の動線です。まず
 | [`edge/content-delivery/`](solutions/edge/content-delivery/) | CDN/エッジ配信（ベンダー非依存） |
 | [`amplify-portal/`](solutions/amplify-portal/) | ファイルポータル UI（Amplify Gen2） |
 | [`nextcloud-test/`](solutions/nextcloud-test/) | ファイルポータル UI（Nextcloud Docker） |
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | アクセス頻度の低いファイルを S3 Glacier 系へ移し、照合と承認の後にボリュームから取り除く。逆向きの S3 からの取り込みも同じテンプレート |
 
 ### インフラ・共通
 

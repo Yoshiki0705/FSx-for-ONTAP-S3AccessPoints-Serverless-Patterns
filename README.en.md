@@ -99,6 +99,7 @@ New here? Start with **[Start here — from checking prerequisites to tearing it
 | [`edge/content-delivery/`](solutions/edge/content-delivery/) | CDN/edge delivery (vendor-neutral) |
 | [`amplify-portal/`](solutions/amplify-portal/) | File Portal UI (Amplify Gen2) |
 | [`nextcloud-test/`](solutions/nextcloud-test/) | File Portal UI (Nextcloud Docker) |
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | Moves rarely accessed files to S3 Glacier classes and removes them from the volume after verification and approval. The same template ingests from S3 in the reverse direction |
 
 ### Infrastructure & Shared
 

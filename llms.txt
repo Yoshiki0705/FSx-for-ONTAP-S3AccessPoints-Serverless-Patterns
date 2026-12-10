@@ -83,6 +83,9 @@ through Amazon Athena and the AWS Glue Data Catalog.
 - `solutions/genai/`, `solutions/edge/`, `solutions/event-driven/`, `solutions/sap/`,
   `solutions/ha/` — agentic workspaces and self-service knowledge bases; CDN and VOD delivery;
   real-time FPolicy detection; ERP-adjacent file workflows; HA monitoring.
+- `solutions/data-lifecycle/archive-verify-delete/` — moving rarely accessed files to S3 Glacier classes through the access point,
+  verifying them, and removing the originals only after a recorded approval; the same template
+  ingests objects from S3 back into the volume, waiting for a restore when needed.
 
 **`operations/` — optimising a file system that already runs.** 7 patterns (OPS1-OPS7):
 capacity rightsizing, storage efficiency, FabricPool tiering, snapshot lifecycle, cost optimisation,
@@ -125,6 +128,9 @@ These state what was run, in which environment, and what was not covered.
 - [SnapLock audit log console guardrails](docs/ja/snaplock-audit-log-console-guardrails.md)
   ([English](docs/en/snaplock-audit-log-console-guardrails.md)): what the console warning covers and
   does not, and why a retention field that looks like the audit log's is not.
+- [Archive and ingest measurements](solutions/data-lifecycle/archive-verify-delete/README.en.md#measurement-records)
+  ([Japanese](solutions/data-lifecycle/archive-verify-delete/README.md#測定の記録)): copy, verify, approve and remove runs, restore waits
+  per S3 Glacier class, and who owns an ingested file under local, AD, LDAP and OIDC identities.
 
 ## Feature requests submitted to AWS
 

@@ -92,6 +92,7 @@
 | [`edge/content-delivery/`](solutions/edge/content-delivery/) | CDN/边缘分发（厂商中立） |
 | [`amplify-portal/`](solutions/amplify-portal/) | File Portal UI (Amplify Gen2) |
 | [`nextcloud-test/`](solutions/nextcloud-test/) | File Portal UI (Nextcloud Docker) |
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | 将访问频率低的文件移到 S3 Glacier 类存储，经核对与审批后从卷中移除。反向从 S3 导入也使用同一模板 |
 
 ### 基础设施与共享模块
 

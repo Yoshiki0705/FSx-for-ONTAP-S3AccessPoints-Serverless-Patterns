@@ -11,6 +11,7 @@
 | 🛡️ HA | [`ha/`](ha/) | 1 | 高可用性監視パターン (LifeKeeper) |
 | 📡 Event-Driven | [`event-driven/`](event-driven/) | 2 | FPolicy イベント駆動パターン |
 | 🌐 Edge | [`edge/`](edge/) | 2 | CDN / エッジ配信 + Amazon IVS VOD 配信パターン |
+| 🗄 Data lifecycle | [`data-lifecycle/archive-verify-delete/`](data-lifecycle/archive-verify-delete/) | 1 | S3 Glacier 系へのアーカイブ（照合、承認の後に取り除く）と S3 からの取り込み |
 
 ## パターン選択ガイド
 
