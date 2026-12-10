@@ -1,14 +1,14 @@
 # FSx for ONTAP S3 Access Points — Patterns Serverless
 
-![tests](https://img.shields.io/badge/tests-2%2C162%2B%20passed-brightgreen) ![cfn-lint](https://img.shields.io/badge/cfn--lint-0%20errors-brightgreen) ![ruff](https://img.shields.io/badge/ruff-0%20errors-brightgreen) ![patterns](https://img.shields.io/badge/patterns-42%2B-blue) ![region](https://img.shields.io/badge/verified-ap--northeast--1-blue)
+![tests](https://img.shields.io/badge/tests-2%2C162%2B%20passed-brightgreen) ![cfn-lint](https://img.shields.io/badge/cfn--lint-0%20errors-brightgreen) ![ruff](https://img.shields.io/badge/ruff-0%20errors-brightgreen) ![region](https://img.shields.io/badge/verified-ap--northeast--1-blue)
 
 🌐 **Language / 言語**: [日本語](README.md) | [English](README.en.md) | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | Français | [Deutsch](README.de.md) | [Español](README.es.md)
 
 ---
 
-> **45+ patterns de référence** pour le traitement serverless des données NAS d'entreprise sur FSx for ONTAP via S3 Access Points — **aucune copie de données requise**.
+> **patterns de référence** pour le traitement serverless des données NAS d'entreprise sur FSx for ONTAP via S3 Access Points — **aucune copie de données requise**.
 >
-> 28 cas d'usage sectoriels + 7 Operations (OPS) + 10 FlexCache/FlexClone/SnapMirror + 2 GenAI + SAP + supervision HA + événementiel + distribution Edge + File Portal UI
+> 28 cas d'usage sectoriels + 7 Operations (OPS) + 10 FlexCache/FlexClone/SnapMirror + GenAI + SAP + supervision HA + événementiel + distribution Edge + File Portal UI
 
 | | |
 |---|---|
@@ -92,14 +92,18 @@
 | [`edge/content-delivery/`](solutions/edge/content-delivery/) | Distribution CDN/edge (neutre fournisseur) |
 | [`amplify-portal/`](solutions/amplify-portal/) | File Portal UI (Amplify Gen2) |
 | [`nextcloud-test/`](solutions/nextcloud-test/) | File Portal UI (Nextcloud Docker) |
-| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | Déplace les fichiers peu consultés vers les classes S3 Glacier et les retire du volume après vérification et approbation. Le même modèle importe depuis S3 dans le sens inverse |
+
+### Cycle de vie des données
+| Répertoire | Résumé |
+|---|---|
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | Copie les fichiers peu consultés vers un bucket de classe de stockage S3 Glacier, puis les retire du volume après vérification et approbation. Dans le sens inverse, le même modèle AWS SAM importe aussi des objets d'un bucket S3 dans le volume FSx for ONTAP |
 
 ### Infrastructure et modules partagés
 
 | Répertoire | Résumé |
 |---|---|
 | [`shared/`](shared/) | Modules Python communs (S3ApHelper, OntapClient, Observability) |
-| [`operations/`](operations/) | 6 patterns d'optimisation opérationnelle |
+| [`operations/`](operations/) | 7 patterns d'optimisation opérationnelle |
 | [`infrastructure/handson-lab/`](infrastructure/handson-lab/) | IaC Lab pratique (VPC/AD/FSx/EC2/S3AP) |
 | [`docs/`](docs/) | Guides de conception et benchmarks (40+ docs) |
 | [`scripts/`](scripts/) | Déploiement, benchmarks, utilitaires |

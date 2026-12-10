@@ -2083,6 +2083,8 @@ Pour vérifier que le contrôle de la décision de suppression détecte une rupt
 - [Architecture](docs/architecture.md) (JA)
 - [Notes de compatibilité de S3 Access Points](../../../docs/s3ap-compatibility-notes.md)
 - [Comparaison de 9 mécanismes de déplacement vers une classe d'archivage](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/reference/comparison/archive-tiering-library-options.md) (JA)
+- [Usages et intégrations pour déplacer des fichiers vers S3 Glacier et les retirer du volume (Adoption Playbook)](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/archive-use-cases-and-integrations.md) (JA)
+- [Propriétaire, ACL et audit des fichiers importés (Adoption Playbook)](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md#owner-acl-and-audit-for-files-created-by-ingest-copyobject) (EN)
 
 ---
 

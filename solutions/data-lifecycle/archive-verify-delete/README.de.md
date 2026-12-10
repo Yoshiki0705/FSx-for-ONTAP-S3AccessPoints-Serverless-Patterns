@@ -2082,6 +2082,8 @@ Um zu bestätigen, dass eine defekte Löschentscheidung erkannt wird, wurden `te
 - [Architektur](docs/architecture.md)
 - [Kompatibilitätshinweise zu S3 Access Points](../../../docs/s3ap-compatibility-notes.md)
 - [Vergleich von 9 Mechanismen zum Verschieben in Archivklassen](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/reference/comparison/archive-tiering-library-options.md)
+- [Einsatzzwecke und Integrationen: Dateien nach S3 Glacier verschieben und aus dem Volume entfernen (Adoption Playbook)](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/archive-use-cases-and-integrations.md) (JA)
+- [Besitzer, ACL und Audit übernommener Dateien (Adoption Playbook)](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md#owner-acl-and-audit-for-files-created-by-ingest-copyobject) (EN)
 
 ---
 

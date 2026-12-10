@@ -99,7 +99,7 @@ All of these are Lambda pipelines reading through an S3 Access Point, and all ru
 | Expose an existing workflow as AI agent tools | [stepfunctions-agentcore-tools](../solutions/genai/stepfunctions-agentcore-tools/) |
 | OCR Japanese scanned documents with Textract in Tokyo and let AI agents run it | [japanese-document-ocr-agent](../solutions/genai/japanese-document-ocr-agent/) |
 | File workflows adjacent to an ERP | [sap/erp-adjacent](../solutions/sap/erp-adjacent/) |
-| Move rarely accessed files to S3 Glacier storage classes with S3 API calls only, then delete them after verification and approval | [data-lifecycle/archive-verify-delete](../solutions/data-lifecycle/archive-verify-delete/) |
+| Move rarely accessed files to S3 Glacier storage classes with S3 API calls only, then remove them from the volume after verification and approval, or ingest objects from S3 into the volume | [data-lifecycle/archive-verify-delete](../solutions/data-lifecycle/archive-verify-delete/). To decide which data suits archiving, see the Adoption Playbook note on [uses and integrations](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/archive-use-cases-and-integrations.md) (Japanese); for the owner, ACL and audit of ingested files, see its [measurements](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md#owner-acl-and-audit-for-files-created-by-ingest-copyobject) |
 
 ---
 

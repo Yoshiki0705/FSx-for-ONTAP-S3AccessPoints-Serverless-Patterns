@@ -1,14 +1,14 @@
 # FSx for ONTAP S3 Access Points — 無伺服器模式
 
-![tests](https://img.shields.io/badge/tests-2%2C162%2B%20passed-brightgreen) ![cfn-lint](https://img.shields.io/badge/cfn--lint-0%20errors-brightgreen) ![ruff](https://img.shields.io/badge/ruff-0%20errors-brightgreen) ![patterns](https://img.shields.io/badge/patterns-42%2B-blue) ![region](https://img.shields.io/badge/verified-ap--northeast--1-blue)
+![tests](https://img.shields.io/badge/tests-2%2C162%2B%20passed-brightgreen) ![cfn-lint](https://img.shields.io/badge/cfn--lint-0%20errors-brightgreen) ![ruff](https://img.shields.io/badge/ruff-0%20errors-brightgreen) ![region](https://img.shields.io/badge/verified-ap--northeast--1-blue)
 
 🌐 **Language / 言語**: [日本語](README.md) | [English](README.en.md) | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | 繁體中文 | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md)
 
 ---
 
-> **45+ 個參考模式** — 透過 S3 Access Points 對 FSx for ONTAP 上的企業 NAS 資料進行無伺服器處理。**無需複製資料**。
+> **參考模式** — 透過 S3 Access Points 對 FSx for ONTAP 上的企業 NAS 資料進行無伺服器處理。**無需複製資料**。
 >
-> 28 個產業用例 + 6 個維運 (OPS) + 10 個 FlexCache/FlexClone/SnapMirror + 2 個 GenAI + SAP + HA 監控 + 事件驅動 + 邊緣配送 + File Portal UI
+> 28 個產業用例 + 7 個維運 (OPS) + 10 個 FlexCache/FlexClone/SnapMirror + GenAI + SAP + HA 監控 + 事件驅動 + 邊緣配送 + File Portal UI
 
 | | |
 |---|---|
@@ -92,14 +92,18 @@
 | [`edge/content-delivery/`](solutions/edge/content-delivery/) | CDN/邊緣配送（廠商中立） |
 | [`amplify-portal/`](solutions/amplify-portal/) | File Portal UI (Amplify Gen2) |
 | [`nextcloud-test/`](solutions/nextcloud-test/) | File Portal UI (Nextcloud Docker) |
-| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | 將存取頻率低的檔案移到 S3 Glacier 類儲存，經核對與核准後從磁碟區中移除。反向從 S3 匯入也使用同一範本 |
+
+### 資料生命週期
+| 目錄 | 概要 |
+|---|---|
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | 將存取頻率低的檔案複製到 S3 Glacier 類儲存的儲存貯體，經核對與核准後從磁碟區中移除。反向地，將 S3 儲存貯體中的物件複製到 FSx for ONTAP 磁碟區的匯入功能，也包含在同一個 AWS SAM 範本中 |
 
 ### 基礎設施與共用模組
 
 | 目錄 | 摘要 |
 |---|---|
 | [`shared/`](shared/) | 通用 Python 模組 (S3ApHelper, OntapClient, Observability) |
-| [`operations/`](operations/) | 6 個維運最佳化模式 |
+| [`operations/`](operations/) | 7 個維運最佳化模式 |
 | [`infrastructure/handson-lab/`](infrastructure/handson-lab/) | 動手實驗室 IaC (VPC/AD/FSx/EC2/S3AP) |
 | [`docs/`](docs/) | 設計指南與效能基準 (40+ 文件) |
 | [`scripts/`](scripts/) | 部署、基準測試、工具 |

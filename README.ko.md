@@ -1,14 +1,14 @@
 # FSx for ONTAP S3 Access Points — 서버리스 패턴
 
-![tests](https://img.shields.io/badge/tests-2%2C162%2B%20passed-brightgreen) ![cfn-lint](https://img.shields.io/badge/cfn--lint-0%20errors-brightgreen) ![ruff](https://img.shields.io/badge/ruff-0%20errors-brightgreen) ![patterns](https://img.shields.io/badge/patterns-42%2B-blue) ![region](https://img.shields.io/badge/verified-ap--northeast--1-blue)
+![tests](https://img.shields.io/badge/tests-2%2C162%2B%20passed-brightgreen) ![cfn-lint](https://img.shields.io/badge/cfn--lint-0%20errors-brightgreen) ![ruff](https://img.shields.io/badge/ruff-0%20errors-brightgreen) ![region](https://img.shields.io/badge/verified-ap--northeast--1-blue)
 
 🌐 **Language / 言語**: [日本語](README.md) | [English](README.en.md) | 한국어 | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md)
 
 ---
 
-> **45+ 레퍼런스 패턴** — FSx for ONTAP의 엔터프라이즈 NAS 데이터를 S3 Access Points를 통해 서버리스로 처리합니다. **데이터 복사 불필요**.
+> **레퍼런스 패턴** — FSx for ONTAP의 엔터프라이즈 NAS 데이터를 S3 Access Points를 통해 서버리스로 처리합니다. **데이터 복사 불필요**.
 >
-> 28개 산업별 UC + 6개 Operations (OPS) + 10개 FlexCache/FlexClone/SnapMirror + 2개 GenAI + SAP + HA 모니터링 + 이벤트 드리븐 + 엣지 배포 + File Portal UI
+> 28개 산업별 UC + 7개 Operations (OPS) + 10개 FlexCache/FlexClone/SnapMirror + GenAI + SAP + HA 모니터링 + 이벤트 드리븐 + 엣지 배포 + File Portal UI
 
 | | |
 |---|---|
@@ -92,7 +92,11 @@
 | [`edge/content-delivery/`](solutions/edge/content-delivery/) | CDN/엣지 배포 (벤더 중립) |
 | [`amplify-portal/`](solutions/amplify-portal/) | File Portal UI (Amplify Gen2) |
 | [`nextcloud-test/`](solutions/nextcloud-test/) | File Portal UI (Nextcloud Docker) |
-| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | 접근 빈도가 낮은 파일을 S3 Glacier 계열로 옮기고, 대조와 승인 후 볼륨에서 제거. 반대 방향인 S3에서의 가져오기도 같은 템플릿 |
+
+### 데이터 라이프사이클
+| 디렉터리 | 개요 |
+|---|---|
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | 접근 빈도가 낮은 파일을 S3 Glacier 계열 버킷으로 복사하고, 대조와 승인 후 볼륨에서 제거. 반대 방향으로, S3 버킷의 객체를 FSx for ONTAP 볼륨으로 복사하는 가져오기도 같은 AWS SAM 템플릿에 포함 |
 
 ### 인프라 및 공유 모듈
 

@@ -2111,6 +2111,8 @@ To confirm that the tests detect a broken deletion decision, I ran `test_does_no
 - [Architecture](docs/architecture.en.md)
 - [S3 Access Points compatibility notes](../../../docs/s3ap-compatibility-notes.en.md)
 - [Comparison of nine approaches to moving files to archive classes](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/reference/comparison/archive-tiering-library-options.md) (in Japanese)
+- [Uses and integrations for moving files to S3 Glacier classes and removing them from the volume (Adoption Playbook)](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/archive-use-cases-and-integrations.md) (Japanese)
+- [Owner, ACL and audit for ingested files (Adoption Playbook)](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md#owner-acl-and-audit-for-files-created-by-ingest-copyobject)
 
 ---
 
