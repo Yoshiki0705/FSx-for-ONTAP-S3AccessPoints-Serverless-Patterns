@@ -92,6 +92,7 @@
 | [`edge/content-delivery/`](solutions/edge/content-delivery/) | CDN/邊緣配送（廠商中立） |
 | [`amplify-portal/`](solutions/amplify-portal/) | File Portal UI (Amplify Gen2) |
 | [`nextcloud-test/`](solutions/nextcloud-test/) | File Portal UI (Nextcloud Docker) |
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | 將存取頻率低的檔案移到 S3 Glacier 類儲存，經核對與核准後從磁碟區中移除。反向從 S3 匯入也使用同一範本 |
 
 ### 基礎設施與共用模組
 

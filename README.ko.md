@@ -92,6 +92,7 @@
 | [`edge/content-delivery/`](solutions/edge/content-delivery/) | CDN/엣지 배포 (벤더 중립) |
 | [`amplify-portal/`](solutions/amplify-portal/) | File Portal UI (Amplify Gen2) |
 | [`nextcloud-test/`](solutions/nextcloud-test/) | File Portal UI (Nextcloud Docker) |
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | 접근 빈도가 낮은 파일을 S3 Glacier 계열로 옮기고, 대조와 승인 후 볼륨에서 제거. 반대 방향인 S3에서의 가져오기도 같은 템플릿 |
 
 ### 인프라 및 공유 모듈
 

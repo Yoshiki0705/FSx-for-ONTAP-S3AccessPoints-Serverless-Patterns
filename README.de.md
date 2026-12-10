@@ -92,6 +92,7 @@
 | [`edge/content-delivery/`](solutions/edge/content-delivery/) | CDN/Edge-Bereitstellung (anbieterneutral) |
 | [`amplify-portal/`](solutions/amplify-portal/) | File Portal UI (Amplify Gen2) |
 | [`nextcloud-test/`](solutions/nextcloud-test/) | File Portal UI (Nextcloud Docker) |
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | Verschiebt selten genutzte Dateien in S3-Glacier-Klassen und entfernt sie nach Abgleich und Freigabe aus dem Volume. Dieselbe Vorlage übernimmt in umgekehrter Richtung Daten aus S3 |
 
 ### Infrastruktur und gemeinsame Module
 
