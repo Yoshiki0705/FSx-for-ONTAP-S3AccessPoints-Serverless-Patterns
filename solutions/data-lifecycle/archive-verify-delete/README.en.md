@@ -10,11 +10,11 @@
 
 [Dark-background version](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
 
-This pattern moves rarely read files from an Amazon FSx for NetApp ONTAP (FSx for ONTAP) volume to an S3 bucket in an S3 Glacier storage class, and deletes the originals after a person approves. An AWS SAM template and function code create 3 AWS Step Functions state machines (`archive`, `restore`, and `ingest`) and 10 AWS Lambda functions. The pattern also works in the opposite direction, which it calls ingest: it copies objects from an S3 bucket to the volume.
+This pattern moves rarely accessed files from an Amazon FSx for NetApp ONTAP (FSx for ONTAP) volume to an S3 bucket in an S3 Glacier storage class, and deletes the originals after a person approves. An AWS SAM template and function code create 3 AWS Step Functions state machines (`archive`, `restore`, and `ingest`) and 10 AWS Lambda functions. The pattern also works in the opposite direction, which it calls ingest: it copies objects from an S3 bucket to the volume.
 
 **What changes.** State machines copy, verify, delete, and restore the files. People do two things only: start an execution, and decide whether to approve it. The pattern reads, writes, and deletes files with the S3 API of S3 Access Points. These tasks need no NFS mount and no SMB share. There are two exceptions. Selecting files by last access time (`selection=ATIME`) and reading file attributes use the ONTAP REST API, which needs a Lambda function in your VPC, ONTAP credentials, and the management endpoint. Re-applying the owner, mode, and modification time after a restore runs on a host that mounts the volume over NFS.
 
-**Who it is for.** Infrastructure and storage administrators who want to move rarely read files to object storage and lower the volume's used capacity. You need the AWS CLI and the AWS SAM CLI, and you must be able to attach S3 Access Points to an FSx for ONTAP volume.
+**Who it is for.** Infrastructure and storage administrators who want to move rarely accessed files to object storage and lower the volume's used capacity. You need the AWS CLI and the AWS SAM CLI, and you must be able to attach S3 Access Points to an FSx for ONTAP volume.
 
 **Next step.** In [First dry run](#first-dry-run), you copy up to 5 files to the archive bucket and verify them. Nothing is deleted. You choose the values for your own environment in [Choosing parameter values](#choosing-parameter-values). Before you allow deletion on a production volume, work through the [Pre-production checklist](#pre-production-checklist).
 
@@ -34,7 +34,7 @@ The pattern does not use S3 Object Lock, S3 Glacier Vault Lock, AWS Backup Vault
 
 | Suited to | Not suited to (choose another approach) |
 |---|---|
-| Rarely read files occupy SSD capacity, and the file system lets you shrink SSD capacity. | On a first-generation file system, you can only increase the provisioned SSD capacity, so moving files does not lower the SSD charge. On second- and third-generation file systems you can shrink it, but it takes hours to weeks, and it pauses when SSD utilization is above 80 % ([File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html), checked 2026-12-08). Check first whether capacity pool tiering is enough. |
+| Rarely accessed files occupy SSD capacity, and the file system lets you shrink SSD capacity. | On a first-generation file system, you can only increase the provisioned SSD capacity, so moving files does not lower the SSD charge. On second- and third-generation file systems you can shrink it, but it takes hours to weeks, and it pauses when SSD utilization is above 80 % ([File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html), checked 2026-12-08). Check first whether capacity pool tiering is enough. |
 | Files of 128 KiB or more (the default lower limit) that can each be read on its own. | A volume that mostly holds small files. S3 Glacier Flexible Retrieval and S3 Glacier Deep Archive add 40 KB of metadata to each object, and S3 Glacier Instant Retrieval bills each object as at least 128 KB ([Comparing the Amazon S3 storage classes](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare), checked 2026-11-26). For small files, the added amount is larger than the file. |
 | A person can review the list before the move, and waiting for approval is acceptable. | A process that must delete automatically without approval. This pattern never deletes without approval. |
 | A restore may take from a few minutes to tens of hours, depending on the storage class and `tier`. | Files that stay open for writing (databases, VM disk images), and cases that move only part of a tabular dataset. |
@@ -50,7 +50,7 @@ The archive that this pattern makes is not a backup. It holds one copy in the ar
 | Return the volume to a point in time after an accidental deletion or corruption. | FSx for ONTAP volume backups (automatic daily backups, AWS Backup). | A restore creates a new volume on an FSx for ONTAP file system in the same Region. When a backup takes its snapshot, the backup fails if the volume's SSD utilization is above 98 % ([Protecting your data with volume backups](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/using-backups.html)). |
 | Restore a single file after a recent accidental deletion. | Volume snapshots. | A snapshot uses capacity on the same volume. While you keep a snapshot, deleting a file does not free that capacity. This conflicts with the goal of this pattern, which is to free capacity, for as long as you keep the snapshot. |
 | Replicate to another file system. | SnapMirror. | The destination also needs capacity. |
-| Keep rarely read files for the long term and retrieve them one file at a time. | This pattern. | It meets no retention or immutability requirement. A restore waits from a few minutes to tens of hours. |
+| Keep rarely accessed files for the long term and retrieve them one file at a time. | This pattern. | It meets no retention or immutability requirement. A restore waits from a few minutes to tens of hours. |
 
 Automatic daily backups of an FSx for ONTAP volume are on by default when you create the file system. The default retention is 30 days, and the maximum is 90 days (same page). A file that you archive and delete stays in the backups for that period. To read the retention, run `aws fsx describe-file-systems --query "FileSystems[].[FileSystemId,OntapConfiguration.AutomaticBackupRetentionDays]"`. Before you approve a deletion, check that the backups and their retention meet your organization's policy.
 
@@ -1464,7 +1464,7 @@ aws cloudformation describe-change-set --change-set-name <name> --stack-name <st
 
 ### Outcome
 
-The pattern moves rarely read files to an S3 Glacier storage class after verification and a person's approval, and it lowers the volume's used capacity. You can find the moved files in the ledger and restore them.
+The pattern moves rarely accessed files to an S3 Glacier storage class after verification and a person's approval, and it lowers the volume's used capacity. You can find the moved files in the ledger and restore them.
 
 ### Metrics
 
