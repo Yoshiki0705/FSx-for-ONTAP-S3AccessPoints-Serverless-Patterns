@@ -10,11 +10,11 @@
 
 [어두운 배경 버전](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
 
-Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽히지 않는 파일을 S3 Glacier 계열 스토리지 클래스의 버킷으로 옮기고, 원본 파일을 승인 후에 삭제하는 구성입니다. AWS SAM 템플릿과 함수 코드로 AWS Step Functions 상태 머신 3개(`archive`, `restore`, `ingest`)와 AWS Lambda 함수 10개를 만듭니다. 이하 이 구성을 "이 패턴"이라고 부릅니다. 반대 방향인 "가져오기"(S3 버킷의 객체를 볼륨으로 복사)도 포함합니다.
+Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 접근 빈도가 낮은 파일을 S3 Glacier 계열 스토리지 클래스의 버킷으로 옮기고, 원본 파일을 승인 후에 삭제하는 구성입니다. AWS SAM 템플릿과 함수 코드로 AWS Step Functions 상태 머신 3개(`archive`, `restore`, `ingest`)와 AWS Lambda 함수 10개를 만듭니다. 이하 이 구성을 "이 패턴"이라고 부릅니다. 반대 방향인 "가져오기"(S3 버킷의 객체를 볼륨으로 복사)도 포함합니다.
 
 **무엇이 달라지는가.** 복사, 대조, 삭제, 되돌리기 작업은 상태 머신이 수행합니다. 사람이 하는 일은 실행의 시작과 승인 판단뿐입니다. 파일의 읽기, 쓰기, 삭제에는 S3 Access Points의 S3 API를 사용합니다. 이 작업들에는 NFS 마운트도 SMB 공유도 필요 없습니다. 예외는 2가지입니다. 마지막 접근 시각으로 고르는 `selection=ATIME`과 속성 조회는 ONTAP REST API(VPC 안의 Lambda 함수, ONTAP 자격 증명, 관리 엔드포인트)를 사용합니다. 되돌린 뒤의 소유자, 모드, 수정 시각 재적용은 볼륨을 NFS로 마운트한 호스트에서 합니다.
 
-**누구를 위한 것인가.** 읽히지 않는 파일을 오브젝트 스토리지로 옮겨 볼륨 사용량을 줄이려는 인프라 또는 스토리지 담당자를 위한 것입니다. AWS CLI와 AWS SAM CLI를 사용할 수 있고, FSx for ONTAP 볼륨에 S3 Access Points를 연결할 수 있는 것이 전제입니다.
+**누구를 위한 것인가.** 접근 빈도가 낮은 파일을 오브젝트 스토리지로 옮겨 볼륨 사용량을 줄이려는 인프라 또는 스토리지 담당자를 위한 것입니다. AWS CLI와 AWS SAM CLI를 사용할 수 있고, FSx for ONTAP 볼륨에 S3 Access Points를 연결할 수 있는 것이 전제입니다.
 
 **다음 단계.** [첫 dry run](#첫-dry-run)에서 5개 이하의 파일을 아카이브용 버킷에 복사하고 대조합니다(삭제는 하지 않습니다). 자신의 환경에 맞는 값은 [파라미터 선택](#파라미터-선택)에서 정합니다. 운영 볼륨에서 삭제를 허용하기 전에 [운영 투입 전 확인 항목](#운영-투입-전-확인-항목)을 확인하십시오.
 
@@ -34,7 +34,7 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 
 | 적합한 조건 | 적합하지 않은 조건(다른 수단을 선택) |
 |---|---|
-| 읽히지 않는 파일이 SSD 용량을 차지하고 있다. 파일 시스템의 SSD 용량을 줄일 수 있는 구성이다 | 1세대 파일 시스템에서는 SSD 프로비저닝 용량을 늘릴 수만 있고 줄일 수 없습니다. 파일을 옮겨도 SSD 요금은 내려가지 않습니다. 2세대와 3세대에서는 줄일 수 있지만 몇 시간에서 몇 주가 걸리며, SSD 사용률이 80 %를 넘으면 일시 중지됩니다([File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html), 2026-12-08 확인). 먼저 용량 풀 계층화로 충분한지 확인하십시오 |
+| 접근 빈도가 낮은 파일이 SSD 용량을 차지하고 있다. 파일 시스템의 SSD 용량을 줄일 수 있는 구성이다 | 1세대 파일 시스템에서는 SSD 프로비저닝 용량을 늘릴 수만 있고 줄일 수 없습니다. 파일을 옮겨도 SSD 요금은 내려가지 않습니다. 2세대와 3세대에서는 줄일 수 있지만 몇 시간에서 몇 주가 걸리며, SSD 사용률이 80 %를 넘으면 일시 중지됩니다([File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html), 2026-12-08 확인). 먼저 용량 풀 계층화로 충분한지 확인하십시오 |
 | 파일 하나의 크기가 128 KiB 이상(기본 하한)이고, 하나하나를 독립적으로 읽을 수 있는 파일 | 작은 파일이 대부분인 볼륨. S3 Glacier Flexible Retrieval과 S3 Glacier Deep Archive는 객체당 40 KB의 메타데이터가 더해지고, S3 Glacier Instant Retrieval은 객체당 최소 128 KB로 과금합니다([Amazon S3 스토리지 클래스 비교](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare), 2026-11-26 확인). 작은 파일에서는 추가분이 실제 데이터보다 커집니다 |
 | 옮기기 전에 사람이 목록을 확인할 수 있고, 승인 대기 시간이 허용된다 | 승인 없이 자동으로 삭제하려는 운용. 이 패턴의 삭제는 승인 없이는 수행되지 않습니다 |
 | 되돌리기에 몇 분에서 수십 시간(클래스와 `tier`에 따라)이 걸려도 된다 | 연 채로 계속 쓰는 파일(데이터베이스, VM 디스크 이미지), 표 형식 데이터의 일부만 옮기는 용도 |
@@ -50,7 +50,7 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 거의 읽�
 | 실수로 인한 삭제나 손상에서 특정 시점의 볼륨으로 되돌린다 | FSx for ONTAP 볼륨의 백업(자동 일일 백업, AWS Backup) | 복원 대상은 같은 리전의 FSx for ONTAP 파일 시스템 위의 새 볼륨입니다. 백업용 스냅샷을 만들 때 볼륨의 SSD 사용률이 98 %를 넘으면 백업은 실패합니다([Protecting your data with volume backups](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/using-backups.html)) |
 | 최근의 실수로 인한 삭제를 파일 단위로 되돌린다 | 볼륨의 스냅샷 | 같은 볼륨의 용량을 사용합니다. 스냅샷을 보존하는 동안에는 파일을 지워도 그만큼의 용량이 비지 않습니다. 용량을 비우는 이 패턴의 목적과는 보존하는 동안 양립하지 않습니다 |
 | 다른 파일 시스템으로의 복제 | SnapMirror | 대상에도 용량이 필요합니다 |
-| 읽히지 않는 파일의 장기 보관과 파일 단위의 반출 | 이 패턴 | 보존 기간과 불변성을 충족하지 않습니다. 되돌리기 대기는 몇 분에서 수십 시간입니다 |
+| 접근 빈도가 낮은 파일의 장기 보관과 파일 단위의 반출 | 이 패턴 | 보존 기간과 불변성을 충족하지 않습니다. 되돌리기 대기는 몇 분에서 수십 시간입니다 |
 
 FSx for ONTAP 볼륨의 자동 일일 백업은 파일 시스템 생성 시 기본으로 켜져 있고, 보존 기간 기본값은 30일(최대 90일)입니다(같은 페이지). 아카이브하고 삭제한 파일이 그 기간 동안은 백업에도 남습니다. 보존 기간은 `aws fsx describe-file-systems --query "FileSystems[].[FileSystemId,OntapConfiguration.AutomaticBackupRetentionDays]"`로 읽을 수 있습니다. 삭제를 승인하기 전에, 백업의 유무와 보존 기간이 조직의 방침에 맞는지 확인하십시오.
 
@@ -1451,7 +1451,7 @@ aws cloudformation describe-change-set --change-set-name <이름> --stack-name <
 
 ### Outcome
 
-거의 읽히지 않는 파일을 대조와 사람의 승인을 거쳐 S3 Glacier 계열 클래스로 옮겨 볼륨의 사용량을 낮춘다. 옮긴 파일은 원장에서 찾아 되돌릴 수 있다.
+접근 빈도가 낮은 파일을 대조와 사람의 승인을 거쳐 S3 Glacier 계열 클래스로 옮겨 볼륨의 사용량을 낮춘다. 옮긴 파일은 원장에서 찾아 되돌릴 수 있다.
 
 ### Metrics
 

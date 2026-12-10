@@ -10,11 +10,11 @@
 
 [深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-dark@2x.png)
 
-本方案把 Amazon FSx for NetApp ONTAP（以下简称 FSx for ONTAP）卷上很少被读取的文件，转移到 S3 Glacier 系列存储类别的存储桶，并在批准之后删除原文件。它由 AWS SAM 模板和函数代码构成，创建 3 个 AWS Step Functions 状态机（`archive`、`restore`、`ingest`）和 10 个 AWS Lambda 函数。以下把这套机制称为“本模式”。本模式也包含反方向的“导入”（把 S3 存储桶中的对象复制到卷上）。
+本方案把 Amazon FSx for NetApp ONTAP（以下简称 FSx for ONTAP）卷上访问频率低的文件，转移到 S3 Glacier 系列存储类别的存储桶，并在批准之后删除原文件。它由 AWS SAM 模板和函数代码构成，创建 3 个 AWS Step Functions 状态机（`archive`、`restore`、`ingest`）和 10 个 AWS Lambda 函数。以下把这套机制称为“本模式”。本模式也包含反方向的“导入”（把 S3 存储桶中的对象复制到卷上）。
 
 **会有什么变化。** 复制、核对、删除、恢复这些工作由状态机完成。人只负责启动执行和做出批准的判断。文件的读取、写入和删除使用 S3 Access Points 的 S3 API。这些工作既不需要挂载 NFS，也不需要 SMB 共享。例外有两个：按最后访问时间选择的 `selection=ATIME` 和属性的获取，要使用 ONTAP REST API（VPC 内的 Lambda 函数、ONTAP 凭据、管理端点）；恢复之后重新设置所有者、模式和修改时间，要在通过 NFS 挂载了该卷的主机上进行。
 
-**适用对象。** 面向希望把不被读取的文件转移到对象存储、降低卷使用量的基础设施或存储负责人。前提是可以使用 AWS CLI 和 AWS SAM CLI，并且可以给 FSx for ONTAP 的卷附加 S3 Access Points。
+**适用对象。** 面向希望把访问频率低的文件转移到对象存储、降低卷使用量的基础设施或存储负责人。前提是可以使用 AWS CLI 和 AWS SAM CLI，并且可以给 FSx for ONTAP 的卷附加 S3 Access Points。
 
 **下一步。** 在[首次 dry run](#首次-dry-run)中，把不超过 5 个文件复制到归档用存储桶并核对（不删除）。自己环境中的值，在[参数的选择](#参数的选择)中决定。允许在正式的卷上执行删除之前，请先完成[上线前确认项目](#上线前确认项目)。
 
@@ -34,7 +34,7 @@
 
 | 适用的条件 | 不适用的条件（请选择其他手段） |
 |---|---|
-| 不被读取的文件占用着 SSD 容量，并且文件系统的 SSD 容量可以缩小 | 第 1 代文件系统的 SSD 预置容量只能增加，不能减少，因此转移文件后 SSD 的费用不会下降。第 2 代和第 3 代可以缩小，但需要数小时到数周，并且 SSD 使用率超过 80 % 时会暂停（[File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html)，2026-12-08 确认）。请先确认容量池分层是否已经足够 |
+| 访问频率低的文件占用着 SSD 容量，并且文件系统的 SSD 容量可以缩小 | 第 1 代文件系统的 SSD 预置容量只能增加，不能减少，因此转移文件后 SSD 的费用不会下降。第 2 代和第 3 代可以缩小，但需要数小时到数周，并且 SSD 使用率超过 80 % 时会暂停（[File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html)，2026-12-08 确认）。请先确认容量池分层是否已经足够 |
 | 单个文件的大小在 128 KiB 以上（默认下限），且每个文件都可以独立读取 | 小文件占大多数的卷。S3 Glacier Flexible Retrieval 和 S3 Glacier Deep Archive 会在每个对象上增加 40 KB 的元数据，S3 Glacier Instant Retrieval 则把每个对象至少按 128 KB 计费（[Amazon S3 存储类别的比较](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare)，2026-11-26 确认）。对于小文件，增加的部分会比实际数据还大 |
 | 转移之前人可以确认清单，并且可以接受等待批准的时间 | 希望不经批准就自动删除的运维方式。本模式的删除在没有批准时不会执行 |
 | 恢复可以花数分钟到数十小时（取决于存储类别和 `tier`） | 打开后持续写入的文件（数据库、VM 的磁盘映像），以及只转移表格式数据中一部分的用途 |
@@ -50,7 +50,7 @@
 | 因误删或损坏，需要恢复到某个时间点的卷 | FSx for ONTAP 卷的备份（自动每日备份、AWS Backup） | 恢复目标是同一区域 FSx for ONTAP 文件系统上的新卷。为备份创建快照时，如果卷的 SSD 使用率超过 98 %，备份会失败（[Protecting your data with volume backups](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/using-backups.html)） |
 | 以文件为单位恢复最近的误删 | 卷的快照 | 占用同一个卷的容量。保留快照期间，即使删除文件，这部分容量也不会空出来。在保留期间，这与“腾出容量”这一本模式的目的不能同时成立 |
 | 复制到另一个文件系统 | SnapMirror | 目标端也需要容量 |
-| 长期保管不被读取的文件，并按文件取出 | 本模式 | 不满足保留期限和不可变性。恢复的等待时间为数分钟到数十小时 |
+| 长期保管访问频率低的文件，并按文件取出 | 本模式 | 不满足保留期限和不可变性。恢复的等待时间为数分钟到数十小时 |
 
 FSx for ONTAP 卷的自动每日备份在创建文件系统时默认启用，保留期限默认为 30 天（最长 90 天）（同一页面）。已归档并删除的文件，在此期间仍会保留在备份中。保留期限可以用 `aws fsx describe-file-systems --query "FileSystems[].[FileSystemId,OntapConfiguration.AutomaticBackupRetentionDays]"` 读取。批准删除之前，请确认备份的有无和保留期限是否符合组织的方针。
 
@@ -1451,7 +1451,7 @@ aws cloudformation describe-change-set --change-set-name <名称> --stack-name <
 
 ### Outcome
 
-经过核对和人的批准，把很少被读取的文件转移到 S3 Glacier 系列的类别，降低卷的使用量。已转移的文件可以从台账中查找并恢复。
+经过核对和人的批准，把访问频率低的文件转移到 S3 Glacier 系列的类别，降低卷的使用量。已转移的文件可以从台账中查找并恢复。
 
 ### Metrics
 

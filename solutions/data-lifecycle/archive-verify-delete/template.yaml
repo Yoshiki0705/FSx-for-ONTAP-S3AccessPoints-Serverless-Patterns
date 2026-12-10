@@ -1,7 +1,7 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >-
-  data-lifecycle: archive-verify-delete. Moves rarely read files from an Amazon FSx for
+  data-lifecycle: archive-verify-delete. Moves rarely accessed files from an Amazon FSx for
   NetApp ONTAP volume to S3 Glacier storage classes using S3 API calls only. Each file is
   copied, verified against a checksum computed from the source, approved by a person, and
   only then deleted from the S3 Access Point. A DynamoDB ledger records every step so

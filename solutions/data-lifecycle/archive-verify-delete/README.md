@@ -10,11 +10,11 @@
 
 [暗い背景の版](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-dark@2x.png)
 
-Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある、めったに読まれないファイルを、S3 Glacier 系のストレージクラスのバケットへ移し、元のファイルを承認の後に消す仕組みです。AWS SAM のテンプレートと関数のコードで、AWS Step Functions のステートマシン 3 つ（`archive`、`restore`、`ingest`）と AWS Lambda 関数 10 個を作ります。以下、この仕組みを「このパターン」と呼びます。逆向きの「取り込み」（S3 バケットのオブジェクトをボリュームへ写す）も含みます。
+Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある、アクセス頻度の低いファイルを、S3 Glacier 系のストレージクラスのバケットへ移し、元のファイルを承認の後に消す仕組みです。AWS SAM のテンプレートと関数のコードで、AWS Step Functions のステートマシン 3 つ（`archive`、`restore`、`ingest`）と AWS Lambda 関数 10 個を作ります。以下、この仕組みを「このパターン」と呼びます。逆向きの「取り込み」（S3 バケットのオブジェクトをボリュームへ写す）も含みます。
 
 **何が変わるか。** 写す、照合する、消す、戻すの作業を、ステートマシンが行います。人が行うのは、実行の起動と、承認の判断だけです。ファイルの読み書きと削除には、S3 Access Points の S3 API を使います。NFS のマウントも SMB の共有も、これらの作業には要りません。例外は 2 つあります。最終アクセス時刻で選ぶ `selection=ATIME` と属性の取得は、ONTAP REST API（VPC 内の Lambda 関数、ONTAP の認証情報、管理エンドポイント）を使います。戻した後の所有者・モード・更新時刻の付け直しは、NFS でボリュームをマウントしたホストで行います。
 
-**誰向けか。** 読まれないファイルをオブジェクトストレージへ移して、ボリュームの使用量を下げたい、基盤またはストレージの担当者向けです。AWS CLI と AWS SAM CLI が使え、FSx for ONTAP のボリュームに S3 Access Points を付けられることが前提です。
+**誰向けか。** アクセス頻度の低いファイルをオブジェクトストレージへ移して、ボリュームの使用量を下げたい、基盤またはストレージの担当者向けです。AWS CLI と AWS SAM CLI が使え、FSx for ONTAP のボリュームに S3 Access Points を付けられることが前提です。
 
 **次の一歩。** [最初の dry run](#最初の-dry-run) で、5 ファイル以下をアーカイブ用バケットへ写して照合します（削除はしません）。自分の環境の値は [パラメーターの選択](#パラメーターの選択) で決めます。本番のボリュームに削除を許す前に、[本番投入前の確認項目](#本番投入前の確認項目) を通してください。
 
@@ -34,7 +34,7 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある
 
 | 向く条件 | 向かない条件（別の手段を選ぶ） |
 |---|---|
-| 読まれないファイルが、SSD の容量を占めている。ファイルシステムの SSD の容量を縮められる構成である | 第 1 世代のファイルシステムでは、SSD の確保容量は増やせるだけで、減らせません。ファイルを移しても SSD の料金は下がりません。第 2 世代と第 3 世代では縮められますが、数時間から数週間かかり、SSD の使用率が 80 % を超えると一時停止します（[File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html)、2026-12-08 確認）。容量プールの階層化で足りるかを、先に確かめてください |
+| アクセス頻度の低いファイルが、SSD の容量を占めている。ファイルシステムの SSD の容量を縮められる構成である | 第 1 世代のファイルシステムでは、SSD の確保容量は増やせるだけで、減らせません。ファイルを移しても SSD の料金は下がりません。第 2 世代と第 3 世代では縮められますが、数時間から数週間かかり、SSD の使用率が 80 % を超えると一時停止します（[File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html)、2026-12-08 確認）。容量プールの階層化で足りるかを、先に確かめてください |
 | 1 ファイルの大きさが 128 KiB 以上（既定の下限）で、1 つ 1 つが独立して読めるファイル | 小さいファイルが大半のボリューム。S3 Glacier Flexible Retrieval と S3 Glacier Deep Archive は 1 オブジェクトに 40 KB のメタデータ分が加わり、S3 Glacier Instant Retrieval は 1 オブジェクトを最低 128 KB として課金します（[Amazon S3 のストレージクラスの比較](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare)、2026-11-26 確認）。小さいファイルでは、追加分が実体より大きくなります |
 | 移す前に人が一覧を確認でき、承認の待ち時間が許される | 承認なしに自動で消したい運用。このパターンの削除は、承認なしでは行われません |
 | 戻しに、数分から数十時間（クラスと `tier` による）かかってよい | 開いたまま書き続けるファイル（データベース、VM のディスクイメージ）、表形式のデータの一部だけを移す用途 |
@@ -50,7 +50,7 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある
 | 誤削除や破損から、ある時点のボリュームへ戻す | FSx for ONTAP のボリュームのバックアップ（自動の日次バックアップ、AWS Backup） | 復元先は、同じリージョンの FSx for ONTAP のファイルシステム上の新しいボリュームです。バックアップ用のスナップショットを取るとき、ボリュームの SSD 使用率が 98 % を超えるとバックアップは失敗します（[Protecting your data with volume backups](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/using-backups.html)） |
 | 直近の誤削除を、ファイル単位で戻す | ボリュームのスナップショット | 同じボリュームの容量を使います。スナップショットを保持している間は、ファイルを消しても、その分の容量が空きません。容量を空ける、このパターンの目的とは、保持している間は両立しません |
 | 別のファイルシステムへの複製 | SnapMirror | 宛先にも容量が要ります |
-| 読まれないファイルの長期保管と、ファイル単位の取り出し | このパターン | 保持期間と不変性を満たしません。戻しの待ちは、数分から数十時間です |
+| アクセス頻度の低いファイルの長期保管と、ファイル単位の取り出し | このパターン | 保持期間と不変性を満たしません。戻しの待ちは、数分から数十時間です |
 
 FSx for ONTAP のボリュームの自動の日次バックアップは、ファイルシステムの作成時に既定で有効で、保持期間の既定は 30 日（最大 90 日）です（同じページ）。アーカイブして消したファイルが、その期間はバックアップにも残ります。保持期間は、`aws fsx describe-file-systems --query "FileSystems[].[FileSystemId,OntapConfiguration.AutomaticBackupRetentionDays]"` で読めます。削除を承認する前に、バックアップの有無と保持期間が、組織の方針に合っているかを確かめてください。
 
@@ -1451,7 +1451,7 @@ aws cloudformation describe-change-set --change-set-name <名前> --stack-name <
 
 ### Outcome
 
-めったに読まれないファイルを、照合と人の承認を経て S3 Glacier 系のクラスへ移し、ボリュームの使用量を下げる。移したファイルは台帳から探して戻せる。
+アクセス頻度の低いファイルを、照合と人の承認を経て S3 Glacier 系のクラスへ移し、ボリュームの使用量を下げる。移したファイルは台帳から探して戻せる。
 
 ### Metrics
 
