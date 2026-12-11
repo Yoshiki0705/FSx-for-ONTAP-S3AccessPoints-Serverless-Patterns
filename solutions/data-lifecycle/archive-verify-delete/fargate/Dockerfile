@@ -5,7 +5,7 @@
 # public.ecr.aws on 2026-12-08). A tag can be re-pushed; a digest cannot. To move to a newer base, read the
 # digest again (`docker buildx imagetools inspect public.ecr.aws/docker/library/python:3.13-slim`), change it
 # here, rebuild, and update FargateImageUri.
-FROM public.ecr.aws/docker/library/python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+FROM public.ecr.aws/docker/library/python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/app
 WORKDIR /app
