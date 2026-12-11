@@ -54,6 +54,8 @@ Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）のボリュームにある
 
 FSx for ONTAP のボリュームの自動の日次バックアップは、ファイルシステムの作成時に既定で有効で、保持期間の既定は 30 日（最大 90 日）です（同じページ）。アーカイブして消したファイルが、その期間はバックアップにも残ります。保持期間は、`aws fsx describe-file-systems --query "FileSystems[].[FileSystemId,OntapConfiguration.AutomaticBackupRetentionDays]"` で読めます。削除を承認する前に、バックアップの有無と保持期間が、組織の方針に合っているかを確かめてください。
 
+アーカイブして取り除いたファイルが、スナップショット、SnapMirror の宛先、バックアップのどこにいつまで残るかの一覧と、S3 Access Points からスナップショットを読む経路の閉じ方は、FSx-for-ONTAP-Cyber-Resilience-Patterns の[削除の依頼と、削除後も残るコピー](https://github.com/Yoshiki0705/FSx-for-ONTAP-Cyber-Resilience-Patterns/blob/main/docs/data-protection/deletion-requests-and-retained-copies.md)にあります。復旧点を期限まで削除できない形で残したい場合の手順と制約は、同じリポジトリの [Tamperproof Snapshot](https://github.com/Yoshiki0705/FSx-for-ONTAP-Cyber-Resilience-Patterns/blob/main/docs/ontap-native/tamperproof-snapshot.md) にあります。このパターン自身は、どちらのロックも設定しません。 <!-- allow:not-a-claim: このパターンが設定しないものの記述で、ベンダーの制約の主張ではない -->
+
 ### この文書で使う言葉
 
 | 言葉 | 意味 |

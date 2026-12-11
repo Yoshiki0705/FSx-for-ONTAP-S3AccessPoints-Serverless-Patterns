@@ -54,6 +54,8 @@ El archivado de este patrón no es una copia de seguridad. Hay una sola copia en
 
 Las copias diarias automáticas de un volumen de FSx for ONTAP están activadas de forma predeterminada al crear el sistema de archivos, y el período de retención predeterminado es de 30 días (máximo 90 días) (misma página). Los archivos que archivó y borró siguen en la copia de seguridad durante ese período. El período de retención se lee con `aws fsx describe-file-systems --query "FileSystems[].[FileSystemId,OntapConfiguration.AutomaticBackupRetentionDays]"`. Antes de aprobar un borrado, compruebe que la existencia de copias de seguridad y su período de retención se ajustan a la política de su organización.
 
+En el repositorio FSx-for-ONTAP-Cyber-Resilience-Patterns, [Solicitudes de borrado y copias que permanecen tras el borrado](https://github.com/Yoshiki0705/FSx-for-ONTAP-Cyber-Resilience-Patterns/blob/main/docs/data-protection/deletion-requests-and-retained-copies.md) enumera en qué copias (instantáneas, destinos de SnapMirror, copias de seguridad) permanecen los archivos que archivó y retiró, y hasta cuándo, y explica cómo cerrar la ruta que lee instantáneas a través de S3 Access Points. El procedimiento y las restricciones para conservar un punto de recuperación que no se pueda borrar hasta su vencimiento están en [Tamperproof Snapshot](https://github.com/Yoshiki0705/FSx-for-ONTAP-Cyber-Resilience-Patterns/blob/main/docs/ontap-native/tamperproof-snapshot.md), en el mismo repositorio. Este patrón no configura ninguno de los dos bloqueos.
+
 ### Términos usados en este documento
 
 | Término | Significado |

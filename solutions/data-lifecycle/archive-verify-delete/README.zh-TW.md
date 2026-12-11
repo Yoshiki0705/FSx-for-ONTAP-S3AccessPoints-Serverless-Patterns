@@ -54,6 +54,8 @@
 
 FSx for ONTAP 磁碟區的自動每日備份在建立檔案系統時預設啟用，保留期限預設為 30 天（最長 90 天）（同一頁面）。已封存並刪除的檔案，在此期間仍會保留在備份中。保留期限可以用 `aws fsx describe-file-systems --query "FileSystems[].[FileSystemId,OntapConfiguration.AutomaticBackupRetentionDays]"` 讀取。核准刪除之前，請確認備份的有無和保留期限是否符合組織的方針。
 
+已封存並移除的檔案會在快照、SnapMirror 目的地和備份中的哪些副本裡保留多久，以及如何關閉從 S3 Access Points 讀取快照的路徑，請見 FSx-for-ONTAP-Cyber-Resilience-Patterns 儲存庫中的[刪除請求與刪除後仍保留的副本](https://github.com/Yoshiki0705/FSx-for-ONTAP-Cyber-Resilience-Patterns/blob/main/docs/data-protection/deletion-requests-and-retained-copies.md)。若要讓復原點在到期前無法刪除，其步驟與限制請見同一儲存庫的 [Tamperproof Snapshot](https://github.com/Yoshiki0705/FSx-for-ONTAP-Cyber-Resilience-Patterns/blob/main/docs/ontap-native/tamperproof-snapshot.md)。本模式本身不會設定這兩種鎖定。
+
 ### 本文使用的術語
 
 | 術語 | 含義 |

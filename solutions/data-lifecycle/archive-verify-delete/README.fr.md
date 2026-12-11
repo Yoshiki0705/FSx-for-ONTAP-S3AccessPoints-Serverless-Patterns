@@ -54,6 +54,8 @@ L'archivage de ce pattern n'est pas une sauvegarde. La copie n'existe qu'en un s
 
 La sauvegarde quotidienne automatique d'un volume FSx for ONTAP est activée par défaut à la création du système de fichiers, avec une conservation par défaut de 30 jours (90 jours au maximum) (même page). Les fichiers archivés puis supprimés restent donc dans la sauvegarde pendant cette période. Vous pouvez lire la durée de conservation avec `aws fsx describe-file-systems --query "FileSystems[].[FileSystemId,OntapConfiguration.AutomaticBackupRetentionDays]"`. Avant d'approuver une suppression, vérifiez que l'existence de la sauvegarde et sa durée de conservation sont conformes à la politique de votre organisation.
 
+Le tableau des copies (instantanés, destinations SnapMirror, sauvegardes) où les fichiers archivés puis retirés restent, et jusqu'à quand, ainsi que la façon de fermer la voie de lecture des instantanés par S3 Access Points, se trouvent dans le dépôt FSx-for-ONTAP-Cyber-Resilience-Patterns, page [Demandes de suppression et copies conservées après suppression](https://github.com/Yoshiki0705/FSx-for-ONTAP-Cyber-Resilience-Patterns/blob/main/docs/data-protection/deletion-requests-and-retained-copies.md). La procédure et les contraintes pour conserver un point de restauration non supprimable jusqu'à son échéance se trouvent dans [Tamperproof Snapshot](https://github.com/Yoshiki0705/FSx-for-ONTAP-Cyber-Resilience-Patterns/blob/main/docs/ontap-native/tamperproof-snapshot.md), dans le même dépôt. Ce modèle ne configure aucun de ces deux verrous.
+
 ### Termes utilisés dans ce document
 
 | Terme | Signification |

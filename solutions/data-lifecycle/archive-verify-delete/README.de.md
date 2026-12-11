@@ -54,6 +54,8 @@ Das Archiv dieses Patterns ist kein Backup. Die Kopie liegt einmal im Archiv-Buc
 
 Die automatischen täglichen Backups eines FSx-for-ONTAP-Volumes sind beim Erstellen des Dateisystems standardmäßig aktiviert, die Standard-Aufbewahrungsdauer beträgt 30 Tage (höchstens 90 Tage) (dieselbe Seite). Dateien, die Sie archiviert und gelöscht haben, bleiben in dieser Zeit auch im Backup erhalten. Die Aufbewahrungsdauer lesen Sie mit `aws fsx describe-file-systems --query "FileSystems[].[FileSystemId,OntapConfiguration.AutomaticBackupRetentionDays]"`. Prüfen Sie vor der Freigabe einer Löschung, ob Vorhandensein und Aufbewahrungsdauer der Backups zur Richtlinie Ihrer Organisation passen.
 
+Eine Übersicht, in welchen Kopien (Snapshots, SnapMirror-Ziele, Backups) die archivierten und entfernten Dateien wie lange erhalten bleiben, und wie sich der Weg schließen lässt, auf dem Snapshots über S3 Access Points gelesen werden, steht im Repository FSx-for-ONTAP-Cyber-Resilience-Patterns unter [Löschanfragen und Kopien, die nach dem Löschen bleiben](https://github.com/Yoshiki0705/FSx-for-ONTAP-Cyber-Resilience-Patterns/blob/main/docs/data-protection/deletion-requests-and-retained-copies.md). Das Vorgehen und die Einschränkungen, wenn ein Wiederherstellungspunkt bis zu seinem Ablauf nicht löschbar bleiben soll, stehen im selben Repository unter [Tamperproof Snapshot](https://github.com/Yoshiki0705/FSx-for-ONTAP-Cyber-Resilience-Patterns/blob/main/docs/ontap-native/tamperproof-snapshot.md). Dieses Muster selbst richtet keine der beiden Sperren ein.
+
 ### In diesem Dokument verwendete Begriffe
 
 | Begriff | Bedeutung |
