@@ -54,6 +54,8 @@ The archive that this pattern makes is not a backup. It holds one copy in the ar
 
 Automatic daily backups of an FSx for ONTAP volume are on by default when you create the file system. The default retention is 30 days, and the maximum is 90 days (same page). A file that you archive and delete stays in the backups for that period. To read the retention, run `aws fsx describe-file-systems --query "FileSystems[].[FileSystemId,OntapConfiguration.AutomaticBackupRetentionDays]"`. Before you approve a deletion, check that the backups and their retention meet your organization's policy.
 
+A list of where the files that you archived and removed remain (snapshots, SnapMirror destinations, backups) and for how long, and how to close the path that reads snapshots through S3 Access Points, are in [Deletion requests and the copies that remain after deletion](https://github.com/Yoshiki0705/FSx-for-ONTAP-Cyber-Resilience-Patterns/blob/main/docs/data-protection/deletion-requests-and-retained-copies.md) in the FSx-for-ONTAP-Cyber-Resilience-Patterns repository. The procedure and constraints for keeping a recovery point that cannot be deleted until its expiry are in [Tamperproof Snapshot](https://github.com/Yoshiki0705/FSx-for-ONTAP-Cyber-Resilience-Patterns/blob/main/docs/ontap-native/tamperproof-snapshot.md) in the same repository. This pattern itself sets neither lock. <!-- allow:not-a-claim: describes what this pattern configures, not a vendor limitation -->
+
 ### Terms used in this document
 
 | Term | Meaning |

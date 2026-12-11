@@ -54,6 +54,8 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 접근 빈�
 
 FSx for ONTAP 볼륨의 자동 일일 백업은 파일 시스템 생성 시 기본으로 켜져 있고, 보존 기간 기본값은 30일(최대 90일)입니다(같은 페이지). 아카이브하고 삭제한 파일이 그 기간 동안은 백업에도 남습니다. 보존 기간은 `aws fsx describe-file-systems --query "FileSystems[].[FileSystemId,OntapConfiguration.AutomaticBackupRetentionDays]"`로 읽을 수 있습니다. 삭제를 승인하기 전에, 백업의 유무와 보존 기간이 조직의 방침에 맞는지 확인하십시오.
 
+아카이브하고 제거한 파일이 스냅샷, SnapMirror 대상, 백업 중 어디에 언제까지 남는지의 목록과, S3 Access Points로 스냅샷을 읽는 경로를 닫는 방법은 FSx-for-ONTAP-Cyber-Resilience-Patterns 리포지토리의 [삭제 요청과 삭제 후에도 남는 사본](https://github.com/Yoshiki0705/FSx-for-ONTAP-Cyber-Resilience-Patterns/blob/main/docs/data-protection/deletion-requests-and-retained-copies.md)에 있습니다. 복구 시점을 만료일까지 삭제할 수 없는 형태로 남기고 싶을 때의 절차와 제약은 같은 리포지토리의 [Tamperproof Snapshot](https://github.com/Yoshiki0705/FSx-for-ONTAP-Cyber-Resilience-Patterns/blob/main/docs/ontap-native/tamperproof-snapshot.md)에 있습니다. 이 패턴 자체는 두 가지 잠금을 모두 설정하지 않습니다.
+
 ### 이 문서에서 사용하는 용어
 
 | 용어 | 의미 |
