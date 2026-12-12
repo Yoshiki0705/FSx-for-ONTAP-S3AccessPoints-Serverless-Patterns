@@ -1,4 +1,4 @@
-# archive-verify-delete: S3 API만으로 복사하고, 대조하고, 승인 후에 삭제하는 아카이브
+# archive-verify-delete: 아카이브리스를 구현하는, 검증과 승인이 있는 아카이브·가져오기 워크플로
 
 🌐 **Language / 言語**: [日本語](README.md) | [English](README.en.md) | 한국어 | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md)
 
@@ -10,15 +10,68 @@
 
 [어두운 배경 버전](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
 
-Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 접근 빈도가 낮은 파일을 S3 Glacier 계열 스토리지 클래스의 버킷으로 옮기고, 원본 파일을 승인 후에 삭제하는 구성입니다. AWS SAM 템플릿과 함수 코드로 AWS Step Functions 상태 머신 3개(`archive`, `restore`, `ingest`)와 AWS Lambda 함수 10개를 만듭니다. 이하 이 구성을 "이 패턴"이라고 부릅니다. 반대 방향인 "가져오기"(S3 버킷의 객체를 볼륨으로 복사)도 포함합니다.
+Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP. AWS의 관리형 파일 스토리지)의 볼륨(파일을 두는 곳)에는, 예를 들어 끝난 프로젝트의 파일이 수년째 남아 있지만 거의 열리지 않은 채 용량을 계속 차지합니다. 반대로 S3에 둔 데이터를 파일 접근 권한과 ONTAP 감사 로그 아래에서 쓰고 싶은 경우도 있습니다.
 
-**무엇이 달라지는가.** 복사, 대조, 삭제, 되돌리기 작업은 상태 머신이 수행합니다. 사람이 하는 일은 실행의 시작과 승인 판단뿐입니다. 파일의 읽기, 쓰기, 삭제에는 S3 Access Points의 S3 API를 사용합니다. 이 작업들에는 NFS 마운트도 SMB 공유도 필요 없습니다. 예외는 2가지입니다. 마지막 접근 시각으로 고르는 `selection=ATIME`과 속성 조회는 ONTAP REST API(VPC 안의 Lambda 함수, ONTAP 자격 증명, 관리 엔드포인트)를 사용합니다. 되돌린 뒤의 소유자, 모드, 수정 시각 재적용은 볼륨을 NFS로 마운트한 호스트에서 합니다.
+아카이브리스는 서버리스에서 서버의 위치와 리소스를 의식하지 않아도 되는 것처럼, 아카이브한 데이터의 위치와 리소스를 사용자(파일을 사용하는 사람)가 의식하지 않아도 되게 하는 개념입니다. 이름의 '리스(-less)'는 서버리스와 같은 뜻입니다. 서버가 없어지는 것이 아니라 사용자가 그 위치를 의식하지 않아도 되는 것이며, 아카이브도 그대로 남고 그 보관 위치를 사용자가 관리하지 않아도 됩니다.
 
-**누구를 위한 것인가.** 접근 빈도가 낮은 파일을 오브젝트 스토리지로 옮겨 볼륨 사용량을 줄이려는 인프라 또는 스토리지 담당자를 위한 것입니다. AWS CLI와 AWS SAM CLI를 사용할 수 있고, FSx for ONTAP 볼륨에 S3 Access Points를 연결할 수 있는 것이 전제입니다.
+archive-verify-delete(이 코드)는 그 개념을 FSx for ONTAP과 Amazon S3 사이에서 구현합니다. 방향은 2가지이며, 아카이브리스라는 이름은 두 방향을 모두 가리킵니다.
 
-**다음 단계.** [첫 dry run](#첫-dry-run)에서 5개 이하의 파일을 아카이브용 버킷에 복사하고 대조합니다(삭제는 하지 않습니다). 자신의 환경에 맞는 값은 [파라미터 선택](#파라미터-선택)에서 정합니다. 운영 볼륨에서 삭제를 허용하기 전에 [운영 투입 전 확인 항목](#운영-투입-전-확인-항목)을 확인하십시오.
+- **아카이브**: 볼륨에 있는, 접근 빈도가 낮은 파일을 S3 Glacier 계열 스토리지 클래스(장기 보관용 저비용 클래스)의 버킷으로 복사합니다. 복사본이 원본과 일치하는지 무결성 검사로 확인하고 사람이 승인한 뒤에, 원본 파일을 볼륨에서 제거해 용량을 비웁니다.
+- **가져오기**: S3의 데이터를 FSx for ONTAP 볼륨에 파일로 복사합니다. 파일은 파일 접근 권한(Windows ACL, UNIX 소유자)과 ONTAP 감사 로그 아래에 놓입니다. 아무것도 제거하지 않습니다.
 
-파일 하나는 다음 순서로 진행합니다. 도중에 조건이 깨진 파일은 삭제 대상에서 제외됩니다. 조건이란, 복사한 뒤의 ETag, 크기, 체크섬이 원장의 값과 일치하는 것, 승인 후에도 원본 파일의 ETag와 크기가 원장의 값과 같은 것입니다.
+이름 archive-verify-delete의 `delete`는 아카이브 방향에서 원본 파일을 제거하는 단계를 가리킵니다. 가져오기 방향은 아무것도 제거하지 않습니다.
+
+두 방향 모두 AWS Step Functions(워크플로 서비스)와 AWS Lambda(함수 실행 서비스)로 만든, 확인과 승인이 있는 서버리스 워크플로입니다. 볼륨의 파일은 S3 Access Points(볼륨을 S3 API로 다루는 입구)를 통해 읽고 씁니다.
+
+**아카이브리스의 범위.** 투명하게 열 수 있다는 뜻은 아닙니다. 아카이브하여 제거한 파일은 원래 경로에서 열 수 없습니다.
+
+**되돌릴 때의 대기.** 되돌리려면 되돌리기 요청을 하고 S3 Glacier 객체의 복원을 기다립니다. 대기는 수 분에서 48시간이며, 스토리지 클래스와 `tier`(S3 Glacier 복원 속도의 지정)에 따라 정해집니다. 사용자는 이 대기를 받아들여야 합니다.
+
+**위치를 추적하지 않아도 되게 하는 분담.** 원장(DynamoDB 테이블)이 모든 파일의 행선지를 기록합니다. 상태 머신(Step Functions 워크플로)이 복사, 무결성 검사, 제거, 되돌리기, 가져오기 작업을 합니다. 운영 중에 사람이 하는 일은 실행의 시작과 승인입니다. 이 밖에 초기 설정(Access Point 정책, 가져오기 전의 상위 폴더 ACL)과, 되돌린 뒤 볼륨을 NFS로 마운트한 호스트에서 소유자, 모드, 수정 시각을 다시 적용하는 일도 사람이 합니다. 실행을 시작하고 승인하는 사람을 이 문서에서는 '운영자'라고 부릅니다([이 문서에서 사용하는 용어](#이-문서에서-사용하는-용어)).
+
+**얻을 수 있는 것.** 재사용할 수 있는 코드입니다. AWS SAM 템플릿이 상태 머신 2개(`archive`, `restore`)를 만들고, `IngestSourceBucketName`을 설정했을 때만 `ingest`를 더합니다. Lambda 함수는 최대 10개이며, 가져오기 함수와 ONTAP REST 함수는 해당 파라미터를 설정했을 때만 만들어집니다. 이 코드는 리포지터리 FSx-for-ONTAP-S3AccessPoints-Serverless-Patterns(이하 패턴 리포지터리)의 `solutions/data-lifecycle/archive-verify-delete/`에 있습니다.
+
+**대상 독자.**
+
+- 자기 조직과 관련이 있는지 판단하려는 분(IT 관리자, 기획, 관리직): '볼륨의 용량을 비우고 싶다', 'S3 데이터를 파일 권한과 감사 아래에서 다루고 싶다'는 과제가 있는지 이 개요에서 판단할 수 있습니다. 파일을 제거하기 전에는 사람의 승인이 반드시 들어갑니다.
+- 도입하는 엔지니어: AWS CLI와 AWS SAM CLI를 사용할 수 있고, FSx for ONTAP 볼륨에 S3 Access Points를 연결할 수 있는 분입니다.
+
+**시작하는 방법.** 다음 둘 중 하나로 시작합니다. 전제(도구, 권한, Access Point의 조건)는 [준비물](#준비물)에 있습니다.
+
+- 아카이브: 파일 5개 이하의 dry run으로 시작합니다. 원본 파일은 제거하지 않으며, 정할 값은 4개뿐입니다. [첫 dry run](#첫-dry-run)
+- 가져오기: 몇 개의 객체를 운영자의 승인을 기다린 뒤에 가져옵니다. 승인 전에는 아무것도 복사하지 않습니다. [가져오기의 첫 실행](#가져오기의-첫-실행)
+
+### 확인한 범위와 판단에 영향을 주는 제약
+
+**확인한 범위.** 단위 테스트와 도쿄 리전(ap-northeast-1)의 실제 환경에서 확인했습니다. 확인한 내용과 확인하지 않은 내용은 [측정 기록](#측정-기록)와 [제약과 미확인 사항](#제약과-미확인-사항)에 있습니다.
+
+**판단에 영향을 주는 제약.**
+
+- 아카이브하여 제거한 파일은 원래 경로에서 열 수 없습니다. 되돌릴 때 복원을 기다리는 시간은 수 분에서 48시간입니다. 48시간은 AWS가 기재한 S3 Glacier Deep Archive `Bulk`의 통상 소요 시간이며 상한의 보증이 아닙니다([파라미터 선택](#파라미터-선택)의 `ApprovalValidityHours`와 `RestorePollMinutes`). 대기 시간은 파일 1개당 값입니다. `restore`의 `tier` 기본값은 `Bulk`, `MapConcurrency` 기본값은 1이므로, 여러 파일을 되돌릴 때의 대기는 파일 수만큼 쌓입니다. 추정하는 식은 [운영 투입 전 확인 항목](#운영-투입-전-확인-항목)의 '가져오기의 복원 대기와 승인의 유효 기간' 행에 있습니다.
+- 백업이 아닙니다. 사본은 1개(두 번째 버킷을 설정하면 2개)이며 특정 시점의 복구 지점이 없습니다([백업과의 역할 분담](#백업과의-역할-분담)).
+- 불변성 기능은 아카이브용 버킷에 설정하지 않습니다([보존 기간과 불변성의 취급](#보존-기간과-불변성의-취급)).
+- 적합한 조건과 적합하지 않은 조건은 [적합한 조건과 적합하지 않은 조건](#적합한-조건과-적합하지-않은-조건)의 표에 있습니다.
+
+### 읽는 순서
+
+도입할 때는 다음 순서로 읽습니다.
+
+| 단계 | 읽을 곳 | 얻을 수 있는 것 |
+|---|---|---|
+| 1. 전제 확인 | [준비물](#준비물) | 필요한 도구, 권한, Access Point의 조건 |
+| 2a. 첫 실행(아카이브) | [첫 dry run](#첫-dry-run) | 5개 이하의 파일을 복사해 무결성 검사를 한다(원본은 제거하지 않음). 정할 값은 4개뿐 |
+| 2b. 첫 제거(아카이브) | [첫 제거(테스트용)](#첫-제거테스트용) | 테스트용 파일 1~3개를 승인한 뒤 실제로 제거하고 결과를 확인한다 |
+| 2c. 첫 복원(아카이브) | [첫 복원](#첫-복원) | 제거한 테스트용 파일 1개를 되돌려 대기 시간과 결과를 확인한다 |
+| 2d. 첫 실행(가져오기) | [가져오기의 첫 실행](#가져오기의-첫-실행) | `IngestSourceBucketName`을 더해 배포하고, 몇 개를 승인 뒤에 가져온다. 아무것도 제거하지 않음 |
+| 3. 자기 환경의 값 | [파라미터 선택](#파라미터-선택) | 37개 파라미터를 정하는 순서와 근거 |
+| 4. 동작 원리의 이해 | [처리 흐름](#처리-흐름), [승인 조작](#승인-조작) | 상태의 전이, 승인과 거부의 조작 |
+| 5. 운영 전 | [운영 투입 전 확인 항목](#운영-투입-전-확인-항목), [운영 실행](#운영-실행) | 운영 볼륨에서 제거를 허용하기 전의 확인. 행마다 해당 대상(아카이브, 가져오기, 공통)을 표시. 확인 후 아카이브의 운영 실행 |
+| 6. 참조 | [측정 기록](#측정-기록), [제약과 미확인 사항](#제약과-미확인-사항) | 확인한 내용과 확인하지 않은 내용 |
+| 문제가 생겼을 때 | [첫 실행에서의 문제와 대처](#첫-실행에서의-문제와-대처) | Python, SSO, 기존 `samconfig.toml` 등 환경에 따른 실패 |
+
+### 동작의 요점
+
+**파일을 읽고 쓰는 경로.** 복사, 무결성 검사, 제거, 되돌리기 작업은 S3 Access Points의 S3 API로 합니다. NFS 마운트도 SMB 공유도 이 작업들에는 필요 없습니다. 예외는 2가지입니다. 마지막 접근 시각으로 고르는 `selection=ATIME`과 속성 조회는 ONTAP REST API(VPC 안의 Lambda 함수, ONTAP 자격 증명, 관리 엔드포인트)를 사용합니다. 되돌린 뒤의 소유자, 모드, 수정 시각 재적용은 볼륨을 NFS로 마운트한 호스트에서 합니다.
 
 1. 원장(DynamoDB 테이블)에 원본 파일의 크기, ETag, SHA-256, CRC64NVME를 기록한다
 2. 아카이브용 버킷으로 스토리지 클래스를 지정해 `CopyObject`로 복사한다(키는 `<ArchivePrefix><runId>/<원본 키>`)
@@ -28,13 +81,13 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 접근 빈�
 
 되돌릴 때는 원장에서 대상 파일을 찾고, 버킷 객체의 복원을 요청하고, 완료를 기다린 뒤, Access Point로 `CopyObject`를 사용해 파일을 되돌립니다. 되돌린 파일은 다시 읽어서 원장의 SHA-256 및 CRC64NVME와 대조합니다.
 
+### 보존 기간과 불변성의 취급
 이 패턴은 S3 Object Lock, S3 Glacier Vault Lock, AWS Backup Vault Lock, SnapLock, 스냅샷 잠금을 사용하지 않습니다. 템플릿에도 쓰여 있지 않습니다. 보존 기간은 설정하지 않으므로, 아카이브용 버킷의 객체는 권한이 있으면 삭제할 수 있습니다. 이 패턴의 전제와 다른 방법과의 비교는 [아카이브용 클래스로 옮기는 9가지 방식의 비교](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/reference/comparison/archive-tiering-library-options.md)(JA)에 있습니다.
-
 ### 적합한 조건과 적합하지 않은 조건
 
 | 적합한 조건 | 적합하지 않은 조건(다른 수단을 선택) |
 |---|---|
-| 접근 빈도가 낮은 파일이 SSD 용량을 차지하고 있다. 파일 시스템의 SSD 용량을 줄일 수 있는 구성이다 | 1세대 파일 시스템에서는 SSD 프로비저닝 용량을 늘릴 수만 있고 줄일 수 없습니다. 파일을 옮겨도 SSD 요금은 내려가지 않습니다. 2세대와 3세대에서는 줄일 수 있지만 몇 시간에서 몇 주가 걸리며, SSD 사용률이 80 %를 넘으면 일시 중지됩니다([File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html), 2026-12-08 확인). 먼저 용량 풀 계층화로 충분한지 확인하십시오 |
+| 접근 빈도가 낮은 파일이 SSD 용량을 차지하고 있다. 파일 시스템의 SSD 용량을 줄일 수 있는 구성이다 | 1세대 파일 시스템에서는 SSD 프로비저닝 용량을 늘릴 수만 있고 줄일 수 없습니다(AWS 문서의 기재). 따라서 파일을 옮겨도 SSD 요금은 내려가지 않는다고 생각합니다(이 기재에서 이끈 판단이며, 요금은 측정하지 않았습니다). 2세대와 3세대에서는 줄일 수 있지만 몇 시간에서 몇 주가 걸리며, SSD 사용률이 80 %를 넘으면 일시 중지됩니다([File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html), 2026-12-08 확인). 먼저 용량 풀 계층화로 충분한지 확인하십시오 |
 | 파일 하나의 크기가 128 KiB 이상(기본 하한)이고, 하나하나를 독립적으로 읽을 수 있는 파일 | 작은 파일이 대부분인 볼륨. S3 Glacier Flexible Retrieval과 S3 Glacier Deep Archive는 객체당 40 KB의 메타데이터가 더해지고, S3 Glacier Instant Retrieval은 객체당 최소 128 KB로 과금합니다([Amazon S3 스토리지 클래스 비교](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare), 2026-11-26 확인). 작은 파일에서는 추가분이 실제 데이터보다 커집니다 |
 | 옮기기 전에 사람이 목록을 확인할 수 있고, 승인 대기 시간이 허용된다 | 승인 없이 자동으로 삭제하려는 운용. 이 패턴의 삭제는 승인 없이는 수행되지 않습니다 |
 | 되돌리기에 몇 분에서 수십 시간(클래스와 `tier`에 따라)이 걸려도 된다 | 연 채로 계속 쓰는 파일(데이터베이스, VM 디스크 이미지), 표 형식 데이터의 일부만 옮기는 용도 |
@@ -48,7 +101,7 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP) 볼륨에 있는, 접근 빈�
 | 지키려는 대상 | 적합한 수단 | 수단 쪽의 조건(문서의 기재, 2026-12-08 확인) |
 |---|---|---|
 | 실수로 인한 삭제나 손상에서 특정 시점의 볼륨으로 되돌린다 | FSx for ONTAP 볼륨의 백업(자동 일일 백업, AWS Backup) | 복원 대상은 같은 리전의 FSx for ONTAP 파일 시스템 위의 새 볼륨입니다. 백업용 스냅샷을 만들 때 볼륨의 SSD 사용률이 98 %를 넘으면 백업은 실패합니다([Protecting your data with volume backups](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/using-backups.html)) |
-| 최근의 실수로 인한 삭제를 파일 단위로 되돌린다 | 볼륨의 스냅샷 | 같은 볼륨의 용량을 사용합니다. 스냅샷을 보존하는 동안에는 파일을 지워도 그만큼의 용량이 비지 않습니다. 용량을 비우는 이 패턴의 목적과는 보존하는 동안 양립하지 않습니다 |
+| 최근의 실수로 인한 삭제를 파일 단위로 되돌린다 | 볼륨의 스냅샷 | 같은 볼륨의 용량을 사용합니다. 스냅샷이 제거한 파일을 보존하는 동안에는 파일 크기 전체가 비지 않습니다. 측정에서는 쓴 뒤에 스냅샷을 만든 1 GiB 파일을 제거했을 때 사용량이 약 800 MiB 줄었습니다(스토리지 효율화가 있는 볼륨, 1회. 스냅샷 사용량이 스냅샷용 예약을 넘은 만큼이 볼륨 사용량을 잠식했기 때문). 스냅샷이 없으면 10초 이내에 비었습니다 |
 | 다른 파일 시스템으로의 복제 | SnapMirror | 대상에도 용량이 필요합니다 |
 | 접근 빈도가 낮은 파일의 장기 보관과 파일 단위의 반출 | 이 패턴 | 보존 기간과 불변성을 충족하지 않습니다. 되돌리기 대기는 몇 분에서 수십 시간입니다 |
 
@@ -60,13 +113,17 @@ FSx for ONTAP 볼륨의 자동 일일 백업은 파일 시스템 생성 시 기�
 
 | 용어 | 의미 |
 |---|---|
+| 사용자 | 파일을 사용하는 사람입니다. 되돌리고 싶은 파일이 있을 때는 복원 대기를 받아들여야 합니다 |
+| 운영자 | 실행을 시작하고 승인하는 사람입니다. 운영 중의 일상 작업은 이 두 가지이고, 초기 설정과 되돌린 뒤의 속성 재적용도 사람이 합니다 |
+| 주체 | IAM 사용자나 역할 등 API를 호출한 쪽입니다. '시작한 사람과 승인한 사람이 같다'는 이 주체가 같다는 뜻입니다 |
 | Access Point | 볼륨에 연결한 S3 Access Points의 입구 중 하나. S3 버킷처럼 별칭(버킷 이름 대신 쓰는 이름)으로 부를 수 있습니다. 기능의 이름은 "S3 Access Points"입니다 |
 | 원장 | 파일별 상태(`SELECTED`, `VERIFIED`, `APPROVED`, `DELETED` 등)와 체크섬, 속성, 승인 기록을 가진 DynamoDB 테이블. 키는 `(runId, key)`입니다 |
 | `runId` | 1회 실행의 식별자. 아카이브용 버킷의 키와 원장의 키에 들어갑니다. 입력에서 지정하지 않으면 Step Functions 실행의 이름이 사용됩니다 |
 | 사본 | 아카이브용 버킷에 만든 객체. 두 번째 사본은 같은 리전의 다른 버킷에 만드는 또 하나입니다 |
 | dry run | `dryRun=true`인 실행. 사본 생성과 대조까지 하고, 원본 파일은 삭제하지 않습니다. 승인 대기도 있습니다 |
 | 되돌리기 | 사본에서 볼륨의 Access Point로 파일을 되돌리는 처리(`restore` 상태 머신). S3 Glacier 객체를 읽을 수 있는 상태로 만드는 작업은 "복원"이라고 쓰며, 되돌리기의 일부입니다 |
-| ETag, SHA-256, CRC64NVME | ETag는 객체의 내용이 바뀌었는지 보는 값입니다(이 패턴에서는 내용 이외의 변경은 검출하지 않습니다. "실기 통합 실행으로 확인한 동작" 참조). SHA-256과 CRC64NVME는 파일 전체 내용의 체크섬입니다 |
+| ETag | S3가 객체마다 반환하는 값입니다. FSx for ONTAP의 S3 Access Points에서는 내용의 해시가 아닙니다. 이 환경의 측정(각 1회)에서는 `touch`로 수정 시각만 바꾸면 변했고, 크기와 mtime이 같고 내용만 다른 파일 3개는 같은 값을 반환했으며, `chown`과 `chmod`로는 변하지 않았습니다. 이 코드는 ETag를 크기나 수정 시각의 변화를 보는 값으로 원장의 값과 비교하고, 내용의 일치는 SHA-256과 CRC64NVME로 확인합니다 |
+| SHA-256, CRC64NVME | 파일 전체 내용의 체크섬입니다 |
 | 태스크 토큰 | Step Functions의 `waitForTaskToken`이 발행하는, 승인 응답을 받기 위한 문자열. 승인하는 사람은 이것을 사용해 승인 또는 거부를 반환합니다 |
 | `claim` | `delete` 함수를 호출할 때 전달하는, 호출한 실행의 ARN. 원장의 `approvalExecutionArn`과 일치하는 항목만 삭제합니다 |
 | `reconcile` | 중단된 삭제에서 남은 `DELETING`과 `APPROVED` 항목을 Access Point의 상태에 맞춰 정리하는 `delete` 함수의 동작. 독립된 Lambda 함수가 아닙니다. 같은 `runId`에 `"resume": true`를 붙여 시작하면 동작합니다 |
@@ -197,15 +254,177 @@ aws s3 rm s3://<ArchiveBucketName>/<ArchivePrefix>trial-001/ --recursive
 
 `EnableArchiveVersioning=true`일 때는 삭제 마커와 이전 버전이 남습니다. 시험용 스택을 철거하는 절차는 [업데이트, 철거, 재생성](#업데이트-철거-재생성)에 있습니다.
 
+다음은 [첫 제거(테스트용)](#첫-제거테스트용)입니다.
+
+### 첫 제거(테스트용)
+dry run 다음에, 테스트용 파일을 실제로 제거해서 승인, 제거 조건의 확인, 원장(ledger)의 기록까지 확인합니다. 이 실행이 제거한 파일이 [첫 복원](#첫-복원)의 대상이 됩니다. 제거한 파일은 원래 경로에서 열 수 없으므로, 제거해도 되는 테스트용 파일을 1~3개만 사용합니다.
+이 절의 절차는 이 README의 [시작 입력](#아카이브archive-상태-머신) 표와 코드(`functions/delete/handler.py`, `functions/approval/handler.py`, `shared/archive_verify/plan.py`), `template.yaml`에서 끌어냈습니다. 이 입력의 조합은 이 README를 위해 실행하지 않았습니다. 승인부터 삭제까지의 실행은 다른 입력으로 1회 확인했습니다(2026-12-08, [첫 dry run](#첫-dry-run)의 4단계 보충).
+시작하기 전에 다음을 충족합니다.
+
+- 제거해도 되는 테스트용 파일(128 KiB 이상)을 운영이 아닌 폴더에 1~3개 둡니다. 128 KiB 미만의 파일은 기본값에서는 선택되지 않습니다(`MinFileSizeBytes`).
+- Access Point의 사용자가 그 파일의 상위 디렉터리에 쓸 수 있게 합니다. 쓸 수 없으면 복사는 되어도 `DeleteObject`가 `AccessDenied`가 되고, 항목은 `DELETING`인 채로, 파일은 남습니다([Access Point의 파일 시스템 사용자](#access-point의-파일-시스템-사용자)).
+- 제거한 뒤에는 아카이브용 버킷의 복사본이 그 파일의 유일한 실체입니다(두 번째 복사본을 설정하지 않았을 때). 이 복사본은 첫 복원이 끝날 때까지 지우지 않습니다. dry run과 마찬가지로 보관 요금과 최소 보관 기간(`GLACIER`는 90일, `DEEP_ARCHIVE`는 180일)이 발생합니다.
+
+절차:
+1. 승인 분담을 정합니다.
+   - 2명이 시험하는 경우: 시작하는 사람과 승인하는 사람을 서로 다른 IAM 역할로 합니다. `RequireSeparateApprover`는 `true`(기본값) 그대로 둡니다([승인자 역할과 시작하는 사람의 역할 예](#승인자-역할과-시작하는-사람의-역할-예)).
+   - 혼자 시험하는 경우: 시험용 스택에서만 `samconfig.toml`의 `"RequireSeparateApprover=true"`를 `"RequireSeparateApprover=false"`로 바꾸고 `sam build && sam deploy`로 업데이트합니다. 승인을 기다리는 실행이 없을 때 합니다([업데이트, 철거, 재생성](#업데이트-철거-재생성)). 대신 시작한 사람이 자기 실행을 승인할 수 있으므로, 시작과 승인을 나누는 검사는 동작하지 않습니다. 검증용 설정이며 운영에서는 `true` 그대로 둡니다([스스로 승인하면 `APPROVAL_REFUSED`가 된다](#스스로-승인하면-approval_refused가-된다)).
+2. 제거하는 실행을 시작합니다. `runId`는 dry run과 다른 값으로 합니다(사용한 `runId`는 입력 오류입니다). `prefix`는 시작하기 전에 준비한 테스트용 파일이 있는 폴더이며, 끝을 `/`로 합니다. `dryRun`은 JSON 불리언 `false`이고, 문자열 `"false"`는 입력 오류입니다.
+   ```bash
+   aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
+     --input '{"runId": "trial-002", "olderThanDays": 0, "prefix": "<folder that holds the test files>/", "maxFiles": 3, "storageClass": "GLACIER", "dryRun": false}'
+   ```
+   `RequireSeparateApprover=true`일 때는 입력에 `requestedBy`를 더하고, 값을 시작하는 주체의 ARN(`aws sts get-caller-identity --query Arn --output text`의 출력)으로 합니다. `false`일 때는 생략할 수 있습니다.
+3. 승인합니다. 승인 요청 메일(제목 `Approval needed: archive run trial-002`)이 도착하면, 승인하기 전에 제거 목록을 읽고 제거해도 되는 파일만 실려 있는지 확인합니다([승인 판단 방법](#승인-판단-방법)).
+   ```bash
+   aws s3 cp s3://<ArchiveBucketName>/manifests/trial-002.json -
+   ```
+   승인과 거부 명령은 [승인 명령](#승인-명령)에 있습니다. 토큰은 `/<stack>/approvals/trial-002`에 있습니다. 승인하지 않으면 `ApprovalTimeoutHours`(기본값 72시간)에 끝나며 아무것도 제거되지 않습니다.
+4. 결과를 확인합니다. 다음 3가지가 모두 맞으면 제거된 것입니다.
+   - 실행이 `SUCCEEDED`이고, 결과 파일의 `outcome`이 `COMPLETED`입니다.
+     ```bash
+     aws s3 cp s3://<ArchiveBucketName>/manifests/trial-002-result.json -
+     ```
+   - 원장 항목의 `status`가 `DELETED`입니다.
+     ```bash
+     aws dynamodb get-item --table-name <stack>-ledger \
+       --key '{"runId":{"S":"trial-002"},"key":{"S":"<key>"}}' \
+       --projection-expression '#s' --expression-attribute-names '{"#s":"status"}'
+     ```
+   - Access Point에 그 키가 없습니다.
+     ```bash
+     aws s3api list-objects-v2 --bucket <AccessPointAlias> --prefix <key>
+     ```
+   `outcome`이 `COMPLETED_WITH_ERRORS`일 때는 [장애 시 대처](#장애-시-대처)로 갑니다. 다른 `outcome`의 뜻은 [첫 dry run](#첫-dry-run)의 7단계 표에 있습니다.
+5. 다음은 [첫 복원](#첫-복원)입니다. `runId`는 `trial-002`, `keys`는 제거한 파일의 키로 합니다.
+6. 혼자 시험하려고 `RequireSeparateApprover=false`로 한 스택은 `true`로 되돌려 업데이트하거나 다시 만듭니다.
+
+### 첫 복원
+아카이브 실행이 제거한 테스트용 파일 1개를 되돌려, 대기 시간과 결과를 확인합니다. 원본을 제거하는 실행(`dryRun=false`. [첫 제거(테스트용)](#첫-제거테스트용)) 뒤에 합니다. dry run은 아무것도 제거하지 않으므로 되돌릴 대상이 없습니다. 제거한 파일은 원래 경로에서 열 수 없으므로, 되돌리려면 복원 요청과 대기가 필요합니다. 대기는 스토리지 클래스와 `tier`에 따라 몇 분에서 48시간입니다.
+1. 되돌릴 파일을 정합니다. `runId`는 파일을 제거한 아카이브 실행의 것(예에서는 `trial-002`)이고, `keys`는 아카이브 입력이 그 파일을 고를 때의 키입니다. 원장에서 `DELETED`인 파일이 대상입니다.
+2. `restore` 상태 머신(스택 출력 `RestoreStateMachineArn`)을 시작합니다. `restoreRunId`는 직접 정하며, 결과 파일의 이름에 들어갑니다. `tier`는 `Expedited`, `Standard`, `Bulk` 중 하나이고, 생략하면 `Bulk`입니다.
+   ```bash
+   aws stepfunctions start-execution --state-machine-arn <RestoreStateMachineArn> \
+     --input '{"runId": "trial-002", "keys": ["<key>"], "tier": "Standard", "restoreRunId": "restore-001"}'
+   ```
+3. 기다립니다. 실행은 `RestorePollMinutes`(기본 30분)마다 복원이 끝났는지 확인합니다. S3 Glacier Flexible Retrieval의 `Standard`에서는 256 KiB 파일의 첫 번째가 요청 3시간 10분 뒤에 돌아왔습니다(1회 관측. [되돌리기](#되돌리기)). 파일을 여러 개 되돌릴 때 `MapConcurrency`가 1이면 대기가 파일 수만큼 쌓입니다.
+4. 결과를 확인합니다. 실행이 `SUCCEEDED`이고 실행 출력의 `reapply.outcome`이 `COMPLETED`이면, 파일은 Access Point로 돌아왔고 원장의 SHA-256, CRC64NVME, 크기와 일치합니다(원장 항목은 `RESTORE_VERIFIED`). `COMPLETED_WITH_ERRORS`이면 [되돌리기](#되돌리기)의 4가지 조건을 봅니다. 결과 파일은 다음 명령으로 읽을 수 있습니다. 2026-12-08의 실제 복원 2회에서는 결과 파일이 쓰이지 않았고 결과는 실행 출력에만 있었습니다. 읽을 수 없으면 실행 출력을 읽습니다. 이 명령 2개는 이 README를 위해 실행하지 않았습니다.
+   ```bash
+   aws s3 cp s3://<ArchiveBucketName>/manifests/trial-002-restore-restore-001-result.json -
+   aws s3api list-objects-v2 --bucket <AccessPointAlias> --prefix <key>
+   ```
+5. 되돌린 파일의 소유자, 모드, 수정 시각은 원본과 다릅니다. 다시 적용하는 절차는 [속성 재적용](#속성-재적용)에 있습니다.
+
+입력 항목 전체는 [되돌리기(`restore` 상태 머신)](#되돌리기restore-상태-머신)에 있습니다.
+
+다음은 [운영 투입 전 확인 항목](#운영-투입-전-확인-항목) 중 '대상'이 '아카이브'와 '공통'인 행을 확인한 뒤, [운영 실행](#운영-실행)을 합니다.
+
 ### 운영 실행
 
-dry run이 통과하면 운영 볼륨에서 삭제를 허용하기 전에 [운영 투입 전 확인 항목](#운영-투입-전-확인-항목)을 확인합니다. 삭제까지 하는 실행은 `"dryRun": false`를 JSON 불리언으로 전달하고, 시작하는 주체의 ARN을 `requestedBy`에 넣습니다. 문자열 `"false"`는 입력 오류가 되며 삭제되지 않습니다.
+먼저 [첫 제거(테스트용)](#첫-제거테스트용)와 [첫 복원](#첫-복원)을 합니다. 운영 볼륨에서 삭제를 허용하기 전에 [운영 투입 전 확인 항목](#운영-투입-전-확인-항목) 중 '대상'이 '아카이브'와 '공통'인 행을 확인합니다. 삭제까지 하는 실행은 `"dryRun": false`를 JSON 불리언으로 전달하고, 시작하는 주체의 ARN을 `requestedBy`에 넣습니다. 문자열 `"false"`는 입력 오류가 되며 삭제되지 않습니다.
 
 ```bash
 aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
   --input "{\"runId\": \"prod-001\", \"olderThanDays\": 365, \"prefix\": \"projects/\", \"maxFiles\": 20, \"storageClass\": \"GLACIER\", \"dryRun\": false, \"requestedBy\": \"$(aws sts get-caller-identity --query Arn --output text)\"}"
 ```
 
+승인은 실행을 시작한 주체와 다른 주체가 합니다([승인 조작](#승인-조작)). 실행이 `SUCCEEDED`이고 결과 파일의 `outcome`이 `COMPLETED`이면, 원장 항목은 `DELETED`이고 원본 파일은 Access Point에서 사라져 있습니다. 확인하는 명령은 [첫 제거(테스트용)](#첫-제거테스트용)의 4단계와 같습니다(`runId`를 바꿉니다). `COMPLETED_WITH_ERRORS`일 때는 [장애 시 대처](#장애-시-대처)로 갑니다.
+
+## 가져오기의 첫 실행
+
+가져오기는 S3 버킷의 객체를 Access Point를 통해 FSx for ONTAP 볼륨에 파일로 복사합니다. 아무것도 제거하지 않습니다. 아카이브와 달리 가져오기 입력에는 `dryRun`이 없습니다. 대신 `requireApproval`의 기본값 `true`가 첫 실행의 안전장치가 됩니다. 실행은 가져올 목록을 `manifests/<runId>.json`에 쓰고 승인을 기다리며, 승인 전에는 아무것도 복사하지 않습니다. 승인을 거부하면 아무것도 복사되지 않고 끝납니다. 전체 처리는 [처리 흐름](#처리-흐름)의 [가져오기](#가져오기)에 있습니다.
+
+### 가져오기의 전제
+
+- 도구, 배포 권한, Access Point의 조건은 아카이브와 같습니다([준비물](#준비물)).
+- 가져오기 원본 버킷 1개. Access Point와 같은 리전의 범용 버킷이며 아카이브용 버킷과는 별개입니다. 스택은 이 버킷을 만들지 않습니다. SSE-KMS로 암호화한 버킷은 배포 뒤에 `IngestFunctionRole`과 `IngestStateMachineRole` 양쪽에 그 키의 `kms:Decrypt`를 추가합니다. 추가하지 않으면 모든 파일이 실패합니다.
+- 가져올 위치. Access Point의 파일 시스템 사용자가 가져올 위치의 디렉터리에 쓸 수 있어야 합니다. NTFS 스타일 볼륨에서는 가져올 위치 상위 디렉터리의 ACL에 이 사용자(또는 그 그룹)를 먼저 넣습니다([가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)).
+- 시험할 객체. 몇 개이며, S3 Standard처럼 복원이 필요 없는 클래스의 것을 고릅니다. 복원 요청이 나가는 것은 S3 Glacier Flexible Retrieval과 S3 Glacier Deep Archive의 객체뿐이며, 대기와 복원 요금이 더해집니다([가져오기](#가져오기)).
+- 시작하는 사람과 승인하는 사람. `RequireSeparateApprover`의 기본값은 `true`이며, 시작한 사람과 같은 주체의 승인은 `APPROVAL_REFUSED`가 됩니다. 혼자 시험할 때는 시험용 스택에서만 `RequireSeparateApprover=false`로 합니다(검증용입니다. 운영에서는 `true` 그대로 둡니다).
+
+### 가져오기의 절차
+
+1. 가져오기 원본 버킷 이름을 넣어 배포합니다. 반드시 정할 값은 아카이브와 같은 4개(`AccessPointAlias`, `AccessPointArn`, `ArchiveBucketName`, `NotificationEmail`)와 가져오기용 `IngestSourceBucketName`입니다. 가져오기도 `ArchiveBucketName`의 버킷을 사용하며, 가져올 목록과 결과 파일을 `manifests/`에 씁니다. `samconfig.toml`의 `"IngestSourceBucketName=\"\""` 행을 `"IngestSourceBucketName=<가져오기 원본 버킷 이름>"`으로 바꿉니다.
+   - 스택을 아직 만들지 않았을 때: [첫 dry run](#첫-dry-run)의 절차 1~4를 수행합니다.
+   - 아카이브용으로 이미 배포했을 때: 가져오기 실행이 진행 중이 아님을 확인하고 `sam build && sam deploy`를 실행합니다. 변경 세트에서 버킷, 원장 테이블, KMS 키의 교체가 없는지 확인합니다([배포 후에 바꾸지 않는 파라미터](#배포-후에-바꾸지-않는-파라미터)).
+   배포 뒤 스택 출력의 `IngestStateMachineArn`을 메모합니다.
+   ```bash
+   aws cloudformation describe-stacks --stack-name <stack> --query 'Stacks[0].Outputs' > outputs.json
+   ```
+
+2. Access Point에 정책을 붙여 둔 경우에는 가져오기 역할이 포함되도록 정책을 다시 만들어 붙입니다([배포 후에 연결하는 Access Point 정책](#배포-후에-연결하는-access-point-정책)). 정책을 붙이지 않고 가져오기가 통과하는지는 이 README의 기록에서 확인되지 않습니다.
+3. 가져오기를 시작합니다. `runId`는 직접 정하며, 이미 쓴 값은 입력 오류가 됩니다. `maxFiles`는 5로 합니다(기본값은 100). `prefix`는 가져오기 원본 버킷의 키 접두사이고, `targetPrefix`는 Access Point 위의 가져올 위치입니다. 가져온 키는 `<targetPrefix><원래 키>`가 됩니다. `requestedBy`는 `RequireSeparateApprover=true`일 때 필수입니다(`false`면 생략할 수 있습니다).
+   ```bash
+   aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
+     --input '{"runId": "ingest-trial-001", "sourceBucket": "<IngestSourceBucketName>", "prefix": "<folder with the objects to try>/", "targetPrefix": "ingest-trial/", "maxFiles": 5, "requestedBy": "<ARN of the principal that starts the run>"}'
+   ```
+
+4. 승인합니다. 승인 요청 메일의 제목은 `Approval needed: ingest run ingest-trial-001`입니다. 승인 전에 가져올 목록(`manifests/ingest-trial-001.json`)을 아카이브용 버킷에서 읽을 수 있습니다. 승인과 거부의 조작은 아카이브와 같습니다([승인 명령](#승인-명령). 토큰은 `/<stack>/approvals/ingest-trial-001`에 있습니다). 목록만 보고 아무것도 복사하지 않으려면 거부합니다.
+5. 결과를 확인합니다. 실행이 `SUCCEEDED`이고 결과 파일의 `outcome`이 `COMPLETED`이면, 모든 항목이 `INGEST_VERIFIED`(복사본을 다시 읽어 무결성 검사를 통과) 또는 `EXISTS`(같은 키가 Access Point에 이미 있어 덮어쓰지 않음)입니다.
+   ```bash
+   aws s3 cp s3://<ArchiveBucketName>/manifests/ingest-trial-001-result.json -
+   aws s3api list-objects-v2 --bucket <AccessPointAlias> --prefix ingest-trial/
+   ```
+   | `outcome` | 의미 |
+   |---|---|
+   | `COMPLETED` | 모든 항목이 `INGEST_VERIFIED` 또는 `EXISTS` |
+   | `COMPLETED_WITH_ERRORS` | `INGEST_MISMATCH`, `FAILED`, 승인 기한 만료 등으로 복사되지 않았거나 일치하지 않는 항목이 남음. `INGEST_MISMATCH` 파일은 Access Point에 남음. 원장 항목의 상태와 이유를 읽는다 |
+   | `REJECTED_OR_TIMED_OUT` | 승인이 거부되었거나 시간 초과. 아무것도 복사하지 않음 |
+   두 번째 명령(`list-objects-v2`)은 이 README를 위해 실행하지 않았습니다.
+
+### 가져오기 후 정리
+
+가져온 파일은 볼륨에 남습니다. 이 코드는 가져오기에서는 아무것도 제거하지 않습니다. 필요 없으면 평소의 파일 조작으로 제거합니다. 가져온 목록, 결과, 원장 항목(`direction: INGEST`)은 아카이브용 버킷과 원장에 남습니다. 보존 기간은 [운영 투입 전 확인 항목](#운영-투입-전-확인-항목)의 '보존 기간 결정'에서 정합니다.
+
+### 가져오기의 운영 실행
+
+첫 실행이 통과하면, 운영 볼륨으로 가져오기 전에 [운영 투입 전 확인 항목](#운영-투입-전-확인-항목) 중 '대상'이 '가져오기'와 '공통'인 행을 확인합니다. 입력은 첫 실행(절차 3)과 같은 형태이며 `runId`는 새 값으로 합니다. 첫 실행과 바꾸는 점은 다음과 같습니다.
+
+- 시작하는 사람과 승인하는 사람을 나눕니다. `RequireSeparateApprover`는 `true`(기본값) 그대로 둡니다.
+- 가져올 위치의 상위 디렉터리에 권한(NTFS 스타일은 ACL, UNIX 스타일은 소유자)과 감사 설정을 먼저 붙입니다([가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용)). 상위 ACL에 Access Point 사용자가 없으면 가져오기는 `AccessDenied`로 끝나고 아무것도 만들어지지 않습니다.
+- S3 Glacier Flexible Retrieval 또는 S3 Glacier Deep Archive의 객체를 가져올 때는 `ApprovalValidityHours`(기본값 24)를 복원 대기보다 길게 합니다. 대기가 길면 승인 기한이 만료되어 그 파일은 복사되지 않습니다(`NOT_APPROVED`, 이유 `APPROVAL_EXPIRED`). 정하는 방법은 [선택의 근거와 경고](#선택의-근거와-경고)에 있습니다.
+- `maxFiles`를 첫 실행의 5에서 가져오려는 개수로 바꿉니다(기본값은 100).
+
+## 첫 실행에서의 문제와 대처
+
+첫 dry run과 가져오기의 첫 실행에서 생긴 문제입니다. 환경에 따른 것(아래 5개 항목), 가져오기에 고유한 것(2개 항목), 아카이브의 제거와 가져오기에 공통인 것(마지막 1개 항목)이 있습니다. 여기에 없는 실패는 [장애 시 대처](#장애-시-대처)에 있습니다.
+
+### Python과 `boto3` 설치
+
+`tools/verify_approval_chain.py`는 `boto3`를 import하므로, 실행하는 Python에 `python3 -m pip install boto3`로 설치합니다. macOS에서 Homebrew의 Python을 쓰면 PEP 668(시스템 Python을 외부 관리로 보는 규칙) 때문에 `pip install`이 거부됩니다. 가상 환경(`python3 -m venv .venv && .venv/bin/python -m pip install boto3`)을 만들고 `.venv/bin/python tools/verify_approval_chain.py ...`로 실행합니다(2026-12-08, Homebrew의 Python 3.15에서 `boto3`가 없으면 `ModuleNotFoundError: No module named 'boto3'`가 나는 것을 확인). `tools/render_access_point_policy.py`가 import하는 것은 표준 라이브러리의 `argparse`, `json`, `sys`뿐입니다.
+
+### Python 버전과 `sam build`
+
+Lambda 함수의 런타임은 `python3.13`입니다(`template.yaml`의 `Globals`). 손에 있는 Python 버전이 `sam build`에 맞는지는 확인하지 않았습니다. Python 3.13이 없으면 `sam build --use-container`로 컨테이너 안에서 빌드할 수 있습니다(Docker가 필요합니다. [Building applications with sam build](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/using-sam-cli-build.html), 2026-12-08 확인).
+
+### `ROLLBACK_COMPLETE`로 끝난 스택
+
+`aws cloudformation describe-stack-events --stack-name <stack>`으로 실패 이유를 읽고, 스택을 삭제한 뒤 고쳐서 다시 실행합니다.
+
+### `sam deploy`에서의 SSO 토큰 만료
+
+IAM Identity Center(SSO) 프로파일로 `sam deploy`를 실행하면 `Error when retrieving token from sso: Token has expired and refresh failed`로 끝나는 경우가 있습니다(SAM CLI 1.169.0, 1회. 같은 시각에 `aws sts get-caller-identity`는 성공했습니다). 단기 자격 증명을 환경 변수로 내보내 다시 실행하자 통과했습니다.
+
+```bash
+eval "$(aws configure export-credentials --format env)"
+sam deploy
+```
+
+### 이전 검증의 설정이 남은 채로 다시 실행
+
+절차 1의 `cp`는 이미 있는 `samconfig.toml`을 덮어씁니다. 이전 검증의 값이 든 `samconfig.toml`과 `.aws-sam/`이 있는 코드 디렉터리를 그대로 쓰고 싶지 않다면, `sam build --build-dir <디렉터리> --cache-dir <디렉터리>`와 `sam deploy --config-file <파일>`로 다른 위치를 지정합니다(2026-12-09, 리포지터리의 파일을 편집하지 않고 통과했습니다, 1회. `sam build`의 출력 위치를 바꿨을 때 `sam deploy`에 넘기는 템플릿 지정은 확인하지 않았습니다).
+
+### 가져오기가 `AccessDenied`로 끝나고 아무것도 만들어지지 않는다
+
+NTFS 스타일 볼륨에서 가져올 위치 상위 디렉터리의 ACL에 Access Point 사용자(또는 그 그룹)가 없으면, `CopyObject`가 `AccessDenied`로 거부되어 파일도 디렉터리도 만들어지지 않습니다(워크그룹은 6/6, AD 참가는 7/7이 거부됨). 상위 ACL을 `icacls` 또는 ONTAP REST로 읽고, 변경 권한의 ACE를 추가한 뒤 다시 가져옵니다([가져온 파일에 대한 권한과 감사의 적용](#가져온-파일에-대한-권한과-감사의-적용), [장애 시 대처](#장애-시-대처)).
+
+### SSE-KMS 버킷에서 가져오면 모든 파일이 실패한다
+
+`IngestFunctionRole`과 `IngestStateMachineRole` 양쪽에 그 키의 `kms:Decrypt`를 추가합니다([가져오기의 전제](#가져오기의-전제)).
+
+### 스스로 승인하면 `APPROVAL_REFUSED`가 된다
+
+`RequireSeparateApprover`의 기본값이 `true`이고, 시작한 사람과 같은 주체의 승인은 거부되기 때문입니다. 아카이브에서 원본을 제거하는 실행(`dryRun=false`)도 같습니다(dry run은 이 검사가 동작하지 않습니다). 혼자 시험할 때는 시험용 스택에서만 `RequireSeparateApprover=false`로 합니다(검증용입니다. 운영에서는 `true` 그대로 둡니다).
 ## 파라미터 선택
 
 `template.yaml`의 파라미터는 37개입니다. 다음 순서로 정합니다.
@@ -1408,6 +1627,8 @@ aws ecr describe-images --repository-name <리포지토리> --image-ids imageTag
 | Lambda 런타임의 기한 | `python3.13`의 폐지 예정일은 2029-06-30([AWS의 기재](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html), 2026-12-08 확인. 예정일이며 바뀔 수 있다) | 기한의 6개월 전에 갱신 계획이 있다 | `template.yaml`의 `Runtime`을 새로운 것으로 바꾸고, `tests/`와 dry run을 통과시킨다 |
 | 파일 시스템의 유지 보수 시간 | `aws fsx describe-file-systems --query 'FileSystems[].[FileSystemId,OntapConfiguration.WeeklyMaintenanceStartTime]'` | 실행의 시간대와 겹치지 않는다(겹쳤을 때의 동작은 미측정. 이유: 의도해서 일으킬 수 없음) | 시간대를 옮긴다 |
 | ONTAP 감사를 활성화한 볼륨의 철거 | 철거 전에 `curl -sk --user fsxadmin -X DELETE "https://<관리 엔드포인트>/api/protocols/audit/<SVM의 UUID>"`로 감사 설정을 삭제하고, `GET /api/protocols/audit?svm.name=<SVM 이름>`으로 비어 있음을 확인한다 | 감사 설정이 없어지고, 로그용 볼륨과 SVM을 삭제할 수 있다(ONTAP 9.19.1P4D3, 2026-12-09, 1회) | 설정이 남아 있으면 로그용 볼륨의 삭제가 30분을 기다려도 끝나지 않고(`Cannot delete the volume because it is configured to hold audit logs`), SVM의 삭제가 `BadRequest`로 멈췄다. 삭제 직후에는 "Final consolidation is in progress"로 500이 반환되었고, 2번째에 성공했다 |
+
+아카이브 행의 확인이 끝나면 [운영 실행](#운영-실행)으로 갑니다.
 
 ### 장애 시 대처
 
