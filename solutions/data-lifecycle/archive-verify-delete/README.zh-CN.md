@@ -274,14 +274,14 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 | `ApprovalSigning` | 可默认 | String，`true` | AllowedValues: true, false | 这不是需要查询的值 | 为 `true` 时，每次批准都用 KMS 的非对称密钥签名，并在删除之前验证。可以在删除之前检测到对台账和清单的改写。费用是 1 个密钥，以及 `Sign` 和 `Verify` 的请求（单价请在 [AWS KMS 的定价](https://aws.amazon.com/kms/pricing/)中确认）。`false` 不创建密钥，也检测不到批准记录的篡改。正式环境是否设为 `false`，由组织决定。签名密钥即使删除堆栈也会保留，月费会持续产生（[签名密钥的保存](#签名密钥的保存)）。`true` → `false` → `true` 切换后，会新建签名密钥，切换之前批准的导入全部被 `APPROVAL_SIGNATURE_INVALID` 拒绝（2026-12-08，2 次执行的全部 10 个文件）。请在没有等待批准的执行时切换，已批准但尚未执行的导入和删除，要从批准重新开始（[签名密钥的保存](#签名密钥的保存)） | 安全负责人。`AuditPrincipalArn`、`RequireSeparateApprover` |
 | `AuditPrincipalArn` | 有条件 | String，空（可以验证的只有 delete 函数的角色） | AllowedPattern: `^$\|^arn:aws[a-z-]*:iam::[0-9]{12}:(role\|user)/[A-Za-z0-9+=,.@_/-]+$` | `aws iam get-role --role-name <名称> --query Role.Arn --output text` | 这是运行 `tools/verify_approval_chain.py` 的审计用 IAM 角色（或用户）的 ARN。只允许 `kms:Verify` 和 `kms:GetPublicKey`，不附加 `kms:Sign`。不要传入 assumed-role 的会话 ARN。密钥策略会点名这个 ARN，所以要在部署之前创建角色（[批准者角色与启动者角色的示例](#批准者角色与启动者角色的示例)）。`ApprovalSigning=false` 时会被忽略 | 审计负责人。`ApprovalSigning` |
 | `ApprovalTimeoutHours` | 可默认 | Number，`72` | 1〜720 | 询问批准者，最晚什么时候可以响应 | 范围为 1〜720。批准的等待超过该时间时，执行会以 `States.Timeout` 结束，不会删除任何内容（用 1 小时确认过）。跨越连休的运维要设长，当天就要决定的运维要设短 | 批准者所在的组织。`ApprovalAlarmHours`（要比它小）、`NotificationEmail` |
-| `ApprovalValidityHours` | 可默认 | Number，`24` | 1〜720 | 根据数量和 `MapConcurrency`，估算批准之后的删除所需时间（256 KiB 的文件 1,000 个的执行，`MapConcurrency=1` 时整体为 69 分 10 秒，10 时为 7 分 7 秒。包含批准的等待，各 1 次的值） | 范围为 1〜720。这是从批准到删除完成的允许时间。太短时，批准会在删除完成之前失效，剩下的会回到 `VERIFIED`，需要重新批准。太长时，批准之后停止执行的情况下，已批准的条目保持有效的时间会变长。导入时，S3 Glacier 的还原等待也包含在这个时间中。默认的 24 对 S3 Glacier Deep Archive 的 `Bulk` 不够。S3 Glacier Flexible Retrieval 的 `Standard`，以 `MapConcurrency=5` 导入 5 个文件时，还原在 3 小时 1 分〜3 小时 11 分完成，执行的整体为 3 小时 30 分 26 秒。此时 `ApprovalValidityHours=1` 为 5/5 `APPROVAL_EXPIRED`，24 为 5/5 `INGEST_VERIFIED`（2026-12-09，各 1 次）。以 `Standard` 以下的取回方式导入时，请设为比还原所需时间加上 `RestorePollMinutes` 的延迟更长的时间。依据是 1 个环境的各 1 次观测，不是一般规律（[导入](#导入)）。依据见“选择依据与警告”的 `ApprovalValidityHours` | 安全负责人和运维负责人。`MapConcurrency`、`ApprovalTimeoutHours` |
+| `ApprovalValidityHours` | 可默认 | Number，`24` | 1〜720 | 根据数量和 `MapConcurrency`，估算批准之后的删除所需时间（256 KiB 的文件 1,000 个的执行，`MapConcurrency=1` 时整体为 69 分 10 秒，10 时为 7 分 7 秒。包含批准的等待，各 1 次的值） | 范围为 1〜720。这是从批准到删除完成的允许时间。太短时，批准会在删除完成之前失效，剩下的会回到 `VERIFIED`，需要重新批准。太长时，批准之后停止执行的情况下，已批准的条目保持有效的时间会变长。导入时，S3 Glacier 的还原等待也包含在这个时间中。默认的 24 对 S3 Glacier Deep Archive 的 `Bulk` 不够。S3 Glacier Flexible Retrieval 的 `Standard`，以 `MapConcurrency=5` 导入 5 个文件时，还原在 3 小时 1 分〜3 小时 11 分完成，执行的整体为 3 小时 30 分 26 秒。此时 `ApprovalValidityHours=1` 为 5/5 `APPROVAL_EXPIRED`，24 为 5/5 `INGEST_VERIFIED`（2026-12-09，各 1 次）。S3 Glacier Deep Archive 的 `Bulk`、`ApprovalValidityHours=72`、`MapConcurrency=5` 时，执行耗时 36 小时 31 分 36 秒，结果为 5/5 `INGEST_VERIFIED`。S3 Glacier Flexible Retrieval 的 `Standard` 下 5 个文件的串行，在 `MapConcurrency=1`、24 时耗时 17 小时 31 分 14 秒（2026-12-10，各 1 次。[追加确认的结果](#追加确认的结果)）。以 `Standard` 以下的取回方式导入时，请设为比还原所需时间加上 `RestorePollMinutes` 的延迟更长的时间。依据是 1 个环境的各 1 次观测，不是一般规律（[导入](#导入)）。依据见“选择依据与警告”的 `ApprovalValidityHours` | 安全负责人和运维负责人。`MapConcurrency`、`ApprovalTimeoutHours` |
 | `ApprovalAlarmHours` | 可默认 | Number，`24` | 1〜720 | 这不是需要查询的值 | 范围为 1〜720。批准请求等待回答超过该时间时，`ApprovalPendingAlarm` 会触发。要比 `ApprovalTimeoutHours` 小（如果更大，会在告警之前因超时而结束）。测量每 15 分钟一次，因此即使设为不到 1 小时，也只会以 15 分钟为单位响应 | 运维负责人。`ApprovalTimeoutHours`、`NotificationEmail` |
 
 #### 组 5：并行度与恢复的等待
 
 | 名称 | 类别 | 类型与默认值 | 约束 | 查询方法 | 选择方法 | 决定者，以及需要一起决定的项目 |
 |---|---|---|---|---|---|---|
-| `MapConcurrency` | 可默认 | Number，`1` | 1〜1000 | 在执行期间查看 CloudWatch 的文件系统指标 `DataReadBytes` 和 `NetworkThroughputUtilization`，以及业务客户端的延迟 | 这是同时处理的文件数，归档和恢复都会使用。每个文件会被读取 2 次，并且同一个卷还要承接业务的读写，所以默认为 1。提高之前，请先测量对业务的影响。实测值，以及达到 Lambda 并发执行数上限时的行为，见“选择依据与警告”的 `MapConcurrency` 和[并行度的决定方法](#并行度的决定方法)。导入时使用 S3 Glacier 的 `Standard` 以下的还原时，保持 1 的话会逐个文件等待还原（5 个文件的串行没有测量）。提高之后，还原请求会同时发出（`MapConcurrency=5` 时 5 个请求在 2 秒之内发出，3 小时 1 分〜3 小时 11 分完成。2026-12-09，2 个堆栈各 1 次）。与批准有效期的关系，见 `ApprovalValidityHours` 的行 | 运维负责人和存储管理员。`ApprovalValidityHours`、`RestorePollMinutes` |
+| `MapConcurrency` | 可默认 | Number，`1` | 1〜1000 | 在执行期间查看 CloudWatch 的文件系统指标 `DataReadBytes` 和 `NetworkThroughputUtilization`，以及业务客户端的延迟 | 这是同时处理的文件数，归档和恢复都会使用。每个文件会被读取 2 次，并且同一个卷还要承接业务的读写，所以默认为 1。提高之前，请先测量对业务的影响。实测值，以及达到 Lambda 并发执行数上限时的行为，见“选择依据与警告”的 `MapConcurrency` 和[并行度的决定方法](#并行度的决定方法)。导入时使用 S3 Glacier 的 `Standard` 以下的还原时，保持 1 的话会逐个文件等待还原（5 个文件的串行耗时 17 小时 31 分 14 秒，见[导入](#导入)）。提高之后，还原请求会同时发出（`MapConcurrency=5` 时 5 个请求在 2 秒之内发出，3 小时 1 分〜3 小时 11 分完成。2026-12-09，2 个堆栈各 1 次）。与批准有效期的关系，见 `ApprovalValidityHours` 的行 | 运维负责人和存储管理员。`ApprovalValidityHours`、`RestorePollMinutes` |
 | `RestorePollMinutes` | 可默认 | Number，`30` | 1〜720 | AWS 的记载：S3 Glacier Flexible Retrieval 的 `Expedited` 为 1〜5 分钟，`Standard` 为 3〜5 小时，`Bulk` 为 5〜12 小时。S3 Glacier Deep Archive 的 `Standard` 在 12 小时以内，`Bulk` 在 48 小时以内（[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查阅） | 范围为 1〜720。这是确认还原是否完成的间隔。太短会增加状态转换，太长会延迟发现完成。还原数分钟即可完成的 `Expedited` 设短一些，需要数小时的 `Standard`、`Bulk` 和 S3 Glacier Deep Archive 则设为默认值以上。相对于 `RestoreMaxWaitHours` 过短的值，会在创建和更新堆栈的时点被拒绝（模板的 `Rules` 的 `RestorePollMinutes1FitsRestoreMaxWaitHours` 到 `RestorePollMinutes7FitsRestoreMaxWaitHours`。在 CloudFormation 本体中的评估，还没有确认）。被拒绝的组合是：`1` 分钟时 `RestoreMaxWaitHours` 为 24 以上，`2` 分钟时为 48 以上，`3` 分钟时为 72 以上，`4` 分钟时为 96 以上，`5` 分钟时为 120 以上，`6` 分钟时为 143 以上，`7` 分钟时为 167 以上。`8` 分钟以上可以接受到 168 小时。以 `Expedited` 设短间隔时，也要降低 `RestoreMaxWaitHours`（例：`RestorePollMinutes=1` 和 `RestoreMaxWaitHours=6`）。在没有 `Rules` 的版本的堆栈中，更新可以通过，最初的恢复（`restore` 的 `select`）会以 `InvalidConfiguration` 失败。2026-12-08，用 `RestorePollMinutes=1` 和 `RestoreMaxWaitHours=72` 确认了 1 次，执行在开始 1 秒后失败（`RestorePollMinutes=1 is too short for RestoreMaxWaitHours=72: the wait would add up to 60480 events`）。运行时的拒绝（`restore` 和 `ingest` 的 `select`），与 `Rules` 分开保留（[能放入历史上限的最小值](#还原等待的间隔)）。实测的等待时间见“选择依据与警告”的 `RestorePollMinutes` | 运维负责人。`RestoreMaxWaitHours`、`tier`（恢复的输入） |
 | `RestoreMaxWaitHours` | 可默认 | Number，`72` | 1〜168 | 在 [Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)（2026-12-08 查阅）中，确认所用存储类别和 `tier` 的还原时间 | 范围为 1〜168。这是等待的上限，超过的条目会报告为 `RESTORE_TIMEOUT`。AWS 的记载是 S3 Glacier Deep Archive 的 `Standard` 在 12 小时以内，`Bulk` 在 48 小时以内，72 相当于在这 48 小时上加了余量。不使用 Deep Archive 的 `Bulk` 时可以调低 | 运维负责人。`RestorePollMinutes`、`storageClass`（启动时的输入） |
 
@@ -297,7 +297,7 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 
 | 名称 | 类别 | 类型与默认值 | 约束 | 查询方法 | 选择方法 | 决定者，以及需要一起决定的项目 |
 |---|---|---|---|---|---|---|
-| `IngestSourceBucketName` | 有条件 | String，空（不创建导入） | AllowedPattern: `^$\|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$` | `aws s3api list-buckets --query "Buckets[].Name"`，区域用 `aws s3api get-bucket-location --bucket <名称>`，加密用 `aws s3api get-bucket-encryption --bucket <名称>` | 为空时，不创建导入的状态机。有值时，只允许对该 1 个存储桶进行读取和还原请求。对 Access Point 的 `CopyObject` 只限同一区域，因此源存储桶也在同一区域（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)，2026-12-08 查阅）。不能指定归档用存储桶（状态机会拒绝）。SSE-KMS 的存储桶，在部署之后要给导入的角色添加 `kms:Decrypt`。部署之后，要重新生成 Access Point 的策略，使其包含导入的角色。导入到 NTFS 样式的卷时，文件的所有者是 Access Point 的 WINDOWS 用户，ACL 继承自存放位置的父目录。源对象的 `file-owner` 等元数据不会反映到所有者和 ACL，`reapply.sh` 用于 NFS（在 NTFS 的卷上执行时的行为没有测量）。步骤和测量的结果，在[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)中 | 数据所有者和存储管理员。`ArchiveBucketName`（使用不同的存储桶）、Access Point 的策略（重新生成） |
+| `IngestSourceBucketName` | 有条件 | String，空（不创建导入） | AllowedPattern: `^$\|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$` | `aws s3api list-buckets --query "Buckets[].Name"`，区域用 `aws s3api get-bucket-location --bucket <名称>`，加密用 `aws s3api get-bucket-encryption --bucket <名称>` | 为空时，不创建导入的状态机。有值时，只允许对该 1 个存储桶进行读取和还原请求。对 Access Point 的 `CopyObject` 只限同一区域，因此源存储桶也在同一区域（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)，2026-12-08 查阅）。不能指定归档用存储桶（状态机会拒绝）。SSE-KMS 的存储桶，在部署之后要把该密钥的 `kms:Decrypt` 同时添加到 `IngestFunctionRole` 和 `IngestStateMachineRole`。只修正其中一个，失败只会转移到下一个阶段（2026-12-10，[追加确认的结果](#追加确认的结果)）。部署之后，要重新生成 Access Point 的策略，使其包含导入的角色。导入到 NTFS 样式的卷时，文件的所有者是 Access Point 的 WINDOWS 用户，ACL 继承自存放位置的父目录。源对象的 `file-owner` 等元数据不会反映到所有者和 ACL，`reapply.sh` 用于 NFS（在 NTFS 的卷上执行时的行为没有测量）。步骤和测量的结果，在[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)中 | 数据所有者和存储管理员。`ArchiveBucketName`（使用不同的存储桶）、Access Point 的策略（重新生成） |
 
 #### 组 8：ONTAP REST 与 Fargate 共用的网络（可选）
 
@@ -332,7 +332,7 @@ aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
 
 - `AccessPointAlias`：网络源用 `aws s3control get-access-point --account-id <12 位> --name <名称> --query NetworkOrigin` 确认。VPC 源的 Access Point 会拒绝不经过该 VPC 的 VPC 终端节点的请求，所以在 VPC 之外运行的函数无法通过（[Configuring network access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/configuring-network-access-for-s3-access-points.html)，2026-12-08 查阅）。文件系统用户在创建之后不能更改。选择方法见 [Access Point 的文件系统用户](#access-point-的文件系统用户)
 - `ExcludePatterns`：只写 1 个，会使 VM 磁盘映像和数据库文件的保护失效。添加时，要接在 `template.yaml` 中默认清单的全部内容之后书写，或者使用启动时的输入 `excludePatterns`（只能追加）。分隔符是逗号，不能写含有逗号的名称
-- `ApprovalValidityHours`：导入会在还原完成时再次确认批准。还原的等待很长时，批准会过期，该文件不会被复制（`NOT_APPROVED`，理由 `APPROVAL_EXPIRED`）。AWS 的记载是 S3 Glacier Deep Archive 的 `Bulk` 在 48 小时以内，`Standard` 在 12 小时以内（[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查阅）。导入的 `tier` 默认为 `Bulk`，因此要把 `ApprovalValidityHours` 设为比 48 更长的值（例如 72），或者把导入的 `tier` 设为 `Standard`。AWS 的记载是通常的耗时（`Bulk` 通常在 48 小时以内，`Standard` 通常在 12 小时以内），并不是上限的保证。该值是同时用于归档删除有效期的共用参数，所以调高之后，批准之后停止执行的情况下，已批准的条目保持有效的时间也会变长。被拒绝的条目会保留在结果 JSON 的 `approvalExpired` 和台账的 `notCopiedReason=APPROVAL_EXPIRED` 中。还原的费用已经付出，所以要调高 `ApprovalValidityHours`，重新进行导入。S3 Glacier Flexible Retrieval 的 `Standard`，以 `MapConcurrency=5`、`RestorePollMinutes=30` 导入 5 个 256 KiB 的对象时，从还原请求到完成为 3 小时 1 分〜3 小时 11 分（2026-12-09，ap-northeast-1，2 个堆栈各 1 次。AWS 的记载是 3〜5 小时。[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查阅）。执行发现完成的是每 30 分钟的确认，最长在还原完成之后 28 分 34 秒。从批准到执行结束为 3 小时 30 分 26 秒，`ApprovalValidityHours=1` 时 5/5 为 `APPROVAL_EXPIRED`，24 时 5/5 为 `INGEST_VERIFIED`。还原的费用，在过期时也已经付出。以 `Standard` 以下的取回方式导入时，请把 `ApprovalValidityHours` 设为比还原所需时间加上 `RestorePollMinutes` 的延迟更长的时间。`MapConcurrency=1` 的 5 个文件的串行没有测量（理由：时间）。该值的依据是 1 个环境的观测，不是一般规律
+- `ApprovalValidityHours`：导入会在还原完成时再次确认批准。还原的等待很长时，批准会过期，该文件不会被复制（`NOT_APPROVED`，理由 `APPROVAL_EXPIRED`）。AWS 的记载是 S3 Glacier Deep Archive 的 `Bulk` 在 48 小时以内，`Standard` 在 12 小时以内（[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查阅）。导入的 `tier` 默认为 `Bulk`，因此要把 `ApprovalValidityHours` 设为比 48 更长的值（例如 72），或者把导入的 `tier` 设为 `Standard`。AWS 的记载是通常的耗时（`Bulk` 通常在 48 小时以内，`Standard` 通常在 12 小时以内），并不是上限的保证。该值是同时用于归档删除有效期的共用参数，所以调高之后，批准之后停止执行的情况下，已批准的条目保持有效的时间也会变长。被拒绝的条目会保留在结果 JSON 的 `approvalExpired` 和台账的 `notCopiedReason=APPROVAL_EXPIRED` 中。还原的费用已经付出，所以要调高 `ApprovalValidityHours`，重新进行导入。S3 Glacier Flexible Retrieval 的 `Standard`，以 `MapConcurrency=5`、`RestorePollMinutes=30` 导入 5 个 256 KiB 的对象时，从还原请求到完成为 3 小时 1 分〜3 小时 11 分（2026-12-09，ap-northeast-1，2 个堆栈各 1 次。AWS 的记载是 3〜5 小时。[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查阅）。执行发现完成的是每 30 分钟的确认，最长在还原完成之后 28 分 34 秒。从批准到执行结束为 3 小时 30 分 26 秒，`ApprovalValidityHours=1` 时 5/5 为 `APPROVAL_EXPIRED`，24 时 5/5 为 `INGEST_VERIFIED`。还原的费用，在过期时也已经付出。以 `Standard` 以下的取回方式导入时，请把 `ApprovalValidityHours` 设为比还原所需时间加上 `RestorePollMinutes` 的延迟更长的时间。`MapConcurrency=1` 的 5 个文件的串行，合计耗时 17 小时 31 分 14 秒，在 `ApprovalValidityHours=24` 之内，结果为 5/5 `INGEST_VERIFIED`。S3 Glacier Deep Archive、`MapConcurrency=5`、`ApprovalValidityHours=72` 时，`Standard` 耗时 8 小时 30 分 35 秒，`Bulk` 耗时 36 小时 31 分 36 秒，均为 5/5 `INGEST_VERIFIED`（2026-12-10，各 1 次。[追加确认的结果](#追加确认的结果)）。该值的依据是 1 个环境的观测，不是一般规律
 - `MapConcurrency`：在 128 MBps 的文件系统上处理 4 个 2 GiB 的文件，同时从另一个 NFS 客户端对同一个卷读取 4 KiB，其延迟在 `MapConcurrency=4` 时为 p99 554 ms，在 1 时为 p99 2.7 ms（各 1 次）。256 KiB 的文件很多时，设为 10 使整体耗时从 69 分钟缩短到 7 分钟。达到账户的 Lambda 并发执行数上限时，会对 `Lambda.TooManyRequestsException` 最多重试 3 次，用尽重试的条目变为 `FAILED`。导入时等待 S3 Glacier 的还原的话，`MapConcurrency=1` 会逐个文件依次等待，所以整体耗时约为还原时间乘以文件数。`MapConcurrency=4` 时，4 个还原请求在 0.2 秒内发出，第 5 个文件等待空出的名额（2026-12-08，S3 Glacier Flexible Retrieval 的 `Standard`，1 次）
 - `RestorePollMinutes`：实测的等待时间（均为 1 次）是，S3 Glacier Flexible Retrieval 的 `Standard` 第 1 个为 3 小时 10 分钟，`Bulk` 为 5 小时 28 分钟，S3 Glacier Deep Archive 的 `Standard` 约为 8 小时 21 分钟。AWS 的记载是，S3 Glacier Flexible Retrieval 的 `Expedited` 为 1〜5 分钟，`Standard` 为 3〜5 小时，`Bulk` 为 5〜12 小时，S3 Glacier Deep Archive 的 `Standard` 在 12 小时以内，`Bulk` 在 48 小时以内（[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-08 查阅）
 - `SubnetIds`：即使把 Lambda 连接到公有子网，也无法访问互联网（[Enable internet access for VPC-connected Lambda functions](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc-internet.html)，2026-12-08 查阅）。如果为了 Fargate 而选择公有子网（`FargateAssignPublicIp=ENABLED`），同一子网中的 ONTAP REST 函数就无法到达 Secrets Manager 和 S3。这是因为连接到公有子网的 Lambda 的 ENI 不会分配公有 IP
@@ -409,6 +409,7 @@ Access Point 的文件系统用户在创建之后不能更改。需要重新选�
 | UNIX root | 可以读取、复制、删除所有者为 1234:5678、模式为 640 的文件 | 不会发生基于所有者和模式的拒绝。权限的边界只剩 AWS 一侧（IAM 和 Access Point 的策略） |
 | 非 root 的 UNIX 用户（`pcuser`、uid 65534，测量 1 次） | 自己所拥有的目录中的文件被删除了。在 root 所有的 755 目录中，副本创建成功，但 `DeleteObject` 为 `AccessDenied`，条目停留在 `DELETING`，结果为 `COMPLETED_WITH_ERRORS`，文件保留了下来 | 请选择可以写入对象目录的用户。无法删除的文件会保留 |
 | LDAP 的 UNIX 用户（UNIX 样式。用 LDAP 和 ns-switch 解析名称） | 用 `ldapuser1` 和 `ldapuser2`，创建分别为 3/3 和 1/1 `AVAILABLE`。导入的文件的所有者，是 LDAP 的 `uidNumber` 和主组的 `gidNumber`（NFSv3 中为 20001:20100 和 20002:20200） | 需要 SVM 的 LDAP 配置，以及 ns-switch 的 `passwd` 和 `group`。无法解析时，约 40 秒之后为 `FAILED`。即使停止 LDAP，已解析的用户的数据操作也持续了 32 分 25 秒。步骤见 [LDAP 的 UNIX 用户作为 Access Point 文件系统用户的步骤](#ldap-的-unix-用户作为-access-point-文件系统用户的步骤) |
+| 把加入 AD 的域用户的名称用作 `UnixUser`（UNIX 样式） | 除非 SVM 中有同名的 UNIX 用户，否则创建以 `FAILED` 结束（`Failed to lookup the provided user in ONTAP.`），`AVDGOVK\authorized` 的形式和仅用户名的形式都一样。向 SVM 的 files 中添加 UNIX 用户后变为 `AVAILABLE`。`win_unix` 的名称映射没有被参照（2026-12-10，`FAILED` 7 次，`AVAILABLE` 2 次） | 请先在 SVM 的 files 或 LDAP 中创建 UNIX 用户，并决定 uid 和 gid。需要与 AD 的 SID 对应时，请使用 NTFS 样式的卷和 WINDOWS 类型的 Access Point。判断方法见[在已加入 AD 的 SVM 上导入的决定事项](#在已加入-ad-的-svm-上导入的决定事项) |
 | Windows 用户（NTFS 样式。未加入 AD 的 CIFS 服务器的本地用户，以及加入 AD 的 SVM 的域用户） | 3 个文件的归档、删除和 `Expedited` 的恢复都通过了 | 加入 AD 的 SVM 需要能够到达域控制器（[部署与运维的前提条件](#部署与运维的前提条件)的 8）。NTFS 的所有者和 ACL 不会恢复（[属性的重新设置](#属性的重新设置)）。导入时，事先在存放位置的父目录上设置 ACL，并包含 Access Point 的用户（[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)） |
 
 ### 网络的前提
@@ -617,7 +618,7 @@ Iceberg、Delta、Hive 格式的表的数据文件、使用中的数据库文件
 
 导入的条目不会与归档的条目混在一起。条目带有 `direction: INGEST`，状态名（`INGEST_LISTED`、`INGEST_APPROVED`、`INGESTED`、`INGEST_VERIFIED`、`INGEST_MISMATCH`、`EXISTS`）不重叠，也不会变为 `APPROVED`，所以 `delete` 函数不会选择它们。为慎重起见，`delete` 函数会以 `NOT_APPROVED` 拒绝 `direction` 为 `INGEST` 的条目，恢复的选择也会把它们排除。
 
-导入中使用 S3 Glacier 的 `Standard` 以下的取回方式时，要决定还原的等待与批准有效期的关系。S3 Glacier Flexible Retrieval 的 `Standard`，以 `MapConcurrency=5`、`RestorePollMinutes=30` 导入 5 个 256 KiB 的对象时，5 个还原请求在 2 秒之内发出，从请求到还原完成为 3 小时 1 分〜3 小时 11 分（2026-12-09，ap-northeast-1，2 个堆栈各 1 次。AWS 的记载是 3〜5 小时）。执行发现完成的是每 30 分钟的确认，因此是在还原结束之后最长 28 分 34 秒。从批准到执行结束，为 3 小时 30 分 26 秒。以 `ApprovalValidityHours=1` 导入同样的 5 个文件，5/5 为 `APPROVAL_EXPIRED` 而没有复制（`COMPLETED_WITH_ERRORS`），24 时 5/5 为 `INGEST_VERIFIED`（`COMPLETED`）。为 1 时，即使还原已经完成，再次确认是在批准的 3 小时 30 分之后，超过了有效期。还原的费用，在过期时也已经付出。`ApprovalValidityHours` 要设为比还原所需时间加上 `RestorePollMinutes` 的延迟（发现完成之前的最长时间）更长的时间。`MapConcurrency=1` 时，下一个文件的还原请求，在前一个文件的执行结束之后才发出，因此等待会按文件数累积。这个串行的 5 个文件没有测量（理由：时间）。这个值是 1 个环境、每个设置 1 次的观测，不是一般规律。`Expedited` 的还原之后的复制走通了（2026-12-08，1 次）。
+导入中使用 S3 Glacier 的 `Standard` 以下的取回方式时，要决定还原的等待与批准有效期的关系。S3 Glacier Flexible Retrieval 的 `Standard`，以 `MapConcurrency=5`、`RestorePollMinutes=30` 导入 5 个 256 KiB 的对象时，5 个还原请求在 2 秒之内发出，从请求到还原完成为 3 小时 1 分〜3 小时 11 分（2026-12-09，ap-northeast-1，2 个堆栈各 1 次。AWS 的记载是 3〜5 小时）。执行发现完成的是每 30 分钟的确认，因此是在还原结束之后最长 28 分 34 秒。从批准到执行结束，为 3 小时 30 分 26 秒。以 `ApprovalValidityHours=1` 导入同样的 5 个文件，5/5 为 `APPROVAL_EXPIRED` 而没有复制（`COMPLETED_WITH_ERRORS`），24 时 5/5 为 `INGEST_VERIFIED`（`COMPLETED`）。为 1 时，即使还原已经完成，再次确认是在批准的 3 小时 30 分之后，超过了有效期。还原的费用，在过期时也已经付出。`ApprovalValidityHours` 要设为比还原所需时间加上 `RestorePollMinutes` 的延迟（发现完成之前的最长时间）更长的时间。`MapConcurrency=1` 时，下一个文件的还原请求，在前一个文件的执行结束之后才发出，因此等待会按文件数累积。S3 Glacier Flexible Retrieval 的 `Standard`、`MapConcurrency=1`、`ApprovalValidityHours=24` 时，5 个文件的串行合计耗时 17 小时 31 分 14 秒（2026-12-10，1 次）。子执行逐个运行，每个约 3 小时 30 分，与 5 × 3.5 小时 = 17 小时 30 分一致。S3 Glacier Deep Archive、`MapConcurrency=5`、`ApprovalValidityHours=72` 时，`Standard` 耗时 8 小时 30 分 35 秒，`Bulk` 耗时 36 小时 31 分 36 秒，均为 5/5 `INGEST_VERIFIED`（各 1 次。`Standard` 的还原在请求之后 8 小时 10 分〜8 小时 25 分完成，`Bulk` 在 36 小时 1 分〜36 小时 31 分完成，都在 AWS 记载的 12 小时和 48 小时之内）。估算公式是（文件数 ÷ `MapConcurrency`，向上取整）×（还原所需时间 + `RestorePollMinutes`）。这些值是 1 个环境、每个设置 1 次的观测，不是一般规律。`Expedited` 的还原之后的复制走通了（2026-12-08，1 次）。
 
 源对象带有 POSIX 元数据（`file-owner`、`file-group`、`file-permissions`、`file-mtime`。[Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files-posix-permissions.html) 和 [FSx for Lustre](https://docs.aws.amazon.com/fsx/latest/LustreGuide/posix-metadata-support.html) 的指南中的格式）时，会对 `INGEST_VERIFIED` 的文件写入与恢复相同形式的 `manifests/<runId>-reapply.sh`。用法与“属性的重新设置”相同。模式只使用低 9 位，不继承 setuid 等。没有元数据时，所有者是 Access Point 的文件系统用户（在这个环境中为 0:1，模式 644，修改时间为复制的时刻）。
 
@@ -633,6 +634,8 @@ aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
 | 仅此一次，1,000 个以下，希望留下批准和核对 | 本模式的导入 | 一个堆栈只能有一个源存储桶。键已存在时以 `EXISTS` 保留，不覆盖。即使源对象更新，第 2 次以后的执行也不会反映（不用于持续同步）。1,000 个文件的执行耗时，对于 1 KiB 的对象 1,000 个（S3 Standard，`ApprovalSigning=true`，包含批准的等待 13 秒），`MapConcurrency=1` 为 37 分 46 秒，4 为 10 分 7 秒（2026-12-08，各 1 次。向 NTFS 样式的卷（工作组的 CIFS 服务器、WINDOWS 的 Access Point、父目录上有明确的 ACL），以 `MapConcurrency=4` 导入同样的 1 KiB 的对象 1,000 个，用了 10 分 2 秒（2026-12-09，1 次）。因为与 UNIX 的测量是不同的文件系统，所以不解读为速度的差异。其他对象大小和包含还原的情况没有测量。归档一侧，256 KiB 的文件 1,000 个，`MapConcurrency=1` 为 69 分 10 秒） |
 | 想对导入的文件应用 NTFS 的 ACL 和 ONTAP 的审计（NTFS 样式的卷） | 本模式的导入。事先在存放位置的父目录上设置 ACL | 不会继承源对象的权限和元数据。步骤和测量的结果，在[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)中 |
 | 想让导入的文件的所有者成为 LDAP 的 UNIX 用户，并用 NFSv4 的审计 ACE 进行审计（UNIX 样式的卷）。想让调用方成为 OIDC 的身份 | 本模式的导入。把 Access Point 的文件系统用户设为 LDAP 的名称，调用方用 IAM 的角色收窄 | 需要 LDAP 和 ns-switch 的设置。调用方的身份，不会出现在文件的所有者中，也不会出现在 ONTAP 的审计中。步骤和测量的结果，在[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)的 LDAP、OIDC、NFSv4 的小节中 |
+| 想从 S3 Glacier 导入并等待还原（S3 Glacier Deep Archive、S3 Glacier Flexible Retrieval） | 本模式的导入。把批准有效期设为比还原等待的估算更长 | 还原的等待包含在批准有效期中。`MapConcurrency=1` 时，等待会按文件数累积。实测值和估算公式见[导入](#导入)和[追加确认的结果](#追加确认的结果) |
+| 源存储桶以 SSE-KMS 加密 | 本模式的导入。部署之后，把该密钥的 `kms:Decrypt` 同时添加到 `IngestFunctionRole` 和 `IngestStateMachineRole` | 模板不会添加 `kms:Decrypt`。没有它，所有文件都在 `HashSource` 阶段失败，只添加到 `IngestFunctionRole` 时，失败只会转移到 `IngestCopy` 阶段（2026-12-10，各 3 个文件。[追加确认的结果](#追加确认的结果)） |
 | 需要持续同步、超过 1,000 个的迁移，或者完整继承元数据（包括 ACL） | 用于迁移和复制的 AWS 服务，或者 ONTAP 的功能 | 请在各自的文档中，确认对 FSx for ONTAP 的 S3 Access Points 的支持情况和可继承的元数据后再选择 |
 | 手工操作即可的少量文件 | 用 `aws s3 cp` 等直接复制 | 核对和批准的记录要自己保留 |
 
@@ -839,15 +842,14 @@ UNIX 安全样式的卷的 Access Point，以名称接收文件系统用户（UN
 | 导入的文件的所有者（NFSv3） | uid 是 LDAP 的 `uidNumber`，gid 是 LDAP 的 `gidNumber`（用户的主组），模式 644。`ldapuser1` 为 20001:20100，`ldapuser2` 为 20002:20200。`CopyObject` 和 `PutObject` 相同（每个 Access Point 各 3 次）。组的 `memberUid` 不会被使用 |
 | 同一个文件的所有者（NFSv4.1） | LDAP 的用户和本地的 UNIX 用户（对照）都是 uid 65534、gid 65534（`nobody`）。在 NFSv3 中可以读取到数值。设置了 ID 域映射的情况没有测量 |
 | 模式 640 的文件的读取（所有者 20001，组 20100） | uid 20001、gid 20100（所有者和组一致的一侧）用 NFSv3 可以读取 3/3。uid 20002、gid 20200 为 3/3 `Permission denied`。NFSv4.1 也相同（各 1 次）。在 S3 中，`ldapuser1` 的 Access Point 的 `GetObject` 为 3/3 成功，`ldapuser2` 的 Access Point 为 3/3 `AccessDenied` |
-| LDAP 服务器的停止（停止 `slapd`，关闭端口 389） | 已解析的用户的 Access Point 保持 `AVAILABLE`，`CopyObject` 和 `PutObject` 持续成功。`ttl=P1D` 时 5 分 8 秒内 28/28，`ttl=PT1M` 时 32 分 25 秒内 96/96。停止期间，用已解析的名称创建 Access Point 为 `AVAILABLE`（3/3），用一次也没有解析过的名称为 `FAILED`（1/1） |
-| LDAP 的 `uidNumber` 的更改 | 不会反映。现有 Access Point 的 3 次 `PutObject`，以及约 4 分钟之后用 `ttl=PT1M` 创建的新的 Access Point，都创建了更改之前的 uid 的文件 |
+| LDAP 服务器的停止（停止 `slapd`，关闭端口 389） | 已解析的用户的 Access Point 保持 `AVAILABLE`，`CopyObject` 和 `PutObject` 持续成功。`ttl=P1D` 时 5 分 8 秒内 28/28，`ttl=PT1M` 时 32 分 25 秒内 96/96。停止期间，用已解析的名称创建 Access Point 为 `AVAILABLE`（3/3），用一次也没有解析过的名称为 `FAILED`（1/1）。在 6 小时 0 分 7 秒的停止（`ttl=PT1M`，1 次）中，对现有 6 个 Access Point 的 `CopyObject` 150/150 成功，没有出现 `MISCONFIGURED`。停止期间的创建中，已解析的 `ldapuser1` 为 3/3 `AVAILABLE`，一次也没有解析过的 `ldapuser9` 为 3/3 `FAILED` |
+| LDAP 的 `uidNumber` 的更改 | 不会反映。通过现有 Access Point、通过新的 Access Point、通过清除 ONTAP 的 `unix-user` 缓存之后创建的 Access Point 的 `PutObject`，在默认的 `ttl`（`P1D`）和 `PT1M` 下，都创建了旧 uid 的文件（各 3/3）。删除该用户名的所有 Access Point 再重新创建，得到了新的 uid（1/1）。只删除最初的 1 个而保留其他的，得到的是旧 uid（1/1） |
 
 根据这个结果，以下面几点为前提。
 
 - 用户以名称传递。把数值的 UID 传给名称栏时的处理，在确认的范围内的文档（API 参考和用户指南）中没有找到，在实际环境中 3/3 为 `FAILED`。
-- 已解析的 UID 和 GID，并没有在每个请求时去查询 LDAP。停止 LDAP 之后数据操作仍然继续，`uidNumber` 的更改也没有反映，因此可以认为已解析的值保留在 ONTAP 的某处。保留在哪一层，`ttl` 的更改作用在哪里，没有确认。
-- 有更改 `uidNumber` 的运维时，要先用文件的所有者确认更改已经反映到 Access Point，再使用。让它反映的手段（删除缓存、重新创建 Access Point），没有测量（理由：`fsxadmin` 的 REST 中没有找到对应的 API，也没有使用 ONTAP 的 CLI）。
-- 停止较长时间时的行为没有测量。在 32 分 25 秒的停止中，Access Point 没有变为 `MISCONFIGURED`。
+- 已解析的 UID 和 GID，并没有在每个请求时去查询 LDAP。观测：更改 LDAP 的 `uidNumber` 之后，现有的 Access Point 和清除缓存之后创建的新 Access Point，都保持旧 uid（各 3/3）。ONTAP 自身的 LDAP 查询（相当于 `getpwbyname`）返回了新的 uid。规格的记载：`unix-user` 缓存的默认 `ttl` 为 24 小时，删除 `user-by-name` 即可清除（[settings modify](https://docs.netapp.com/us-en/ontap-cli/vserver-services-name-service-cache-unix-user-settings-modify.html)，2026-12-09 确认）。AWS 的页面没有写 uid 是在创建时决定，还是在每个请求时决定（没有找到记载。2026-12-10 确认，查阅的页面：Troubleshooting S3 access point issues 和 OntapFileSystemIdentity）。判断：保留旧 uid 的层在 `unix-user` 缓存之外，其名称不明。假设是“只要同一用户名的 Access Point 还剩 1 个，就使用最初解析的 uid”。这来自各 1 次的观测，机制没有确认。下一步：更改 `uidNumber` 时，删除该用户的所有 Access Point 再重新创建，然后同时确认 `ls -ln`（实际的文件）和 `vserver services access-check authentication show-creds -node <node> -vserver <SVM> -unix-user-name <name> -show-partial-unix-creds true`（ONTAP 的解析）。不要写成清除缓存或缩短 `ttl` 就能反映。详情见 [Adoption Playbook 的备忘](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md)
+- 比 6 小时更长的停止的行为没有测量。在 6 小时 0 分 7 秒的停止（`ttl=PT1M`，1 次）中，现有的 Access Point 也没有变为 `MISCONFIGURED`。定期读取 `aws fsx describe-s3-access-point-attachments` 的 `Lifecycle` 和 `LifecycleTransitionReason`。
 
 #### LDAP 的 Access Point 变为 FAILED 时的判断方法
 
@@ -855,9 +857,56 @@ UNIX 安全样式的卷的 Access Point，以名称接收文件系统用户（UN
 |---|---|---|
 | 创建约 40 秒之后 `Lifecycle=FAILED`，`LifecycleTransitionReason.Message` 为 `Failed to lookup the provided user in ONTAP.` | LDAP 设置之前、LDAP 和本地都没有的名称、数值的 UID、从 ns-switch 中去掉 `ldap` 的状态，共 10 次，全部是这种形式 | 按顺序确认。(1) 名称是否存在于 LDAP（`ldapsearch`）。(2) 读取 SVM 的 LDAP 配置（步骤 1 的回读）。(3) ns-switch 的 `passwd` 和 `group` 两者中是否都有 `ldap`。(4) 是否以字符串传递名称。修正之后，用 `aws fsx detach-and-delete-s3-access-point --name <名称>` 删除 `FAILED` 的 Access Point 并重新创建（`FAILED` 的会保留在列表中） |
 | `LifecycleTransitionReason` 的 `OntapError` 为空 | `FAILED` 的所有情况下都为空，只有 `Message` 中有内容 | API 参考中有的 `OntapError` 一栏，在这种失败中是空的。请读取 `Message` |
-| 想在 ONTAP 中确认名称解析，但 `show-creds` 为 `405 invalid operation` | `private/cli/vserver/services/access-check/authentication/show-creds` 为 `405`，`cluster/nodes` 为 0 条（`fsxadmin` 的 REST，1 次） | 用 REST 无法确认。用 Access Point 的创建成败来确认 |
+| 想在 ONTAP 中确认名称解析，但 `show-creds` 为 `405 invalid operation` | `private/cli/vserver/services/access-check/authentication/show-creds` 为 `405`，`cluster/nodes` 为 0 条（`fsxadmin` 的 REST，1 次） | 第一次调用返回了 `405`，因此无法用 REST 确认。2026-12-10 的测量中，带 `-node`、`-vserver`、`-unix-user-name` 的 `show-creds` 通过 REST 的私有 CLI 返回了 `200`（各 1 次。是否是调用形式的差异造成的，没有确认）。Access Point 的创建成败也能作为判断依据 |
 | 刚把 ns-switch 恢复为 `files,ldap` 之后 | 70 秒之后的创建为 3/3 `AVAILABLE` | 恢复之后，不用等待就可以创建 |
 | LDAP 停止期间的创建 | 已解析的名称为 `AVAILABLE`（3/3），一次也没有解析过的名称为 `FAILED`（1/1） | 恢复 LDAP 之后再创建 |
+
+#### LDAP 的 TLS 设置与确认
+这是在 ONTAP 与 LDAP 服务器之间使用 TLS 时的判断依据。汇总了 2026-12-10 的测量（ONTAP 9.19.1P4D3，ap-northeast-1，第 1 代 `SINGLE_AZ_1`，1 台 OpenLDAP 2.6.10 服务器，自签名的 CA，每种情形 3 次，对 LDAP 的匿名读取）。各情形的服务器日志和设置，在 [Adoption Playbook 的备忘](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md)中。
+
+| 情形 | ONTAP 的 LDAP 设置与服务器证书 | Access Point 的创建（3 次） |
+|---|---|---|
+| 明文（对照） | 端口 389，不使用 TLS | 3/3 `AVAILABLE` |
+| STARTTLS | 端口 389。服务器的 CA 已安装到 SVM，证书的 SAN 含有服务器的 IP | 3/3 `AVAILABLE`（服务器日志中有 `STARTTLS` 和 `TLS established`） |
+| LDAPS | 端口 636（`ldaps_enabled`），证书相同 | 3/3 `AVAILABLE` |
+| 由未安装到 SVM 的 CA 签名的证书（STARTTLS 和 LDAPS 各 3 次） | 与上面相同的设置 | 6/6 `FAILED` |
+| 证书的 CN 和 SAN 与服务器的 IP 不一致（STARTTLS 和 LDAPS 各 3 次） | 与上面相同的设置 | 6/6 `FAILED` |
+| 服务器没有 TLS（STARTTLS） | `slapd` 以 `Protocol error (2)` 回应 STARTTLS | 3/3 `FAILED` |
+
+- 观测：无论原因如何，`FAILED` 的消息都是 `Failed to lookup the provided user in ONTAP`（15/15）。原因在 ONTAP 的 LDAP 状态（`GET /api/name-services/ldap/{svm.uuid}?fields=status`）中：CA 不一致时显示 `certificate verify failed (unable to get local issuer certificate)`，地址不一致时显示 `hostname (<IP>) does not match CN`。ONTAP 在 `PATCH` LDAP 配置时会核对连接，对无效的证书以 `400`（`Certificate verification failed`）拒绝。指定 `skip_config_validation=true` 时配置被接受，状态变为 `down`。ONTAP 没有在证书无效时回退到明文。为 STARTTLS 设置端口 636 的 `PATCH`，以 `400`（`Cannot use port "636" when "ldaps_enabled" is "false"`）被拒绝
+- 规格的记载：STARTTLS 需要安装 LDAP 服务器的自签名根 CA 证书，端口保持默认的 389（[Create an LDAP client configuration](https://docs.netapp.com/us-en/ontap/nfs-config/create-ldap-client-config-task.html)，2026-12-10 确认）。REST 的字段见 [name-services/ldap](https://docs.netapp.com/us-en/ontap-restapi/name-services_ldap_endpoint_overview.html)（2026-12-10 确认）。LDAPS 步骤的页面没有阅读
+- 判断：能说的是：把自签名的 CA 安装到 SVM，服务器证书由该 CA 签名，并且服务器地址与 CN 或 SAN 一致时，STARTTLS 和 LDAPS 都能工作。CA 不一致、地址不一致、服务器没有 TLS 时，Access Point 无法创建。不能说的是：证书过期（理由：技术上困难。OpenSSL 3.0 的 `x509 -req` 无法创建过去日期的过期证书）、多台 LDAP 服务器、LDAPS 步骤的规格（理由：时间）
+- 下一步：`servers` 中是 IP 地址时，在证书的 SAN 中放入同一个 IP。更改 LDAP 配置之后，创建 Access Point 之前，读取 `GET /api/name-services/ldap/{svm.uuid}?fields=status`，确认状态没有停留在 `down`。STARTTLS 不要更改端口
+
+#### 在已加入 AD 的 SVM 上导入的决定事项
+这是 2026-12-09〜2026-12-10（UTC）的测量：ONTAP 9.19.1P4D3，ap-northeast-1，第 1 代 `SINGLE_AZ_1`（1,024 GiB，128 MBps），加入 AWS Managed Microsoft AD 的 SVM（启用 NFS v4.1 和审计），以 `MapConcurrency=4` 和 `ApprovalSigning` 导入。详情见 [Adoption Playbook 的备忘](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md)。
+
+- 所有者、ACL 与审计（NTFS 样式的卷，WINDOWS 类型的 Access Point）：导入 5 个文件的运行执行了 3 次，3/3 以 `INGEST_VERIFIED` 结束。导入的全部 15 个文件，所有者都是 Access Point 的域用户，ACL 继承自父目录。SMB 的允许与拒绝，9 项确认全部与期望一致（与导入用户相同的 `authorized` 被允许，`denied` 和不在 Administrators 中的 `Admin` 被拒绝）。ONTAP 的审计记录了 `Source=HTTP` 的 4656 和 4663，主体只有 SID（`SubjectUserName` 为 `Not Present`）
+- 把 AD 域用户的名称用作 UNIX 类型 Access Point 的用户
+  - 观测：用 `AVDGOVK\authorized` 和 `authorized`，即使有 `win_unix` 的映射，创建也以 `FAILED` 结束。向 SVM 的 files 中添加同名的 UNIX 用户之后变为 `AVAILABLE`，ONTAP REST 显示所有者为 uid 21001、gid 1000、模式 644（4 个文件中各有 2 个相同）
+  - 规格的记载：`UnixUser` 必须能通过 ONTAP 的 ns-switch 的 passwd 和 group（files、ldap）解析为 uid 和 gid。没有提到名称映射（[Troubleshooting S3 access point issues](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/troubleshooting-access-points-for-fsxn.html)，2026-12-10 确认；查阅的页面：同一页面、`create-access-points.html`、`s3-ap-manage-access-fsxn.html`）
+  - 判断：`UnixUser` 只通过 passwd 和 group 解析，不使用 `win_unix`。要把 AD 用户用于 UNIX 类型的 Access Point，SVM 的 files 或 LDAP 中需要有 UNIX 用户。次数为：`AVDGOVK\authorized` 和 `authorized` 各 1 次，`denied` 3 次，添加 UNIX 用户之后创建的 Access Point 1 个
+  - 下一步：UNIX 样式的卷的 Access Point，先用 `vserver services name-service unix-user create`（或 LDAP）决定 uid 和 gid，再创建。需要与 AD 的 SID 对应时，请使用 NTFS 样式的卷和 WINDOWS 类型的 Access Point
+- NFS 客户端把所有者显示为 `65534`
+  - 观测：ONTAP REST 返回了 uid 20001（对照）和 21001，但 NFSv4 的客户端对对照显示 `65534 65534`，对 `authorized` 显示 `21001 65534`。客户端上没有同名的用户或组
+  - 规格的记载：ONTAP 以名称传递 NFSv4 的所有者，ID 域是 NIS 域，没有时为 DNS 域（[Specify the user ID domain for NFSv4](https://docs.netapp.com/us-en/ontap/nfs-admin/specify-user-id-domain-nfsv4-task.html)，2026-12-10 确认）
+  - 判断：显示上的差异，推测是因为客户端解析 NFSv4 名称失败（推测）。ONTAP 中的值是正确的所有者。但是，`idmapd.conf` 的 `Domain` 没有设置，也没有确认域是否一致
+  - 下一步：通过 ONTAP REST 或 `sec=sys` 的 NFSv3 比较 uid。要让 NFSv4 的名称一致，请在客户端上创建同名的用户和组
+- 使用 Kerberos NFS（`krb5`、`krb5i`、`krb5p`）时，销毁票据之后挂载仍然保持可用
+  - 观测：对于导入的文件，`authorized` 在 3 种模式下都能读取、列出和创建，`denied` 在 `krb5` 下创建时得到 `Permission denied`（3/3）。没有票据的新挂载，即使是 `authorized` 也得到 `Permission denied`（3/3）。执行 `kdestroy` 并保持挂载时，读取和创建仍然成功（3 次）。导入（`Source=HTTP`）不伴随 Kerberos 登录（4624）。NFSv4 的 Kerberos 登录没有出现在审计中
+  - 规格的记载：RPCSEC_GSS 的安全上下文是双方共有的状态，用凭据建立（[rpc.gssd(8)](https://man7.org/linux/man-pages/man8/rpc.gssd.8.html)，2026-12-10 确认）。手册页没有说明上下文的有效期与删除票据的关系
+  - 判断：认为已建立的上下文被继续使用（没有确认，也没有等到上下文过期）。票据过期或被删除，不一定会让正在使用的挂载停止访问
+  - 下一步：要切断访问，请卸载。等待票据的有效期（默认 10 小时）经过的情形没有测量（理由：时间）
+- 以 `sec=sys` 通过 NFS 挂载 NTFS 样式的卷时，可能出现 `access denied by server`
+  - 观测：`sec=sys` 的挂载失败了 2 次，第 3 次成功。期间依次更改了导出策略规则、NFS 的凭据缓存、root 的 `unix_win` 映射（`root` 到机器账户）
+  - 规格的记载：NFS Kerberos 的要求页面（2026-12-10 确认）没有写 NTFS 样式的卷需要从 UNIX 用户到 Windows 用户的映射
+  - 判断：原因是 root 的 `unix_win`、导出策略规则、缓存中的某一个，因为同时更改了 3 个条件，没有能分开。认为是 root 的 `unix_win`（没有确认）
+  - 下一步：通过 NFS 使用 NTFS 样式的卷时，先为 root 和各 UNIX 用户创建 `unix_win` 映射。要分开原因，只删除 root 的 `unix_win`，测量 3 次挂载是否再次失败（这次测量中没有做）
+- 关闭继承的父目录之下的 1,000 个文件
+  - 观测：在用 `icacls /inheritance:r` 关闭了继承的父目录（只有 `authorized`、`GrpA`、Administrators、SYSTEM）之下，导入了 1,000 个 1 KiB 的对象。4 次运行全部为 1,000/1,000 `INGEST_VERIFIED`，所有文件的 ACL 只有这 4 个主体，没有 Everyone（继承卷默认值的对照父目录下，1,000 个文件全都有 Everyone 完全控制）。耗时：2 次单独运行分别为 705.5 秒和 669.0 秒，与其他运行同时启动的 3 次分别为 642.5 秒、1,027.1 秒和 637.4 秒（对照父目录）。Lambda 的失败和限流为 0
+  - 规格的记载：导入的并发是 `MapConcurrency`（这里为 4）。AWS 的公开文档没有保证每个文件的耗时（查阅的页面：只有本模式的 README，没有查阅 AWS 的文档）
+  - 判断：3 个并发运行中，只有 1,027.1 秒的一次较慢，原因没有确认。不要把 1 次的耗时一般化
+  - 下一步：时间的估算以单独运行为依据（`MapConcurrency=4` 下 1,000 个文件为 669〜705 秒），并行运行另行测量
 
 #### 以 OIDC 的身份作为调用方的配置
 
@@ -885,7 +934,7 @@ UNIX 安全样式的卷的 Access Point，以名称接收文件系统用户（UN
    }
    ```
 
-   IAM 的 OIDC 的默认条件键是 `amr`、`aud`、`email`、`oaud`、`sub`（[OIDC federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html)，2026-12-09 确认）。想按组收窄，把 `<ISS>:cognito:groups` 和 `<ISS>:groups` 写入条件时，`create-role` 以 `MalformedPolicyDocument: Conditions must be prefaced by a vendor.` 被拒绝（2 次）。测量中用 `sub` 收窄。在用户池一侧按组区分应用客户端（`aud`）的设计，没有尝试（理由：时间）。
+   IAM 的 OIDC 的默认条件键是 `amr`、`aud`、`email`、`oaud`、`sub`（[OIDC federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html)，2026-12-09 确认）。想按组收窄，把 `<ISS>:cognito:groups` 和 `<ISS>:groups` 写入条件时，`create-role` 以 `MalformedPolicyDocument: Conditions must be prefaced by a vendor.` 被拒绝（2 次）。测量中用 `sub` 收窄。按组收窄的配置（用 Cognito 的 Pre token generation Lambda 把组名放入 `principal_tags`），见“[OIDC 的组过滤、令牌过期与 SAML](#oidc-的组过滤令牌过期与-saml)”。在用户池一侧按应用客户端（`aud`）区分各组的设计，没有测量（理由：范围外）。
 
 3. 在 Access Point 的策略中，点名允许角色，并拒绝其他的。用于管理的角色，放入例外。策略用 `aws s3control put-access-point-policy --account-id <12 位> --name <Access Point 的名称> --policy file://ap-policy.json` 附加。
 
@@ -927,6 +976,31 @@ UNIX 安全样式的卷的 Access Point，以名称接收文件系统用户（UN
 “谁”调用的留在 CloudTrail 中，“以哪个文件的身份”创建的留在 ONTAP 的审计中，因此用键和时间来比对。用于 CloudTrail 记录的 trail，是这次会话没有创建的现有 trail。
 
 也尝试了用 S3 Access Grants 把权限授予 OIDC 的身份的配置。S3 Access Grants 的文档中作为位置列出的，是默认的 `s3://`、存储桶、存储桶中的前缀（[concepts](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-grants-concepts.html)、[locations](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-grants-location.html)，2026-12-09 确认）。FSx for ONTAP 的文档中作为 Access Point 的授权列出的，是调用方的 IAM 策略、Access Point 的策略、VPC 终端节点的策略、SCP、文件系统用户（[Managing access point access](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/s3-ap-manage-access-fsxn.html)，2026-12-09 确认）。实测中，可以创建对通用存储桶的前缀的 grant，`GetDataAccess` 返回了 `s3://<存储桶>/t5/*`（对照）。以 FSx for ONTAP 的 Access Point 为对象的 grant，把别名作为存储桶指定时为 `InvalidAccessGrant`（提示找不到所请求的 S3 存储桶的消息），以 Access Point 的 ARN 的形式为 `InvalidAccessGrant: The specified Access Grant is invalid`，无法创建（各 1 次）。因此，调用方的收窄，用 Access Point 的策略和 IAM 的角色来进行。注册位置的角色的信任策略中，需要 `aws:SourceArn` 和 `aws:SourceAccount` 的条件（添加之前为 `InvalidIamRole`，1 次）。
+
+#### OIDC 的组过滤、令牌过期与 SAML
+这是 2026-12-10 的测量。OIDC 的 IdP 是 Amazon Cognito 的用户池（Essentials，Pre token generation Lambda `V2_0`），SAML 的 IdP 是 EC2 上的 Keycloak 26.8.2（`start-dev`）。Access Point 的用户是 ONTAP 的本地 UNIX 用户（uid 30001，gid 30100）。详情见 Adoption Playbook 的备忘中的 [OIDC](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md) 和 [SAML](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md)。
+
+- 按组过滤（OIDC）
+  - 观测：Lambda 把组名放入了 ID 令牌的 `https://aws.amazon.com/tags` 下的 `principal_tags.group`。对 `oidc-allowed`（属于组 `ingest-writers`）和 `oidc-denied`（不属于任何组），用 3 种过滤方式各尝试 6 次。在信任策略中使用 `aws:RequestTag/group` 时，`oidc-denied` 的担任为 `AccessDenied` 6/6。在角色的身份策略中使用 `aws:PrincipalTag/group`，或者在 Access Point 的策略中对 `aws:PrincipalTag/group` 使用 `Deny` 时，担任成功 6/6，`CopyObject` 为 `AccessDenied` 6/6。`oidc-allowed` 在所有方式下都成功 6/6。信任策略中没有 `sts:TagSession` 时，即使是被允许的用户也得到 `AccessDenied` 6/6（对照）。创建的 42 个文件全部为 uid 30001、gid 30100，OIDC 的 `sub` 和组没有出现在文件的所有者中
+  - 规格的记载：IAM 的 OIDC 条件键是 `amr`、`aud`、`email`、`oaud`、`sub`，不能使用组（[OIDC federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html)，2026-12-10 确认）
+  - 判断：要按组过滤，IdP 必须把组作为会话标签（`principal_tags`）传递，并且信任策略要允许 `sts:TagSession`。3 个过滤位置都有效
+  - 下一步：选定 1 个过滤位置。确认拒绝时，要区分担任失败（信任策略）和 `CopyObject` 失败（身份策略、Access Point 的策略）
+- 令牌过期
+  - 观测：`exp` 之后，`AssumeRoleWithWebIdentity` 到 288 秒为止仍然成功，308 秒时返回 `ExpiredTokenException`（3 个令牌的边界相同，以 20 秒的间隔确认）。已经担任的会话（`DurationSeconds=900`），在令牌过期之后 `CopyObject` 仍然成功 3/3，从担任起经过 900 秒之后返回 `ExpiredToken` 3/3
+  - 规格的记载：IAM 考虑到时钟偏差，在 `exp` 之后允许 5 分钟的宽限（[OIDC federation](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_oidc.html)，2026-12-10 确认）
+  - 判断：观测到的边界（288〜308 秒）与规格的 5 分钟一致。令牌过期之后 5 分钟内仍能担任角色，已担任的会话在会话过期之前都能工作。使令牌失效（例如 Cognito 的 `GlobalSignOut`）时已担任的会话是否停止，不明（理由：范围外）
+  - 下一步：要切断调用方，不要依赖令牌的过期。缩短角色会话（`DurationSeconds`），或者在 Access Point 的策略中拒绝（`Deny` 有效，6/6。会话期间更改策略没有测量）
+- 失败的担任不会出现在 CloudTrail 中
+  - 观测：成功的 101 条 `AssumeRoleWithWebIdentity` 事件全部为 `userIdentity.type=WebIdentityUser`，`requestParameters.principalTags` 中是 `{"group":"ingest-writers"}`（87 条）或 `{"group":"none"}`（14 条）。失败的（至少 18 次 `AccessDenied` 和至少 20 次 `ExpiredTokenException`），在 ap-northeast-1 和 us-east-1 的 `lookup-events` 中为 0 条。数据事件的 `userIdentity.type` 是 `AssumedRole`，OIDC 的 `sub` 等留在 `sessionContext.webIdFederationData` 中，`principal_tags` 没有出现
+  - 规格的记载：CloudTrail 会记录未认证的 `AssumeRoleWithWebIdentity` 请求，但不满足被视为合法的条件的请求可能不被记录（[Logging IAM and AWS STS API calls](https://docs.aws.amazon.com/IAM/latest/UserGuide/cloudtrail-integration.html)，2026-12-10 确认）
+  - 判断：观测与这个有条件的记述并不矛盾。在什么条件下失败不被记录，不明
+  - 下一步：不要只用 CloudTrail 的管理事件监控失败。请同时使用 Cognito 的日志和 IdP 的日志
+- 使用 SAML 2.0 的调用方
+  - 观测（各 3 次）：用带 Role 属性的 SAMLResponse 执行 `assume-role-with-saml` 成功 3/3，`CopyObject` 成功 3/3。在有效期内再次使用同一个 SAMLResponse 也成功 3/3。没有 Role 属性的 SAMLResponse 返回 `InvalidIdentityToken`（`Invalid base64 SAMLResponse`）3/3。签发 330 秒之后返回 `ExpiredTokenException`（`Token must be redeemed within 5 minutes of issuance`）3/3，而已担任的会话在 330 秒之后 `CopyObject` 仍然成功 3/3。创建的 9 个文件全部为 uid 30001、gid 30100，SAML 的 NameID 没有出现在文件中
+  - 规格的记载：Role 属性必须包含 1 个以上的角色与提供商的组合（[Configure SAML assertions](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_saml_assertions.html)，2026-12-10 确认）。错误消息和 SAMLResponse 的再次使用没有记载（没有找到记载；查阅的页面：同一页面和 `troubleshoot_saml.html`）
+  - 判断：拒绝符合规格，但 `Invalid base64 SAMLResponse` 没有指出原因（缺少 Role 属性）。把它理解为“base64 坏了”而去怀疑 IdP 的编码，会绕远路。SAMLResponse 可以在 5 分钟内再次使用。没有 Role 属性的响应之后，因为同时修正了 3 项，没有分开是缺少签名、Role 的值不是 ARN，还是设置的生效造成的
+  - 下一步：遇到这个错误时，先解码 SAMLResponse，查找 Role 属性。因为 SAMLResponse 可以再次使用，不要把它留在记录中。`SubjectConfirmationData` 的 `NotOnOrAfter`（1 分钟）和 `Conditions`（5 分钟）哪一个有效，没有测量（理由：时间）
+  - 调用方的记录：CloudTrail 的管理事件 `AssumeRoleWithSAML` 出现了 6 次（与 6 次成功一致），`userIdentity.type=SAMLUser`，`userName` 中是 NameID，`requestParameters` 中有 `sAMLAssertionID` 和 `roleSessionName`。6 次失败为 0 条。数据事件是 `AssumedRole`，能看到用户的只有角色会话名
 
 #### 在 UNIX 卷上设置 NFSv4 的审计 ACE 进行审计的步骤
 
@@ -1316,7 +1390,7 @@ aws ecr describe-images --repository-name <仓库> --image-ids imageTag=<tag> \
 | Lambda 的并发执行数 | `aws lambda get-account-settings --query 'AccountLimit'` | `UnreservedConcurrentExecutions` 是 `MapConcurrency` 的数倍 | `Lambda.TooManyRequestsException` 持续出现时，条目会变为 `FAILED`。调低 `MapConcurrency`，或者通过 Service Quotas 申请提高 |
 | `MapConcurrency` | 按照[并行度的决定方法](#并行度的决定方法)确定起点，并在执行期间查看 FSx for ONTAP 的 `NetworkThroughputUtilization` 和业务客户端的延迟 | 使用率的最大值在 58% 以下，客户端的 p99 在执行前的 2 倍以内 | 把 `MapConcurrency` 调低 1 |
 | 恢复的轮询间隔 | 相对于 `RestoreMaxWaitHours`，`RestorePollMinutes` 在[还原等待的间隔](#还原等待的间隔)的表中的值以上 | 在表中的值以上。在有 `Rules` 的版本中，不足的组合（1 分钟和 24 小时以上等），在更新的时点被拒绝（`Rules` 的评估在 CloudFormation 本体中没有确认。先用变更集各试 1 次会被拒绝的组合 `1` 和 `72`，以及会被接受的组合 `4` 和 `72`）。在没有 `Rules` 的版本中，更新可以通过，最初的恢复会以 `InvalidConfiguration` 失败（2026-12-08，1 次）。用 `aws stepfunctions get-execution-history --execution-arn <子执行的 ARN> --reverse-order --max-items 1 --query 'events[0].id'`，分别在第 1 次和第 2 次轮询之后读取，取 1 次轮询的实际事件数之差 | 如果大于 14，重新计算表中的最小值 |
-| 导入的还原等待与批准有效期 | 导入中使用 S3 Glacier 的 `Standard` 以下的取回方式时，估算（文件数 ÷ `MapConcurrency`，向上取整）× 还原所需时间 + `RestorePollMinutes` 是否小于 `ApprovalValidityHours`。`MapConcurrency=1` 时，为文件数 × 还原所需时间 | 估算结果比 `ApprovalValidityHours` 短。参考：S3 Glacier Flexible Retrieval 的 `Standard`，以 `MapConcurrency=5`、`RestorePollMinutes=30` 导入 5 个文件，还原为 3 小时 1 分〜3 小时 11 分，执行的整体为 3 小时 30 分 26 秒。`ApprovalValidityHours=1` 为 5/5 `APPROVAL_EXPIRED`，24 为 5/5 `INGEST_VERIFIED`（2026-12-09，各 1 次）。这个值是 1 个环境的，不是一般规律。`MapConcurrency=1` 的串行没有测量（理由：时间） | 估算超过 `ApprovalValidityHours` 时，提高 `MapConcurrency`，或者延长 `ApprovalValidityHours`。超过而被拒绝的条目，会出现在 `approvalExpired` 中（还原的费用已经付出） |
+| 导入的还原等待与批准有效期 | 导入中使用 S3 Glacier 的 `Standard` 以下的取回方式时，估算（文件数 ÷ `MapConcurrency`，向上取整）×（还原所需时间 + `RestorePollMinutes`）是否小于 `ApprovalValidityHours`。`MapConcurrency=1` 时，为文件数 ×（还原所需时间 + `RestorePollMinutes`） | 估算结果比 `ApprovalValidityHours` 短。参考（2026-12-09〜2026-12-10，各 1 次）：S3 Glacier Flexible Retrieval 的 `Standard`，以 `MapConcurrency=5` 导入 5 个文件，还原为 3 小时 1 分〜3 小时 11 分，执行的整体为 3 小时 30 分 26 秒（`ApprovalValidityHours=1` 为 5/5 `APPROVAL_EXPIRED`，24 为 5/5 `INGEST_VERIFIED`）。`MapConcurrency=1` 的串行耗时 17 小时 31 分 14 秒（24 时为 5/5 `INGEST_VERIFIED`）。S3 Glacier Deep Archive 且 `ApprovalValidityHours=72` 时，`Standard` 耗时 8 小时 30 分 35 秒，`Bulk` 耗时 36 小时 31 分 36 秒。这些值是 1 个环境的，不是一般规律 | 估算超过 `ApprovalValidityHours` 时，提高 `MapConcurrency`，或者延长 `ApprovalValidityHours`。因此而被拒绝的文件，会出现在 `approvalExpired` 中（还原的费用已经付出） |
 | 规模与所需时间 | 在[规模与所需时间](#规模与所需时间)中，根据数量估算所需时间和状态转换的费用 | 一次执行的数量，是批准者可以确认清单的数量，并且在预定的时间段内完成 | 用 `prefix` 分开，确定 `maxFiles` 后重复执行 |
 | 保留期限的决定 | 与管理记录的人一起，决定台账、`manifests/`、dry run 的副本和日志的保留期限 | 文档中写明了决定的期限，以及到期之后的删除方式 | 在决定之前，不要删除台账和 `manifests/` |
 
@@ -1357,7 +1431,7 @@ aws ecr describe-images --repository-name <仓库> --image-ids imageTag=<tag> \
 | 导入以 `AccessDenied` 结束，存放位置什么都没有创建（NTFS 样式） | 用 `icacls` 或 ONTAP REST 读取存放位置的父目录的 ACL。CloudTrail 的 `CopyObject` 的 `errorCode` | 父目录的 ACL 中，既没有 Access Point 的用户，也没有其所属的组（工作组 6/6、加入 AD 7/7 被拒绝）。隐式创建的目录也不会创建 | 把 Access Point 的用户（或其所属的组）以修改权限添加到父目录的 ACL，然后重新导入。步骤见 [对导入的文件应用权限与审计](#对导入的文件应用权限与审计) |
 | ONTAP 的审计中没有导入的记录（NTFS 样式） | 回读审计的设置（`enabled`、`events.file_operations`、`log_path`），读取父目录的 SACL。关闭日志之后，读取日志文件 | 没有 SACL 的父目录之下为 0 条。S3 的路径以 `Source=HTTP`、只有 SID 来记录，`CopyObject` 和 `PutObject` 以相同的形式记录 | 在父目录上设置 SACL。调用方的 IAM 主体，用 CloudTrail 的数据事件确认 |
 | LDAP 的 UNIX 用户的 Access Point 为 `FAILED`（UNIX 样式） | `aws fsx describe-s3-access-point-attachments --names <名称> --query 'S3AccessPointAttachments[0].[Lifecycle,LifecycleTransitionReason.Message]'`、`curl -sk --user fsxadmin "https://<管理端点>/api/svm/svms/<SVM 的 UUID>?fields=nsswitch"` | 创建约 40 秒之后为 `FAILED`，`Message` 为 `Failed to lookup the provided user in ONTAP.`。`OntapError` 在 `FAILED` 的所有情况下都为空 | 确认名称是否存在于 LDAP、LDAP 的配置、ns-switch 的 `passwd` 和 `group` 两者中的 `ldap`。修正之后，用 `aws fsx detach-and-delete-s3-access-point --name <名称>` 删除 `FAILED` 的 Access Point，并重新创建 |
-| LDAP 服务器停止了（UNIX 样式） | `aws fsx describe-s3-access-point-attachments --query 'S3AccessPointAttachments[].[Name,Lifecycle]'`，以及对 LDAP 服务器的端口 389 的连通性 | 已解析的用户的 Access Point 保持 `AVAILABLE`，`CopyObject` 和 `PutObject` 持续成功（32 分 25 秒内 96/96）。一次也没有解析过的名称的创建为 `FAILED` | 恢复 LDAP。停止期间，不要创建使用新名称的 Access Point。`MISCONFIGURED` 在 32 分 25 秒的停止中没有出现，比这更长的停止没有测量 |
+| LDAP 服务器停止了（UNIX 样式） | `aws fsx describe-s3-access-point-attachments --query 'S3AccessPointAttachments[].[Name,Lifecycle]'`，以及对 LDAP 服务器的端口 389 的连通性 | 已解析的用户的 Access Point 保持 `AVAILABLE`，`CopyObject` 和 `PutObject` 持续成功（32 分 25 秒内 96/96，6 小时内 150/150）。一次也没有解析过的名称的创建为 `FAILED` | 恢复 LDAP。停止期间，不要创建使用新名称的 Access Point。`MISCONFIGURED` 在 32 分 25 秒和 6 小时的停止中没有出现，比 6 小时更长的停止没有测量 |
 | OIDC 身份的角色无法担任，或者 Access Point 为 `AccessDenied` | 客户端一侧的错误、`aws iam get-role --role-name <角色名> --query Role.AssumeRolePolicyDocument`、`aws s3control get-access-point-policy --account-id <12 位> --name <Access Point 的名称>`、CloudTrail 的 `errorMessage` | 担任的失败为 `Not authorized to perform sts:AssumeRoleWithWebIdentity`（3/3）。Access Point 的拒绝为 `with an explicit deny in a resource-based policy`（3/3）。失败的担任没有出现在所使用的 trail 中 | 担任的失败，把信任策略的 `aud` 和 `sub` 与令牌的值进行比较。Access Point 的拒绝，读取策略的 `aws:PrincipalArn` 中是否有该角色 |
 | 证据的保全（事故之后） | 台账的查询结果、`manifests/` 的副本、`aws stepfunctions get-execution-history` 的导出、`aws cloudwatch describe-alarm-history --alarm-name <告警名称> --history-item-type StateUpdate`、函数的日志 | 导出的文件在堆栈之外。Step Functions 的历史在结束 90 天之后、告警的历史在 30 天之后无法获取 | 在删除堆栈或更改日志保留期限之前进行 |
 
@@ -1603,8 +1677,8 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 - 默认不选择超过 50 GiB 的文件。用 `allowOversize: true` 包含时，恢复会请求 S3 Glacier 的还原，但不会复制到 Access Point，台账变为 `RESTORED_IN_BUCKET`。要从存储桶的键直接下载
 - `requestedBy` 和 `approver` 是申报的值。以主体为单位的分离，请用 IAM 和 CloudTrail 确认
 - 导入在 1 个堆栈中只以 1 个源存储桶为对象（`IngestSourceBucketName`）。一次执行最多 1,000 个，清单的 `HeadObject` 由 1 个 Lambda 完成。没有继续中断的执行的机制，再次导入相同内容时要使用新的 `runId`。已复制的键会变为 `EXISTS`
-- 导入中没有测量的内容。理由的分类：技术上困难，或者不在这次确认的范围内。SSE-KMS 的源存储桶，在 S3 Glacier Deep Archive 上使用 `Standard`、`Bulk` 导入。S3 Glacier Flexible Retrieval 的 `Standard` 的还原之后的复制，以及超过批准有效期的自然等待下的 `APPROVAL_EXPIRED`，已于 2026-12-09 各测量 1 次（“LDAP、OIDC、UNIX 的审计、还原等待的确认结果”）。`MapConcurrency=1` 的 5 个文件的串行等待，以及 `Bulk` 的还原之后的复制，没有测量（理由：时间）。2026-12-07 的确认中没有测量的下面 4 项，已在 2026-12-08 测量（“变更后版本的实际环境确认”）。复制的内容与源不同时的 `INGEST_MISMATCH`（并行运行改写复制目标 Access Point 的键的处理来重现）、1,000 个文件的执行和 `MapConcurrency` 的更改、对导入批准记录执行 `tools/verify_approval_chain.py` 的验证、`ApprovalSigning=false` 时的导入
-- LDAP 的 UNIX 用户、OIDC、UNIX 样式的审计中没有测量的内容。理由的分类，是时间、范围外、技术上困难中的某一个。LDAPS、STARTTLS、带绑定的 LDAP、多台 LDAP 服务器、LDAP 响应的延迟（理由：时间。测量是明文、匿名、1 台）。缓存的 `ttl` 作用位置的确定，以及缓存的强制删除（理由：`fsxadmin` 的 REST 中没有找到对应的 API，也没有使用 ONTAP 的 CLI）。向 `MISCONFIGURED` 的转变（32 分 25 秒的停止中没有出现。更长的停止，理由：时间）。把 AD 的用户作为 UnixUser 的配置（理由：范围外）。LDAP 用户的 Access Point 上的 ONTAP 审计（理由：时间）。OIDC 的按组收窄（区分应用客户端），以及令牌的有效期过期之后的行为（理由：时间）。S3 Access Grants 以 FSx for ONTAP 的 Access Point 为对象时的其他指定形式（理由：2 种形式被拒绝，因此没有再尝试）
+- 导入中没有测量的内容。理由的分类：技术上困难，或者不在这次确认的范围内。如下所示。Fargate（超过 5 GiB）的任务角色是否也需要 `kms:Decrypt`（SSE-KMS 的源存储桶。理由：范围外）。S3 Glacier Deep Archive 的 `Standard` 和 `Bulk`、`MapConcurrency=1` 的 5 个文件的串行等待、以及来自 SSE-KMS 源存储桶的导入，已于 2026-12-10 测量（“追加确认的结果”）。S3 Glacier Flexible Retrieval 的 `Bulk` 的还原之后的复制，没有测量（理由：时间）。2026-12-07 的确认中没有测量的下面 4 项，已在 2026-12-08 测量（“变更后版本的实际环境确认”）。复制的内容与源不同时的 `INGEST_MISMATCH`（并行运行改写复制目标 Access Point 的键的处理来重现）、1,000 个文件的执行和 `MapConcurrency` 的更改、对导入批准记录执行 `tools/verify_approval_chain.py` 的验证、`ApprovalSigning=false` 时的导入
+- LDAP 的 UNIX 用户、OIDC、UNIX 样式的审计中没有测量的内容。理由的分类，是时间、范围外、技术上困难中的某一个。带绑定的 LDAP，以及 LDAP 响应的延迟（理由：时间。测量用的是匿名访问和 1 台服务器）。向 `MISCONFIGURED` 的转变（32 分 25 秒和 6 小时的停止中没有出现。比 6 小时更长的停止，理由：时间）。保留旧 uid 的层的名称，以及执行 `vserver nfs credentials flush`（理由：时间。REST 调用返回了 `404`）。LDAP 用户的 Access Point 上的 ONTAP 审计（理由：时间）。S3 Access Grants 以 FSx for ONTAP 的 Access Point 为对象时的其他指定形式（理由：2 种形式被拒绝，因此没有再尝试）。LDAPS、STARTTLS、把 AD 的用户用作 `UnixUser`、OIDC 的组过滤和令牌过期之后的行为、以及 SAML，已于 2026-12-10 测量（“追加确认的结果”）。
 - 在不覆盖的确认与写入之间，仍留有空窗。因为 FSx for ONTAP 的 S3 Access Points 不支持条件写入（FSx for ONTAP User Guide 的“Access point compatibility”的 Limitations，2026-12-08 确认），所以在确认之后、写入完成之前，如果创建了同名的文件，就会被覆盖。空窗在阈值（默认 5 GiB）以下的文件中，是从确认到 `CopyObject` 完成为止。对于超过的文件，是从 Fargate 任务的确认到分段复制完成为止。空窗的长度没有测量。在恢复之前先创建卷的快照，就可以从快照恢复被覆盖之前的内容
 - 删除之前的确认的空窗：Access Point 的 `DeleteObject` 不支持条件删除，所以在用 `HeadObject` 确认之后到删除之前被改写，也检测不出来。这个空窗相当于 1 次 API 调用的往返
 - 恢复和导入不会恢复 NTFS 的 ACL 和所有者（“属性的重新设置”）。导入的文件的 ACL，由继承自存放位置的父目录来决定（[对导入的文件应用权限与审计](#对导入的文件应用权限与审计)）
@@ -1612,7 +1686,7 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 
 ## 测量记录
 
-本模式的运行，通过单元测试和 AWS 上的实际环境确认进行了验证。实际环境的确认，从 2026-11-24 到 2026-12-09（UTC），在 ap-northeast-1 的 FSx for ONTAP（ONTAP 9.19.1P4D1。只有 2026-12-08 的确认没有记录版本。2026-12-09 的确认为 9.19.1P4D3）上进行。2026-12-09 的确认每个项目 3 次以上（写明次数的除外），其他各项目均为 1 次。除非特别注明，文件系统是第 1 代 `SINGLE_AZ_1`（128 MBps）。第 2 代的 `MULTI_AZ_2`（384 MBps）只使用了 1 次。加入 AD 的 SVM 也只有 1 次。作为对照，创建在与未加入 AD 的 SVM 相同的文件系统（第 1 代）上（“在实际环境的运行中确认的行为”的 Active Directory 一项）。2026-12-09 的权限与审计的确认中，工作组的 CIFS 服务器的 SVM 和加入 AD 的 SVM，创建在不同的文件系统上（均为第 1 代 `SINGLE_AZ_1`）。LDAP、OIDC、UNIX 的审计、还原等待的确认，创建在另一个文件系统上（第 1 代 `SINGLE_AZ_1`，1,024 GiB，128 MBps）。结论是：(1) 复制、核对、批准、删除、恢复、导入的流程走通了；(2) 没有批准的删除、副本核对的不一致、等待批准期间的改写，都没有删除文件；(3) 没有测量的范围，写在“没有确认的内容”和“限制与未确认事项”中。需要数值依据时，请展开下面的折叠部分。
+本模式的运行，通过单元测试和 AWS 上的实际环境确认进行了验证。实际环境的确认，从 2026-11-24 到 2026-12-10（UTC），在 ap-northeast-1 的 FSx for ONTAP（ONTAP 9.19.1P4D1。只有 2026-12-08 的确认没有记录版本。2026-12-09 的确认为 9.19.1P4D3）上进行。2026-12-09 的确认每个项目 3 次以上（写明次数的除外），其他各项目均为 1 次。除非特别注明，文件系统是第 1 代 `SINGLE_AZ_1`（128 MBps）。第 2 代的 `MULTI_AZ_2`（384 MBps）只使用了 1 次。加入 AD 的 SVM 也只有 1 次。作为对照，创建在与未加入 AD 的 SVM 相同的文件系统（第 1 代）上（“在实际环境的运行中确认的行为”的 Active Directory 一项）。2026-12-09 的权限与审计的确认中，工作组的 CIFS 服务器的 SVM 和加入 AD 的 SVM，创建在不同的文件系统上（均为第 1 代 `SINGLE_AZ_1`）。LDAP、OIDC、UNIX 的审计、还原等待的确认，创建在另一个文件系统上（第 1 代 `SINGLE_AZ_1`，1,024 GiB，128 MBps）。结论是：(1) 复制、核对、批准、删除、恢复、导入的流程走通了；(2) 没有批准的删除、副本核对的不一致、等待批准期间的改写，都没有删除文件；(3) 没有测量的范围，写在“没有确认的内容”和“限制与未确认事项”中。需要数值依据时，请展开下面的折叠部分。
 
 <details>
 <summary>确认的清单、各步骤的结果、使用量、在实际环境中确认的行为、签名、导入、权限与审计、LDAP 与 OIDC 的确认结果（约 440 行）</summary>
@@ -1849,6 +1923,15 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 - 用以 Amazon Cognito 为 IdP 的 OIDC 的身份，确认了角色的担任、Access Point 的策略、CloudTrail、文件一侧的记录。尝试了 S3 Access Grants
 - 结果在“[LDAP、OIDC、UNIX 的审计、还原等待的确认结果](#ldapoidcunix-的审计还原等待的确认结果)”中
 
+#### 追加的确认（2026-12-09〜2026-12-10 UTC）
+条件：ap-northeast-1，ONTAP 9.19.1P4D3，第 1 代 `SINGLE_AZ_1`（1,024 GiB，128 MBps）。各项目的次数，在“[追加确认的结果](#追加确认的结果)”和各小节中。加入 AD 的 SVM，创建在相同配置的另一个文件系统上。
+
+- 各用 5 个文件，确认了等待 S3 Glacier Deep Archive 的 `Standard` 和 `Bulk`、以及 S3 Glacier Flexible Retrieval 的 `Standard`（串行，`MapConcurrency=1`）还原的导入
+- 在更改角色权限的同时，确认了来自 SSE-KMS 源存储桶的导入
+- 确认了 LDAP 的 `uidNumber` 的更改与 ONTAP 的 `unix-user` 缓存、LDAPS 与 STARTTLS、OIDC 的组过滤、令牌过期、SAML 2.0
+- 在加入 AD 的 SVM 上，确认了导入的文件的所有者与 ACL、把 AD 的名称用于 UNIX 类型的 Access Point、Kerberos NFS、关闭继承的父目录之下的 1,000 个文件
+- 对导入的 10 种情形各重新测量了 3 次（没有批准、批准、拒绝、同一主体的批准、超时、`Expedited`、已有的键、POSIX 元数据、超过 50 GiB、Fargate）
+
 ### 没有确认的内容
 
 - 收到 S3 的 HTTP 503 `SlowDown` 时的重试（在实际环境中没有发生）。S3 的服务模型中没有 `SlowDown` 的错误类型，在实际环境中看到的、模型中没有的 2 个错误（409 的还原重复提交和 412 的前提条件不一致），都以 `S3.S3Exception` 返回。因此，S3 SDK 集成的任务，除了 `S3.SlowDownException` 之外，也会重试 `S3.S3Exception`（412 也会重试最多 3 次，之后文件变为 `CHANGED`）。理由的分类：技术上困难（无法有意触发）
@@ -1860,6 +1943,10 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 - 通过 NFS 执行 `reapply.sh` 时 NTFS 卷的行为。理由的分类：范围外（写入的路径是 NFS 的 root，对 NTFS 的所有者的影响是另一个问题）
 - `RequireSeparateApprover=true` 的导入中的 NTFS 确认、超过 5 GiB 的文件和 Fargate 路径的 NTFS 确认、1 MiB 以上的对象的导入的 NTFS 确认。理由的分类：时间（省略了启动者和批准者的角色的创建。加入 AD 的确认的对象为 21 字节）
 
+- SAML 和 OIDC 的其他项目：IdP 元数据中证书的更新、SAML 的加密、OIDC 中令牌失效（`GlobalSignOut`）之后已担任的会话、区分 IAM 的 OIDC `aud` 的设计。理由的分类：范围外。SAML 的 `SubjectConfirmationData` 的 `NotOnOrAfter`（1 分钟）和 `Conditions`（5 分钟）哪一个有效。理由的分类：时间
+- LDAP 的 TLS：证书过期（理由的分类：技术上困难。OpenSSL 3.0 的 `x509 -req` 无法创建过去日期的过期证书）、多台 LDAP 服务器、LDAPS 步骤的规格（理由的分类：时间）
+- 加入 AD 的 SVM 上的导入：1 MiB 以上的对象，以及之后从关闭继承的父目录中删除 `Everyone`（理由的分类：范围外）。等待 Kerberos 票据过期、NFSv4 Kerberos 的审计事件（没有出现，但没有确认审计事件的类型是否被收窄）、以及分开 `sec=sys` 挂载失败的原因（理由的分类：时间）
+- 等待还原的导入：每个文件的还原用了多少分钟、`Bulk` 的分钟级的完成时间（理由的分类：时间。轮询的记录有缺口）、S3 Glacier Flexible Retrieval 的 `Bulk` 的还原之后的复制（理由的分类：时间）、SSE-KMS 源存储桶时 Fargate 任务角色的权限、以及超过 5 GiB 的多个 Fargate 任务并行的上限（理由的分类：范围外）
 ### 导入的确认结果
 
 环境为 2026-12-07（UTC），ap-northeast-1，第 1 代 `SINGLE_AZ_1`（128 MBps），ONTAP 9.19.1P4D1，为这次确认新建的 UNIX 样式的卷（Access Point 的用户为 UNIX root），`ApprovalSigning=true`，`ApprovalTimeoutHours=1`，`RestorePollMinutes=1`，`MapConcurrency=1`。Fargate 为 arm64 的 2 vCPU 和 8 GiB。每个用例只运行了 1 次。耗时取自 Step Functions 执行历史的时间。
@@ -1919,7 +2006,7 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 | 导入的 1,000 个文件（1 KiB 的对象，S3 Standard，`maxFiles` 1,000） | `MapConcurrency=1` 为 37 分 46 秒，4 为 10 分 7 秒（3.7 倍）。两者都是 1,000 个 `INGEST_VERIFIED`。包含批准的等待 13 秒。每个文件的子执行，状态转换 11 次，Lambda 调用 3 次。没有估算金额（没能取得单价） |
 | 导入的 `INGEST_MISMATCH`（128 MiB 的对象 3 个。并行运行一个处理，在键出现在 Access Point 之后立即用 21 字节覆盖） | 3 个都是 `INGEST_MISMATCH`，`outcome` 为 `COMPLETED_WITH_ERRORS`，`mismatches` 中有 3 个。被覆盖的 21 字节的文件留在 Access Point 上。覆盖发生在键可见之后的 58〜169 ms。没有用小对象试过 |
 | 导入时，S3 Glacier Flexible Retrieval（`GLACIER`）的 `Standard` 还原（以 `MapConcurrency=4` 同时请求 4 个 256 KiB 的对象。第 5 个等待空出的名额） | 从请求到还原完成，分别为 3 小时 2 分 23 秒、3 小时 4 分 23 秒、3 小时 12 分 26 秒、3 小时 13 分 27 秒（每 60 秒确认一次，2026-12-08，1 次）。AWS 的记载是 3〜5 小时。4 个请求在 0.2 秒内发出，但没有同时结束。用 `MapConcurrency=1` 每 30 分钟确认 1 个对象的另一次执行，在 3 小时 0 分〜3 小时 30 分完成。第 5 个文件在第 1 个完成之后（3 小时 2 分之后）开始。没有测量的是对象大小造成的差异（全部是 256 KiB）、时间段造成的差异、第 2 次执行 |
-| 导入时，`Standard` 的还原完成之后的复制，以及 `MapConcurrency=1` 的 5 个文件的等待 | 在这次执行中没有观测。2 次执行（共 10 个文件）是在切换了 `ApprovalSigning` 之后，所以全部文件都以 `NOT_APPROVED`、理由 `APPROVAL_SIGNATURE_INVALID` 被签名确认拒绝（从批准到最后一次拒绝，为 3 小时 14 分和 3 小时 30 分，在有效期 24 小时之内。不是过期）。在 `MapConcurrency=1` 的执行中，第 2〜5 个文件在请求还原之前，于批准 3 小时 30 分之后被拒绝。还原完成之后的复制，已于 2026-12-09 在另一个环境中观测（“LDAP、OIDC、UNIX 的审计、还原等待的确认结果”）。`MapConcurrency=1` 的 5 个文件的串行没有测量 |
+| 导入时，`Standard` 的还原完成之后的复制，以及 `MapConcurrency=1` 的 5 个文件的等待 | 在这次执行中没有观测。2 次执行（共 10 个文件）是在切换了 `ApprovalSigning` 之后，所以全部文件都以 `NOT_APPROVED`、理由 `APPROVAL_SIGNATURE_INVALID` 被签名确认拒绝（从批准到最后一次拒绝，为 3 小时 14 分和 3 小时 30 分，在有效期 24 小时之内。不是过期）。在 `MapConcurrency=1` 的执行中，第 2〜5 个文件在请求还原之前，于批准 3 小时 30 分之后被拒绝。还原完成之后的复制，已于 2026-12-09 在另一个环境中观测（“LDAP、OIDC、UNIX 的审计、还原等待的确认结果”）。`MapConcurrency=1` 的 5 个文件的串行，已于 2026-12-10 另行测量（“追加确认的结果”） |
 | 把 `ApprovalSigning` 切换为 `true` → `false` → `true`（2 分钟，2026-12-08） | `false` 的更新使别名消失，密钥保留；`true` 的更新新建了密钥。切换之前批准的导入 2 次的全部 10 个文件，以 `kms:Verify failed: KMSInvalidSignatureException` 变为 `APPROVAL_SIGNATURE_INVALID`。台账保持 `INGEST_APPROVED`，没有理由 |
 | 审计工具的整体（记录 15 个） | 在并行的批准中，把相差数毫秒（9 ms）的 2 个批准按时间顺序排列，所以链明明是正确的，却有 3 个 `BREAK`（`prevSignature is not the signature of the record before it`）。链的头部与最后的记录一致。另有 1 个第一轮的 `BREAK`（`resume` 的清单被覆盖）。包括 1,000 个文件的记录在内，其余为 `OK` |
 | ATIME 的更新（各 3 个文件，把 atime 设为 10 天前之后，`olderThanDays=5`） | 见“处理流程”的 `selection=ATIME` 的说明。dry run 的读取 3 次中有 3 次，NFS 的读取和 `touch -a` 3 次中有 3 次，变成了当前时间。延迟晚于 7 秒、在 28 秒以内（3 次）。恢复 atime 之后立即的选择为 0 个的 2 次，无法解释 |
@@ -1995,6 +2082,7 @@ LDAP 服务器的停止（停止 `slapd`，确认端口 389 已关闭）。探�
 |---|---|
 | 默认的 `ttl=P1D`。15:26:04 到 15:31:12（5 分 8 秒）。14 次，间隔约 21 秒。`ldapuser1` 的 Access Point | 28/28 成功（0.30〜0.67 秒）。保持 `AVAILABLE` |
 | `ttl=PT1M`。15:32:30 到 16:04:55（32 分 25 秒）。48 次（间隔 12 秒 18 次，间隔 55 秒 30 次）。`ldapuser3` 的 Access Point | 96/96 成功（0.28〜0.79 秒）。保持 `AVAILABLE`。没有出现 `MISCONFIGURED` |
+| `ttl=PT1M`。2026-12-10 04:39:29 到 10:39:36（6 小时 0 分 7 秒）。25 次（每 15 分钟）。LDAP 用户 `ldapuser1` 的 3 个 Access Point 和 SVM 本地用户的 3 个 Access Point | 150/150 成功（0.70〜1.35 秒，仅 1 次为 11.21 秒）。6 个都保持 `AVAILABLE`。没有出现 `MISCONFIGURED`。停止期间的创建中，`ldapuser1` 为 3/3 `AVAILABLE`，一次也没有解析过的 `ldapuser9` 为 3/3 `FAILED` |
 | 停止期间 Access Point 的创建。已解析的名称（`ldapuser1` 在停止约 3 分钟和 13 分钟之后，`ldapuser3` 在 13 分钟之后） | `AVAILABLE` 3/3（12〜22 秒） |
 | 停止期间的创建。LDAP 中也不存在的 `ldapuser9` | `FAILED` 1/1（43 秒） |
 | 把 LDAP 的 `ldapuser3` 的 `uidNumber` 从 20003 更改为 29003（16:05:47，LDAP 在运行） | 现有 Access Point 的 `PutObject` 3 次（5 秒之后、约 1 分 20 秒之后、约 3 分 50 秒之后），以及用 `ttl=PT1M` 在约 4 分钟之后创建的新的 Access Point 的 1 次，全部创建了更改之前的 uid 20003 的文件 |
@@ -2048,7 +2136,7 @@ OIDC 的身份与 S3 Access Grants。IdP 是 Cognito 的用户池（用户 `oidc
 
 这次确认中与期望不同的有下面几点。
 
-- 即使停止 LDAP 服务器，Access Point 的数据操作在 32 分钟内，也一次都没有失败。改为 `ttl=PT1M` 也相同。与更改 LDAP 的 `uidNumber` 也没有反映合在一起，可以认为已解析的值保留在 ONTAP 的某处（没有确认机制）。
+- 即使停止 LDAP 服务器，Access Point 的数据操作在 32 分钟内，也一次都没有失败。改为 `ttl=PT1M` 也相同。在 6 小时的停止（1 次）中，对现有 Access Point 的 `CopyObject` 150/150 也成功了。与更改 LDAP 的 `uidNumber` 也没有反映合在一起，可以认为已解析的值保留在 ONTAP 的某处（没有确认机制）。
 - 用户解析的失败，不是 API 的错误，而是约 40 秒之后的 `FAILED`。
 - 在 NFSv4.1 中，在没有设置 ID 域映射的环境下，LDAP 的用户和本地的用户都显示为 65534。
 - 把数值的 UID 传给 `UnixUser` 的名称时，为 `FAILED`。
@@ -2056,6 +2144,54 @@ OIDC 的身份与 S3 Access Grants。IdP 是 Cognito 的用户池（用户 `oidc
 - 无法在 OIDC 的角色的信任策略中写入组的条件键。
 - 失败的 `AssumeRoleWithWebIdentity`，没有出现在所使用的 trail 中。
 - OIDC 的身份的数据事件的 `userIdentity.type` 为 `AssumedRole`，`WebIdentityUser` 只在管理事件中。
+
+### 追加确认的结果
+环境是 2026-12-09〜2026-12-10（UTC），ap-northeast-1，ONTAP 9.19.1P4D3，第 1 代 `SINGLE_AZ_1`（1,024 GiB，128 MBps）。次数，是用新的名称（用户、Access Point、执行 ID）重复同一步骤的次数。时间均为 UTC。
+
+等待 S3 Glacier 还原的导入：5 个 256 KiB 的对象，UNIX 样式的卷，`RestorePollMinutes=30`，`RestoreMaxWaitHours=72`。
+
+| 存储类别与 `tier` | `MapConcurrency` | `ApprovalValidityHours` | 执行的整体 | 从请求到还原完成 | 结果 |
+|---|---|---|---|---|---|
+| S3 Glacier Deep Archive，`Standard` | 5 | 72 | 8 小时 30 分 35 秒 | 8 小时 10 分〜8 小时 25 分 | 5/5 `INGEST_VERIFIED` |
+| S3 Glacier Deep Archive，`Bulk` | 5 | 72 | 36 小时 31 分 36 秒 | 36 小时 1 分〜36 小时 31 分 | 5/5 `INGEST_VERIFIED` |
+| S3 Glacier Flexible Retrieval，`Standard` | 1 | 24 | 17 小时 31 分 14 秒 | 每个文件在 3 小时 30 分之内 | 5/5 `INGEST_VERIFIED` |
+
+- 观测：如上表（各 1 次）。串行运行的子执行逐个运行（开始于 23:35:25、03:05:38、06:35:50、10:06:04、13:36:16），每个约 3 小时 30 分 12 秒。`Bulk` 的 5 个文件并行运行，全部在第 73 次确认（每 30 分钟 1 次）时发现还原已完成（第 72 次确认，即请求之后 36 小时 1 分时，还原仍在进行中）
+- 规格的记载：S3 Glacier Flexible Retrieval 的 `Standard` 为 3〜5 小时，S3 Glacier Deep Archive 的 `Standard` 在 12 小时以内（通过 Batch Operations 为 9〜12 小时），`Bulk` 在 48 小时以内（[Understanding archive retrieval options](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects-retrieval-options.html)，2026-12-09 确认）
+- 判断：能说的是：观测值都在规格的范围之内。把每个文件 3 小时 30 分代入（文件数 ÷ `MapConcurrency`，向上取整）×（还原所需时间 + `RestorePollMinutes`）的公式，得到 17 小时 30 分，与实测的 17 小时 31 分 14 秒一致。默认的 `ApprovalValidityHours=24` 对 36 小时 31 分的 `Bulk` 不够。不能说的是：每个文件的还原用了多少分钟，以及 `Bulk` 的分钟级的完成时间（理由：时间。本地的轮询记录有缺口，没有再测量）
+- 下一步：把 `ApprovalValidityHours` 设为比你的估算更长。S3 Glacier Deep Archive 的 `Bulk`，72 可以使用。10 个文件的串行需要 35 小时（计算值，没有测量），所以 24 不够
+
+来自 SSE-KMS 加密的源存储桶的导入：3 个 256 KiB 的对象，角色使用模板创建的默认权限。
+
+| 条件 | 次数 | 结果 | 失败的阶段 |
+|---|---|---|---|
+| 默认的角色（没有 `kms:Decrypt`） | 3 | `COMPLETED_WITH_ERRORS`，3 个 `FAILED`，复制 0 B | `HashSource` 的 `GetObject`（`IngestFunctionRole`）因 `kms:Decrypt` 得到 `AccessDenied`（16〜18 秒结束） |
+| 只向 `IngestFunctionRole` 添加 `kms:Decrypt` | 1 | `COMPLETED_WITH_ERRORS`，3 个 `FAILED` | 晚一个阶段，在 `IngestCopy`（Step Functions 的 S3 `copyObject`，`IngestStateMachineRole`）得到 `S3.AccessDeniedException` |
+| 添加到两个角色 | 3 | `COMPLETED`，3 个 `INGEST_VERIFIED`，786,432 B | 无 |
+
+- 规格的记载：下载 SSE-KMS 的对象，需要该密钥的 `kms:Decrypt`（[Using server-side encryption with AWS KMS keys](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html)，2026-12-10 确认）。模板的说明中也写了不会添加它
+- 判断：需要权限的角色有 2 个（为计算哈希和核对而读取的函数，以及调用复制的状态机），只修正其中一个，失败会转移到下一个阶段。Fargate（超过 5 GiB）的任务角色是否也需要，没有测量（理由：范围外）
+- 下一步：源是 SSE-KMS 时，在批准之前，把该密钥的 `kms:Decrypt` 同时添加到 `IngestFunctionRole` 和 `IngestStateMachineRole`
+
+导入的 10 种情形的重新测量：`RequireSeparateApprover=true`，`ApprovalTimeoutHours=1`，`RestorePollMinutes=1`，`MapConcurrency=1`，各 3 次。
+
+| 情形 | 结果（各 3 次） | 执行时间 |
+|---|---|---|
+| 没有批准（`requireApproval: false`），64 B 和 1 MiB | `COMPLETED`，2 个文件 `INGEST_VERIFIED` | 8.4〜9.0 秒 |
+| 有批准（默认），约 30 秒之后批准 | `COMPLETED`，2 个文件 `INGEST_VERIFIED`。批准之前为 0 个文件 | 35.6、42.1 和 42.7 秒 |
+| 批准被拒绝 | `REJECTED_OR_TIMED_OUT`，0 个文件 | 4.9〜5.2 秒 |
+| 与启动者相同的主体批准 | `APPROVAL_REFUSED` | 5.0〜5.1 秒 |
+| 批准超时（1 小时） | `REJECTED_OR_TIMED_OUT`（`States.Timeout`） | 3,602.2〜3,603.5 秒 |
+| S3 Glacier Flexible Retrieval，256 KiB，`Expedited` | 1 个文件 `INGEST_VERIFIED` | 127.8〜128.1 秒 |
+| Access Point 中已有相同的键（64 B。源为 128 B） | 1 个文件 `EXISTS`。Access Point 中的文件仍为 64 B | 4.2〜4.5 秒 |
+| POSIX 元数据（所有者 1234，组 5678，模式 0100640，mtime 2020-01-02 03:04:05 UTC） | 复制之后立即为 0:1 和模式 644。执行 `reapply.sh` 之后：1234:5678，640，mtime 2020-01-02 03:04:05 UTC。SHA-256 不变 | 11.5〜13.8 秒 |
+| 54,525,952,000 B（约 50.8 GiB） | `COMPLETED_WITH_ERRORS`，1 个文件 `RESTORED_IN_BUCKET`。Access Point 中 0 个文件 | 4.2〜5.5 秒 |
+| 5,452,595,200 B（约 5.08 GiB），Fargate，3 次同时运行 | 1 个文件 `INGEST_VERIFIED`。NFS 的 SHA-256 与源一致，3/3 | 409.2〜410.6 秒 |
+
+- 观测：10 种情形的结果类别，全部与 2026-12-07〜2026-12-08 的测量一致。Fargate 的情形耗时 409〜411 秒，单独运行为 257.8 秒。POSIX 元数据的情形中，复制之后立即的所有者为 0:1，gid 因环境而异（2026-12-08 的测量中为 2）
+- 规格的记载：没有关于 Fargate 启动和传输时间的记述（2026-12-10 确认，查阅的页面：本模式的 README）。AWS 的故障排除页面中的 `show-creds` 示例，把 root 的 GID 显示为 `daemon`（gid 1）
+- 判断：Fargate 的情形在 3 次同时运行、另一个 FSx for ONTAP 实例、经由 NAT 的子网这几点上不同，因此不用于比较速度。能说的只有：同一个实现在约 410 秒内核对了 5.08 GiB
+- 下一步：写时间时，要写明条件，例如“3 次同时运行时约 410 秒（2026-12-10，128 MBps）”。写 gid 时，附上 `show-creds` 的输出。把 STS 的 ARN（`assumed-role/...`）作为 `requestedBy` 传入，被 `InvalidInput` 拒绝（8 次）。请传入 IAM 角色的 ARN
 
 </details>
 
@@ -2091,6 +2227,7 @@ python3 -m pytest shared/tests/test_archive_verify_*.py shared/tests/test_s3ap_h
 - [转移到归档类别的 9 种机制的比较](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/reference/comparison/archive-tiering-library-options.md)（日文）
 - [将文件移到 S3 Glacier 类并从卷中移除的用途与集成对象（Adoption Playbook）](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/archive-use-cases-and-integrations.md)（日文）
 - [导入文件的所有者、ACL 与审计（Adoption Playbook）](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md#owner-acl-and-audit-for-files-created-by-ingest-copyobject)（英文）
+- [Access Point 的 2 个授权层与导入的测量（Adoption Playbook）](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md)
 
 ---
 
