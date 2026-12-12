@@ -8,5 +8,5 @@
 #
 # Exact, and the two equal: boto3 and botocore are released together and a mismatch fails
 # at import. 1.44.10 is the first version with the new FSx operations and `CloneConfiguration`.
-boto3==1.44.13
-botocore==1.44.13
+boto3==1.44.23
+botocore==1.44.23
