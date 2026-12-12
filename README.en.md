@@ -103,7 +103,7 @@ New here? Start with **[Start here — from checking prerequisites to tearing it
 ### Data Lifecycle
 | Directory | Summary |
 |---|---|
-| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | Copies rarely accessed files to an S3 Glacier storage class bucket, then removes them from the volume after verification and approval. In the reverse direction, the same AWS SAM template also ingests objects from an S3 bucket into the FSx for ONTAP volume |
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | An implementation of archiveless (users need not think about where archived data is kept or which resources hold it). Copies rarely accessed files to an S3 Glacier storage class bucket, then removes them from the volume after verification and approval. In the reverse direction, the same AWS SAM template also ingests S3 data into the FSx for ONTAP volume as files, under file access permissions and audit logs. Removed files no longer open at their original path; getting one back means a restore wait of minutes to 48 hours |
 
 ### Infrastructure & Shared
 
