@@ -14,14 +14,14 @@ Dans un volume (l'endroit où sont stockés les fichiers) d'Amazon FSx for NetAp
 
 L'approche archiveless part de l'idée suivante : de même que le serverless dispense les utilisateurs (les personnes qui utilisent les fichiers) de se soucier de l'emplacement des serveurs et des ressources qui les font tourner, ils n'ont pas à se soucier de l'emplacement des données archivées ni des ressources qui les contiennent. Le « less » a le même sens que dans serverless : les serveurs ne disparaissent pas, ce sont les utilisateurs qui n'ont plus à s'en préoccuper. L'archive existe toujours de la même façon ; les utilisateurs n'ont simplement plus à gérer où elle est conservée.
 
-archive-verify-delete (ce code) met cette idée en œuvre entre FSx for ONTAP et Amazon S3. Il fonctionne dans deux sens, et le nom archiveless désigne les deux.
+archive-verify-delete (ce code) met cette idée en œuvre entre FSx for ONTAP et Amazon S3. Il comporte deux processus, le processus d'archivage (du volume vers S3 Glacier) et le processus d'ingestion (de S3 vers le volume), et le nom archiveless désigne les deux.
 
 - **Archivage**: Les fichiers peu consultés du volume sont copiés vers un compartiment d'une classe de stockage S3 Glacier (une classe économique pour la conservation à long terme). Un contrôle d'intégrité confirme que chaque copie est identique à son original ; une fois qu'une personne a approuvé, les fichiers originaux sont retirés du volume, ce qui libère de la capacité.
 - **Ingestion**: Les données de S3 sont copiées sur le volume FSx for ONTAP sous forme de fichiers. Les fichiers sont alors placés sous les permissions d'accès aux fichiers (ACL Windows, propriétaire UNIX) et sous les journaux d'audit d'ONTAP. Rien n'est retiré.
 
-Le « delete » du nom archive-verify-delete désigne l'étape qui retire les fichiers originaux dans le sens archivage. L'ingestion ne retire rien.
+Le « delete » du nom archive-verify-delete désigne l'étape qui retire les fichiers originaux dans le processus d'archivage. L'ingestion ne retire rien.
 
-Les deux sens sont des workflows serverless avec vérification et approbation, construits avec AWS Step Functions (service de workflows) et AWS Lambda (service d'exécution de fonctions). Les fichiers du volume sont lus et écrits par S3 Access Points (une entrée qui expose un volume par l'API S3).
+Les deux processus sont des workflows serverless avec vérification et approbation, construits avec AWS Step Functions (service de workflows) et AWS Lambda (service d'exécution de fonctions). Les fichiers du volume sont lus et écrits par S3 Access Points (une entrée qui expose un volume par l'API S3).
 
 **Portée de l'approche archiveless.** Ce n'est pas un accès transparent. Un fichier archivé puis retiré ne peut plus être ouvert à son chemin d'origine.
 
@@ -513,7 +513,7 @@ La colonne « Comment consulter » indique le chemin dans la console, ou les com
 | `LogRetentionInDays` | Défaut possible | Number, `90` | AllowedValues : 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653 | Vérifiez la politique de conservation des journaux de votre organisation | Durée de conservation en jours de tous les groupes de journaux que la pile crée. Seules les valeurs acceptées par CloudWatch Logs sont possibles (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653 ; [PutRetentionPolicy](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutRetentionPolicy.html), consulté le 2026-12-08) | Responsable de l'exploitation. `StateMachineLogLevel` |
 | `StateMachineLogLevel` | Défaut possible | String, `ERROR` | AllowedValues : ALL, ERROR, FATAL, OFF | Ce n'est pas une valeur à consulter | Choisissez parmi `ERROR` (échecs uniquement), `ALL` (tout), `FATAL` et `OFF`. Les données d'exécution (clés de fichiers) n'entrent dans les journaux à aucun niveau. Ne passez à `ALL` que pendant une investigation, en tenant compte du volume de journaux et de `LogRetentionInDays` | Responsable de l'exploitation. `LogRetentionInDays` |
 
-#### Groupe 7 : sens ingestion (facultatif)
+#### Groupe 7 : processus d'ingestion (facultatif)
 
 | Nom | Catégorie | Type et valeur par défaut | Contrainte | Comment consulter | Comment choisir | Qui décide, et avec quoi décider |
 |---|---|---|---|---|---|---|
@@ -2031,7 +2031,7 @@ Conditions : vérifié une fois chacun (2026-12-06 UTC. L'environnement est celu
 - J'ai lu dans Cost Explorer la facturation des 2 exécutions de 1 000 fichiers du 2026-11-30 UTC
 - Les résultats figurent dans les sections ci-dessous
 
-#### Vérification du sens ingestion (2026-12-07 UTC)
+#### Vérification du processus d'ingestion (2026-12-07 UTC)
 
 Conditions : vérifié une fois chacun (2026-12-07 UTC. L'environnement est celui du premier élément, avec un système de fichiers de 128 Mo/s, un nouveau volume de style UNIX créé pour cette vérification, `ApprovalSigning=true`, `RestorePollMinutes=1`)
 

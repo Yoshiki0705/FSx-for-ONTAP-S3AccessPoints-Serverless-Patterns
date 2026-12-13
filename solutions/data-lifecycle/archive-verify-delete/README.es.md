@@ -14,14 +14,14 @@ En un volumen (el lugar donde se guardan los archivos) de Amazon FSx for NetApp 
 
 Archiveless es la idea de que los usuarios (las personas que usan los archivos) no tengan que preocuparse de dónde se guardan los datos archivados ni de qué recursos los contienen, igual que serverless les ahorra pensar dónde están los servidores y qué recursos los ejecutan. El « less » significa lo mismo que en serverless: los servidores no desaparecen, sino que los usuarios dejan de tener que pensar dónde están. El archivo también sigue existiendo; los usuarios solo dejan de gestionar dónde se conserva.
 
-archive-verify-delete (este código) aplica la idea entre FSx for ONTAP y Amazon S3. Funciona en dos sentidos, y el nombre archiveless abarca ambos.
+archive-verify-delete (este código) aplica la idea entre FSx for ONTAP y Amazon S3. Tiene dos procesos, el proceso de archivado (del volumen a S3 Glacier) y el proceso de ingesta (de S3 al volumen), y el nombre archiveless abarca ambos.
 
 - **Archivado**: Los archivos de acceso poco frecuente del volumen se copian a un bucket con una clase de almacenamiento S3 Glacier (una clase de bajo coste para conservación a largo plazo). Una comprobación de integridad confirma que cada copia coincide con su original y, cuando una persona aprueba, los archivos originales se retiran del volumen, lo que libera capacidad.
 - **Ingesta**: Los datos de S3 se copian al volumen de FSx for ONTAP como archivos. Los archivos quedan entonces bajo permisos de acceso a archivos (ACL de Windows, propietario UNIX) y los registros de auditoría de ONTAP. No se retira nada.
 
-El « delete » del nombre archive-verify-delete designa el paso que retira los archivos originales en el sentido de archivado. La ingesta no retira nada.
+El « delete » del nombre archive-verify-delete designa el paso que retira los archivos originales en el proceso de archivado. La ingesta no retira nada.
 
-Ambos sentidos son flujos de trabajo sin servidor, con verificación y aprobación, basados en AWS Step Functions (un servicio de flujos de trabajo) y AWS Lambda (un servicio de ejecución de funciones). Los archivos del volumen se leen y se escriben mediante S3 Access Points (una entrada que expone un volumen a través de la API de S3).
+Ambos procesos son flujos de trabajo sin servidor, con verificación y aprobación, basados en AWS Step Functions (un servicio de flujos de trabajo) y AWS Lambda (un servicio de ejecución de funciones). Los archivos del volumen se leen y se escriben mediante S3 Access Points (una entrada que expone un volumen a través de la API de S3).
 
 **Alcance de archiveless.** No equivale a un acceso transparente. Un archivo archivado y retirado no se puede abrir en su ruta original.
 
@@ -512,7 +512,7 @@ La columna «Cómo consultarlo» indica la ruta de la consola o los comandos de 
 | `LogRetentionInDays` | Predeterminado válido | Number, `90` | AllowedValues: 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653 | Compruebe la norma de retención de registros de su organización | Los días de retención de todos los grupos de registros que crea la pila. Solo se pueden indicar los valores que acepta CloudWatch Logs (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653; [PutRetentionPolicy](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutRetentionPolicy.html), consultado el 2026-12-08) | Responsables de operación. `StateMachineLogLevel` |
 | `StateMachineLogLevel` | Predeterminado válido | String, `ERROR` | AllowedValues: ALL, ERROR, FATAL, OFF | No es un valor que se consulte | Elija entre `ERROR` (solo fallos), `ALL` (todo), `FATAL` y `OFF`. Los datos de la ejecución (las claves de los archivos) no entran en el registro con ningún nivel. Ponga `ALL` solo mientras investiga y sopese el volumen de registros con `LogRetentionInDays` | Responsables de operación. `LogRetentionInDays` |
 
-#### Grupo 7: Dirección de ingesta (opcional)
+#### Grupo 7: Proceso de ingesta (opcional)
 
 | Nombre | Categoría | Tipo y valor predeterminado | Restricción | Cómo consultarlo | Cómo elegir | Quién decide y qué se decide junto |
 |---|---|---|---|---|---|---|
@@ -2028,7 +2028,7 @@ Condiciones: 1 vez cada una (2026-12-06 UTC. El entorno es el del primer punto, 
 - La factura de las 2 ejecuciones de 1.000 archivos del 2026-11-30 UTC se leyó en Cost Explorer
 - Los resultados están en las secciones siguientes
 
-#### Comprobación de la dirección de ingesta (2026-12-07 UTC)
+#### Comprobación del proceso de ingesta (2026-12-07 UTC)
 
 Condiciones: 1 vez cada una (2026-12-07 UTC. El entorno es el del primer punto, el sistema de archivos es de 128 MBps, un volumen nuevo de estilo UNIX creado para esta comprobación, `ApprovalSigning=true`, `RestorePollMinutes=1`)
 

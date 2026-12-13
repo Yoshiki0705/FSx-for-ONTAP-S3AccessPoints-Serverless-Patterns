@@ -6,7 +6,7 @@
 
 ## 概述
 
-![兩層結構圖。封存方向：Amazon FSx for NetApp ONTAP 磁碟區上的檔案經 S3 Access Points 複製到 S3 儲存貯體，完成完整性檢查和核准後刪除原檔案。匯入方向：S3 儲存貯體中的物件經 S3 Access Points 複製到磁碟區，不刪除任何內容](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview@2x.png)
+![兩層結構圖。封存處理：Amazon FSx for NetApp ONTAP 磁碟區上的檔案經 S3 Access Points 複製到 S3 儲存貯體，完成完整性檢查和核准後刪除原檔案。匯入處理：S3 儲存貯體中的物件經 S3 Access Points 複製到磁碟區，不刪除任何內容](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview@2x.png)
 
 [深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-dark@2x.png)
 
@@ -14,14 +14,14 @@ Amazon FSx for NetApp ONTAP（以下簡稱 FSx for ONTAP，AWS 的受管檔案�
 
 Archiveless（封存無感化）的想法是：正如無伺服器讓使用者不必在意伺服器在哪裡、由哪些資源執行，它讓使用者（使用檔案的人）不必在意已封存資料存放在哪裡、由哪些資源保存。名稱中的「less」與 serverless 的「less」意思相同：伺服器並沒有消失，而是使用者不必再在意它在哪裡；封存同樣仍然存在，只是使用者不必再管理它存放在哪裡。
 
-archive-verify-delete（本程式碼）在 FSx for ONTAP 與 Amazon S3 之間實作這個想法。有兩個方向，Archiveless 這個名稱同時指這兩個方向。
+archive-verify-delete（本程式碼）在 FSx for ONTAP 與 Amazon S3 之間實作這個想法。有兩個處理，即封存處理（從磁碟區到 S3 Glacier）和匯入處理（從 S3 到磁碟區）。Archiveless 這個名稱同時指這兩個處理。
 
 - **封存**: 把磁碟區上存取頻率低的檔案複製到 S3 Glacier 系列儲存類別（適合長期保存的低價類別）的儲存貯體。以完整性檢查確認副本與原檔案一致，並經人核准後，從磁碟區移除原檔案，騰出容量。
 - **匯入**: 把 S3 中的資料以檔案形式複製到 FSx for ONTAP 磁碟區。檔案處於檔案存取權限（Windows ACL、UNIX 擁有者）和 ONTAP 稽核日誌的管控之下。不移除任何內容。
 
-名稱 archive-verify-delete 中的 `delete` 指封存方向中移除原檔案的步驟。匯入方向不移除任何內容。
+名稱 archive-verify-delete 中的 `delete` 指封存處理中移除原檔案的步驟。匯入處理不移除任何內容。
 
-兩個方向都是以 AWS Step Functions（工作流程服務）和 AWS Lambda（函式執行服務）建構、附檢查與核准的無伺服器工作流程。磁碟區中的檔案透過 S3 Access Points（以 S3 API 操作磁碟區的入口）讀寫。
+兩個處理都是以 AWS Step Functions（工作流程服務）和 AWS Lambda（函式執行服務）建構、附檢查與核准的無伺服器工作流程。磁碟區中的檔案透過 S3 Access Points（以 S3 API 操作磁碟區的入口）讀寫。
 
 **Archiveless 的範圍。** 這不等於透明存取。已封存並移除的檔案無法在原路徑開啟。
 
@@ -512,7 +512,7 @@ sam deploy
 | `LogRetentionInDays` | 可預設 | Number，`90` | AllowedValues: 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653 | 確認組織的日誌保留規程 | 這是堆疊建立的所有日誌組的保留天數。只能指定 CloudWatch Logs 接受的值（1、3、5、7、14、30、60、90、120、150、180、365、400、545、731、1096、1827、2192、2557、2922、3288、3653。[PutRetentionPolicy](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutRetentionPolicy.html)，2026-12-08 查閱） | 維運負責人。`StateMachineLogLevel` |
 | `StateMachineLogLevel` | 可預設 | String，`ERROR` | AllowedValues: ALL, ERROR, FATAL, OFF | 這不是需要查詢的值 | 從 `ERROR`（僅失敗）、`ALL`（全部）、`FATAL`、`OFF` 中選擇。執行的資料（檔案的鍵），在任何級別下都不會進入日誌。僅在調查期間設為 `ALL`，並考慮日誌量與 `LogRetentionInDays` 的平衡 | 維運負責人。`LogRetentionInDays` |
 
-#### 組 7：匯入方向（可選）
+#### 組 7：匯入處理（可選）
 
 | 名稱 | 類別 | 型別與預設值 | 約束 | 查詢方法 | 選擇方法 | 決定者，以及需要一起決定的專案 |
 |---|---|---|---|---|---|---|
@@ -2030,7 +2030,7 @@ Step Functions 的執行歷史和日誌（`/aws/vendedlogs/states/<stack>-archiv
 - 用 Cost Explorer 讀取了 2026-11-30 UTC 兩次 1,000 個檔案的執行的賬單
 - 結果見下面各節
 
-#### 匯入方向的確認（2026-12-07 UTC）
+#### 匯入處理的確認（2026-12-07 UTC）
 
 條件：各確認 1 次（2026-12-07 UTC。環境與開頭的專案相同，檔案系統為 128 MBps，為這次確認新建的 UNIX 樣式的磁碟區，`ApprovalSigning=true`，`RestorePollMinutes=1`）
 
