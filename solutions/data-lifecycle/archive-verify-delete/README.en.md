@@ -2480,6 +2480,9 @@ To confirm that the tests detect a broken deletion decision, I ran `test_does_no
 
 ## Related documents
 
+- [Archiveless: Archive and Ingest Between FSx for ONTAP and S3 With Checks and Approval, as Reusable Serverless Code](https://dev.to/aws-builders/archiveless-archive-and-ingest-between-fsx-for-ontap-and-s3-with-checks-and-approval-as-reusable-3n2i) (Japanese: [Hatena Blog](https://hakobiya.hatenablog.com/entry/fsxn-s3ap-archive-verify-delete))
+- [Free Up FSx for ONTAP Capacity Without Tracking Archived Files: Reusable Code to Archive to S3 Glacier With Approval](https://dev.to/aws-builders/free-up-fsx-for-ontap-capacity-without-tracking-archived-files-reusable-code-to-archive-to-s3-3j2m) (Japanese: [Hatena Blog](https://hakobiya.hatenablog.com/entry/fsxn-s3ap-archive-verify-delete-measured))
+- [Use S3 Data as Files Under Access Permissions and Audit Logs on FSx for ONTAP: Reusable Serverless Ingest Code](https://dev.to/aws-builders/use-s3-data-as-files-under-access-permissions-and-audit-logs-on-fsx-for-ontap-reusable-serverless-5aoo) (Japanese: [Hatena Blog](https://hakobiya.hatenablog.com/entry/fsxn-s3ap-ingest-file-governance))
 - [Architecture](docs/architecture.en.md)
 - [S3 Access Points compatibility notes](../../../docs/s3ap-compatibility-notes.en.md)
 - [Comparison of nine approaches to moving files to archive classes](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/reference/comparison/archive-tiering-library-options.md) (in Japanese)
