@@ -1,4 +1,4 @@
-# archive-verify-delete：僅用 S3 API 複製、核對，並在核准後刪除的封存
+# archive-verify-delete：實作「封存無感化」（archiveless）、附核對與核准的封存與匯入工作流程
 
 🌐 **Language / 言語**: [日本語](README.md) | [English](README.en.md) | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | 繁體中文 | [Français](README.fr.md) | [Deutsch](README.de.md) | [Español](README.es.md)
 
@@ -10,15 +10,68 @@
 
 [深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-dark@2x.png)
 
-本方案把 Amazon FSx for NetApp ONTAP（以下簡稱 FSx for ONTAP）磁碟區上存取頻率低的檔案，轉移到 S3 Glacier 系列儲存類別的儲存貯體，並在核准之後刪除原檔案。它由 AWS SAM 範本和函式程式碼構成，建立 3 個 AWS Step Functions 狀態機器（`archive`、`restore`、`ingest`）和 10 個 AWS Lambda 函式。以下把這套機制稱為「本模式」。本模式也包含反方向的「匯入」（把 S3 儲存貯體中的物件複製到磁碟區上）。
+Amazon FSx for NetApp ONTAP（以下簡稱 FSx for ONTAP，AWS 的受管檔案儲存）的磁碟區（存放檔案的地方）裡，例如已結束專案的檔案會保留多年卻幾乎沒人開啟，持續佔用容量。反過來，也有人想在檔案存取權限和 ONTAP 稽核日誌的管控下使用放在 S3 裡的資料。
 
-**會有什麼變化。** 複製、核對、刪除、恢復這些工作由狀態機器完成。人只負責啟動執行和做出核准的判斷。檔案的讀取、寫入和刪除使用 S3 Access Points 的 S3 API。這些工作既不需要掛載 NFS，也不需要 SMB 共享。例外有兩個：按最後存取時間選擇的 `selection=ATIME` 和屬性的獲取，要使用 ONTAP REST API（VPC 內的 Lambda 函式、ONTAP 憑證、管理端點）；恢復之後重新設定所有者、模式和修改時間，要在透過 NFS 掛載了該磁碟區的主機上進行。
+Archiveless（封存無感化）的想法是：正如無伺服器讓使用者不必在意伺服器在哪裡、由哪些資源執行，它讓使用者（使用檔案的人）不必在意已封存資料存放在哪裡、由哪些資源保存。名稱中的「less」與 serverless 的「less」意思相同：伺服器並沒有消失，而是使用者不必再在意它在哪裡；封存同樣仍然存在，只是使用者不必再管理它存放在哪裡。
 
-**適用對象。** 面向希望把存取頻率低的檔案轉移到物件儲存、降低磁碟區使用量的基礎設施或儲存負責人。前提是可以使用 AWS CLI 和 AWS SAM CLI，並且可以給 FSx for ONTAP 的磁碟區附加 S3 Access Points。
+archive-verify-delete（本程式碼）在 FSx for ONTAP 與 Amazon S3 之間實作這個想法。有兩個方向，Archiveless 這個名稱同時指這兩個方向。
 
-**下一步。** 在[首次 dry run](#首次-dry-run)中，把不超過 5 個檔案複製到封存用儲存貯體並核對（不刪除）。自己環境中的值，在[參數的選擇](#參數的選擇)中決定。允許在正式的磁碟區上執行刪除之前，請先完成[上線前確認專案](#上線前確認專案)。
+- **封存**: 把磁碟區上存取頻率低的檔案複製到 S3 Glacier 系列儲存類別（適合長期保存的低價類別）的儲存貯體。以完整性檢查確認副本與原檔案一致，並經人核准後，從磁碟區移除原檔案，騰出容量。
+- **匯入**: 把 S3 中的資料以檔案形式複製到 FSx for ONTAP 磁碟區。檔案處於檔案存取權限（Windows ACL、UNIX 擁有者）和 ONTAP 稽核日誌的管控之下。不移除任何內容。
 
-一個檔案按下列順序處理。中途條件不再成立的檔案，會被排除在刪除對象之外。這裡的條件是：複製之後的 ETag、大小和檢查總和與台帳中的值一致，並且核准之後原檔案的 ETag 和大小仍與台帳中的值相同。
+名稱 archive-verify-delete 中的 `delete` 指封存方向中移除原檔案的步驟。匯入方向不移除任何內容。
+
+兩個方向都是以 AWS Step Functions（工作流程服務）和 AWS Lambda（函式執行服務）建構、附檢查與核准的無伺服器工作流程。磁碟區中的檔案透過 S3 Access Points（以 S3 API 操作磁碟區的入口）讀寫。
+
+**Archiveless 的範圍。** 這不等於透明存取。已封存並移除的檔案無法在原路徑開啟。
+
+**取回時的等待。** 取回需要送出恢復請求，並等待 S3 Glacier 物件的還原。等待為數分鐘到 48 小時，取決於儲存類別和 `tier`（S3 Glacier 還原速度的指定）。使用者必須接受這個等待。
+
+**不必追蹤位置的分工。** 台帳（DynamoDB 表）記錄每個檔案的去向。狀態機器（Step Functions 工作流程）負責複製、完整性檢查、移除、恢復和匯入。運作期間，人負責啟動執行和核准。此外，初始設定（Access Point 政策，以及匯入之前的上層資料夾 ACL）和恢復之後的屬性重設（在以 NFS 掛載了磁碟區的主機上設定擁有者、模式、修改時間）也由人完成。啟動並核准執行的人，在本文件中稱為「維運人員」（[本文使用的術語](#本文使用的術語)）。
+
+**能得到什麼。** 可重複使用的程式碼。AWS SAM 範本建立 2 個狀態機器（`archive`、`restore`），只有設定了 `IngestSourceBucketName` 時才再建立 `ingest`。Lambda 函式最多 10 個，匯入函式和 ONTAP REST 函式只在設定相應參數時建立。程式碼位於儲存庫 FSx-for-ONTAP-S3AccessPoints-Serverless-Patterns（以下稱模式儲存庫）的 `solutions/data-lifecycle/archive-verify-delete/`。
+
+**適用對象。**
+
+- 判斷是否與自己的組織相關的人（IT 管理員、規劃人員、管理者）：本概述可以讓你判斷是否存在「想騰出磁碟區的容量」或「想在檔案權限和稽核下使用 S3 資料」的課題。移除檔案之前一定有人的核准。
+- 部署的工程師：能使用 AWS CLI 和 AWS SAM CLI，並能為 FSx for ONTAP 磁碟區掛接 S3 Access Points。
+
+**如何開始。** 從下面兩項中選一項開始。前提（工具、權限、Access Point 的條件）見[準備事項](#準備事項)。
+
+- 封存：從 5 個以內檔案的 dry run 開始。不移除原檔案，要決定的值只有 4 個。[首次 dry run](#首次-dry-run)
+- 匯入：匯入幾個物件，先等待維運人員核准。核准之前不複製任何內容。[匯入的首次執行](#匯入的首次執行)
+
+### 已確認的範圍與影響判斷的限制
+
+**已確認的範圍。** 透過單元測試，以及在東京區域（ap-northeast-1）的實際環境中確認。已確認和未確認的內容見[測量記錄](#測量記錄)和[限制與未確認事項](#限制與未確認事項)。
+
+**影響判斷的限制。**
+
+- 已封存並移除的檔案無法在原路徑開啟。取回時等待還原的時間為數分鐘到 48 小時。48 小時是 AWS 記載的 S3 Glacier Deep Archive `Bulk` 的通常耗時，不是上限的保證（見[參數的選擇](#參數的選擇)中的 `ApprovalValidityHours` 和 `RestorePollMinutes`）。等待時間是每個檔案的值。`restore` 的 `tier` 預設值是 `Bulk`，`MapConcurrency` 的預設值是 1，所以恢復多個檔案時的等待會依檔案數累加。估算用的公式在[上線前確認專案](#上線前確認專案)的「匯入中還原的等待與核准有效期」列。
+- 這不是備份。副本只有 1 份（設定第二個儲存貯體時為 2 份），沒有特定時間點的復原點（[與備份的分工](#與備份的分工)）。
+- 封存用儲存貯體不設定不可變性機制（[保留期限與不可變性的處理](#保留期限與不可變性的處理)）。
+- 適合與不適合的條件見[適用與不適用的條件](#適用與不適用的條件)中的表。
+
+### 閱讀順序
+
+部署時依下列順序閱讀。
+
+| 階段 | 閱讀位置 | 能得到什麼 |
+|---|---|---|
+| 1. 確認前提 | [準備事項](#準備事項) | 所需的工具、權限和 Access Point 的條件 |
+| 2a. 首次執行（封存） | [首次 dry run](#首次-dry-run) | 複製並檢查不超過 5 個檔案（不移除原檔案）。要決定的值只有 4 個 |
+| 2b. 首次移除（封存） | [首次移除（測試用）](#首次移除測試用) | 核准之後，實際移除 1 到 3 個測試檔案，並確認結果 |
+| 2c. 首次還原（封存） | [首次還原](#首次還原) | 還原 1 個已移除的測試檔案，確認等待時間和結果 |
+| 2d. 首次執行（匯入） | [匯入的首次執行](#匯入的首次執行) | 加上 `IngestSourceBucketName` 部署，核准後匯入幾個物件。不移除任何內容 |
+| 3. 自己環境的值 | [參數的選擇](#參數的選擇) | 決定 37 個參數的順序和依據 |
+| 4. 理解運作原理 | [處理流程](#處理流程)、[核准操作](#核准操作) | 狀態的轉換，核准與拒絕的操作 |
+| 5. 上線之前 | [上線前確認專案](#上線前確認專案)、[正式執行](#正式執行) | 在正式環境磁碟區上允許移除之前的確認。每一列標明適用對象（封存、匯入、共通）。確認之後進行封存的正式執行 |
+| 6. 參考 | [測量記錄](#測量記錄)、[限制與未確認事項](#限制與未確認事項) | 已確認的內容和未確認的內容 |
+| 遇到問題時 | [首次執行中的問題與對策](#首次執行中的問題與對策) | Python、SSO、既有的 `samconfig.toml` 等因環境而起的失敗 |
+
+### 運作要點
+
+**檔案的讀寫路徑。** 複製、完整性檢查、移除、恢復這些工作使用 S3 Access Points 的 S3 API。這些工作既不需要掛載 NFS，也不需要 SMB 共享。例外有兩個：按最後存取時間選擇的 `selection=ATIME` 和屬性的獲取，要使用 ONTAP REST API（VPC 內的 Lambda 函式、ONTAP 憑證、管理端點）；恢復之後重新設定所有者、模式和修改時間，要在透過 NFS 掛載了該磁碟區的主機上進行。
 
 1. 在台帳（DynamoDB 表）中記錄原檔案的大小、ETag、SHA-256 和 CRC64NVME
 2. 指定儲存類別，用 `CopyObject` 複製到封存用儲存貯體（鍵為 `<ArchivePrefix><runId>/<原來的鍵>`）
@@ -28,13 +81,13 @@
 
 恢復時，先從台帳中查詢對象檔案，請求還原儲存貯體中的物件，等待完成，再用 `CopyObject` 把檔案放回 Access Point。恢復的檔案會被重新讀取，並與台帳中的 SHA-256 和 CRC64NVME 核對。
 
+### 保留期限與不可變性的處理
 本模式不使用 S3 Object Lock、S3 Glacier Vault Lock、AWS Backup Vault Lock、SnapLock 和快照鎖定，範本中也沒有寫入。因為不設定保留期限，所以對封存用儲存貯體中的物件，只要有權限就可以刪除。本模式的前提，以及與其他方式的比較，見[轉移到封存類別的 9 種機制的比較](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/reference/comparison/archive-tiering-library-options.md)（日文）。
-
 ### 適用與不適用的條件
 
 | 適用的條件 | 不適用的條件（請選擇其他手段） |
 |---|---|
-| 存取頻率低的檔案佔用著 SSD 容量，並且檔案系統的 SSD 容量可以縮小 | 第 1 代檔案系統的 SSD 預置容量只能增加，不能減少，因此轉移檔案後 SSD 的費用不會下降。第 2 代和第 3 代可以縮小，但需要數小時到數週，並且 SSD 使用率超過 80 % 時會暫停（[File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html)，2026-12-08 確認）。請先確認容量池分層是否已經足夠 |
+| 存取頻率低的檔案佔用著 SSD 容量，並且檔案系統的 SSD 容量可以縮小 | 第 1 代檔案系統的 SSD 預置容量只能增加，不能減少（AWS 文件的記載）。因此我認為轉移檔案後 SSD 的費用不會下降（這是根據該記載得出的判斷，費用沒有測量）。第 2 代和第 3 代可以縮小，但需要數小時到數週，並且 SSD 使用率超過 80 % 時會暫停（[File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html)，2026-12-08 確認）。請先確認容量池分層是否已經足夠 |
 | 單個檔案的大小在 128 KiB 以上（預設下限），且每個檔案都可以獨立讀取 | 小檔案佔大多數的磁碟區。S3 Glacier Flexible Retrieval 和 S3 Glacier Deep Archive 會在每個物件上增加 40 KB 的中繼資料，S3 Glacier Instant Retrieval 則把每個物件至少按 128 KB 計費（[Amazon S3 儲存類別的比較](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare)，2026-11-26 確認）。對於小檔案，增加的部分會比實際資料還大 |
 | 轉移之前人可以確認清單，並且可以接受等待核准的時間 | 希望不經核准就自動刪除的維運方式。本模式的刪除在沒有核准時不會執行 |
 | 恢復可以花數分鐘到數十小時（取決於儲存類別和 `tier`） | 開啟後持續寫入的檔案（資料庫、VM 的磁碟映像），以及只轉移表格式資料中一部分的用途 |
@@ -48,7 +101,7 @@
 | 想要保護的物件 | 適用的手段 | 手段一側的條件（文件的記載，2026-12-08 確認） |
 |---|---|---|
 | 因誤刪或損壞，需要恢復到某個時間點的磁碟區 | FSx for ONTAP 磁碟區的備份（自動每日備份、AWS Backup） | 恢復目標是同一區域 FSx for ONTAP 檔案系統上的新磁碟區。為備份建立快照時，如果磁碟區的 SSD 使用率超過 98 %，備份會失敗（[Protecting your data with volume backups](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/using-backups.html)） |
-| 以檔案為單位恢復最近的誤刪 | 磁碟區的快照 | 佔用同一個磁碟區的容量。保留快照期間，即使刪除檔案，這部分容量也不會空出來。在保留期間，這與「騰出容量」這一本模式的目的不能同時成立 |
+| 以檔案為單位恢復最近的誤刪 | 磁碟區的快照 | 佔用同一個磁碟區的容量。快照保留著已移除的檔案時，檔案的全部大小不會空出來。測量中，在寫入後做了快照的 1 GiB 檔案被移除後，使用量減少了約 800 MiB（有儲存效率功能的磁碟區，1 次。快照的使用量超過了快照預留的部分，侵占了磁碟區的使用量）。沒有快照時，10 秒內就空出來了 |
 | 複製到另一個檔案系統 | SnapMirror | 目標端也需要容量 |
 | 長期保管存取頻率低的檔案，並按檔案取出 | 本模式 | 不滿足保留期限和不可變性。恢復的等待時間為數分鐘到數十小時 |
 
@@ -60,13 +113,17 @@ FSx for ONTAP 磁碟區的自動每日備份在建立檔案系統時預設啟用
 
 | 術語 | 含義 |
 |---|---|
+| 使用者 | 使用檔案的人。想取回檔案時，必須接受還原的等待 |
+| 維運人員 | 啟動執行並核准的人。運作期間人的日常工作是這兩件事；初始設定和恢復之後的屬性重設也由人完成 |
+| 主體 | IAM 使用者或角色等呼叫 API 的一方。「啟動的人和核准的人相同」指的是這個主體相同 |
 | Access Point | 附加到磁碟區上的 S3 Access Points 的一個入口。與 S3 儲存貯體一樣，可以用別名（代替儲存貯體名稱使用的名稱）來呼叫。功能的名稱是「S3 Access Points」 |
 | 台帳 | 儲存每個檔案的狀態（`SELECTED`、`VERIFIED`、`APPROVED`、`DELETED` 等）、檢查總和、屬性和核准記錄的 DynamoDB 表。鍵為 `(runId, key)` |
 | `runId` | 一次執行的識別符號。會出現在封存用儲存貯體的鍵和台帳的鍵中。如果輸入中沒有指定，則使用 Step Functions 執行的名稱 |
 | 複本 | 在封存用儲存貯體中建立的物件。第 2 份複本是在同一區域的另一個儲存貯體中建立的另一個複本 |
 | dry run | `dryRun=true` 的執行。進行到建立複本和核對為止，不刪除原檔案。也有等待核准的步驟 |
 | 恢復 | 從複本把檔案放回磁碟區的 Access Point 的處理（`restore` 狀態機器）。使 S3 Glacier 的物件變為可讀的操作寫作「還原」，是恢復的一部分 |
-| ETag、SHA-256、CRC64NVME | ETag 是用來檢視物件內容是否發生變化的值（本模式不檢測內容以外的變更，參見「在實際環境的執行中確認的行為」）。SHA-256 和 CRC64NVME 是整個檔案內容的檢查總和 |
+| ETag | S3 為每個物件傳回的值。在 FSx for ONTAP 的 S3 Access Points 上，它不是內容的雜湊。在本環境的測量中（各 1 次），用 `touch` 只改修改時間時它會變化；大小和 mtime 相同但內容不同的 3 個檔案傳回了相同的值；`chown` 和 `chmod` 不會使它變化。本程式碼把 ETag 當作大小或修改時間變化的訊號，與台帳的值比較，內容是否一致則用 SHA-256 和 CRC64NVME 確認 |
+| SHA-256、CRC64NVME | 整個檔案內容的檢查總和 |
 | 任務權杖 | Step Functions 的 `waitForTaskToken` 發出的、用於接收核准響應的字串。核准者用它返回核准或拒絕 |
 | `claim` | 呼叫 `delete` 函式時傳入的、呼叫方執行的 ARN。只刪除與台帳中的 `approvalExecutionArn` 一致的條目 |
 | `reconcile` | `delete` 函式的一種動作，根據 Access Point 的狀態整理中斷的刪除所殘留的 `DELETING` 和 `APPROVED` 條目。它不是獨立的 Lambda 函式。對同一個 `runId` 附加 `"resume": true` 啟動時執行 |
@@ -197,15 +254,177 @@ aws s3 rm s3://<ArchiveBucketName>/<ArchivePrefix>trial-001/ --recursive
 
 `EnableArchiveVersioning=true` 時，會殘留刪除標記和舊版本。撤除試用堆疊的步驟，見[更新、撤除、重建](#更新撤除重建)。
 
+接下來是[首次移除（測試用）](#首次移除測試用)。
+
+### 首次移除（測試用）
+dry run 之後，實際移除幾個測試檔案，確認核准、移除條件和帳本（ledger）的記錄。這次執行移除的檔案，是[首次還原](#首次還原)的對象。移除後的檔案無法在原路徑開啟，所以只使用 1 到 3 個可以移除的測試檔案。
+本節的步驟，來自本 README 的[啟動輸入](#封存archive-狀態機器)表、程式碼（`functions/delete/handler.py`、`functions/approval/handler.py`、`shared/archive_verify/plan.py`）和 `template.yaml`。這組輸入，沒有為本 README 執行過。從核准到刪除的執行，用其他輸入確認過 1 次（2026-12-08，見[首次 dry run](#首次-dry-run)步驟 4 的補充）。
+開始之前，先滿足下面幾點。
+
+- 在非正式環境的資料夾中，放 1 到 3 個可以移除的測試檔案（128 KiB 以上）。小於 128 KiB 的檔案，預設不會被選中（`MinFileSizeBytes`）。
+- 讓 Access Point 的使用者可以寫入這些檔案的上層目錄。不能寫入時，複製能完成，但 `DeleteObject` 會因 `AccessDenied` 失敗，項目停在 `DELETING`，檔案保留（[Access Point 的檔案系統使用者](#access-point-的檔案系統使用者)）。
+- 移除之後，封存用儲存貯體中的副本，就是該檔案唯一的實體（未設定第二個副本時）。這個副本，在首次還原完成之前不要刪除。與 dry run 一樣，會產生儲存費用和最短儲存期限（`GLACIER` 為 90 天，`DEEP_ARCHIVE` 為 180 天）。
+
+步驟：
+1. 決定由誰核准。
+   - 兩個人試用：啟動的人和核准的人使用不同的 IAM 角色。`RequireSeparateApprover` 保持 `true`（預設值）（[核准者角色與啟動者角色的範例](#核准者角色與啟動者角色的範例)）。
+   - 一個人試用：只在試用的堆疊上，把 `samconfig.toml` 中的 `"RequireSeparateApprover=true"` 改為 `"RequireSeparateApprover=false"`，用 `sam build && sam deploy` 更新。在沒有等待核准的執行時進行（[更新、撤除、重建](#更新撤除重建)）。代價是，啟動執行的人可以核准自己的執行，所以把啟動和核准分開的檢查不起作用。這是用於驗證的設定，正式環境保持 `true`（[自己核准會得到 `APPROVAL_REFUSED`](#自己核准會得到-approval_refused)）。
+2. 啟動移除執行。`runId` 使用與 dry run 不同的值（用過的 `runId` 會成為輸入錯誤）。`prefix` 是開始前準備好的測試檔案所在的資料夾，以 `/` 結尾。`dryRun` 是 JSON 的布林值 `false`，字串 `"false"` 會成為輸入錯誤。
+   ```bash
+   aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
+     --input '{"runId": "trial-002", "olderThanDays": 0, "prefix": "<folder that holds the test files>/", "maxFiles": 3, "storageClass": "GLACIER", "dryRun": false}'
+   ```
+   `RequireSeparateApprover=true` 時，在輸入中加上 `requestedBy`，值為啟動者的主體 ARN（`aws sts get-caller-identity --query Arn --output text` 的輸出）。為 `false` 時可以省略。
+3. 核准。收到核准請求的郵件（主旨 `Approval needed: archive run trial-002`）後，先在核准之前閱讀移除清單，確認其中只有可以移除的檔案（[核准的決定方式](#核准的決定方式)）。
+   ```bash
+   aws s3 cp s3://<ArchiveBucketName>/manifests/trial-002.json -
+   ```
+   核准和拒絕的命令在[核准命令](#核准命令)中。權杖位於 `/<stack>/approvals/trial-002`。如果無人核准，執行會在 `ApprovalTimeoutHours`（預設 72 小時）後結束，不會移除任何檔案。
+4. 確認結果。下面 3 點全部成立，就說明檔案已被移除。
+   - 執行是 `SUCCEEDED`，結果檔案的 `outcome` 是 `COMPLETED`。
+     ```bash
+     aws s3 cp s3://<ArchiveBucketName>/manifests/trial-002-result.json -
+     ```
+   - 帳本項目的 `status` 是 `DELETED`。
+     ```bash
+     aws dynamodb get-item --table-name <stack>-ledger \
+       --key '{"runId":{"S":"trial-002"},"key":{"S":"<key>"}}' \
+       --projection-expression '#s' --expression-attribute-names '{"#s":"status"}'
+     ```
+   - Access Point 中已沒有該鍵。
+     ```bash
+     aws s3api list-objects-v2 --bucket <AccessPointAlias> --prefix <key>
+     ```
+   `outcome` 為 `COMPLETED_WITH_ERRORS` 時，前往[故障時的處理](#故障時的處理)。其他 `outcome` 的含義，見[首次 dry run](#首次-dry-run)步驟 7 的表。
+5. 下一步是[首次還原](#首次還原)。`runId` 用 `trial-002`，`keys` 用被移除檔案的鍵。
+6. 為了一個人試用而設為 `RequireSeparateApprover=false` 的堆疊，要改回 `true` 並更新，或者重新建立。
+
+### 首次還原
+把封存執行移除的測試檔案還原 1 個，並確認等待時間和結果。在移除原檔案的執行（`dryRun=false`。[首次移除（測試用）](#首次移除測試用)）之後進行。dry run 不移除任何檔案，所以沒有可還原的對象。移除後的檔案無法在原路徑開啟，要取回就需要提出還原請求並等待。等待時間由儲存類別和 `tier` 決定，從幾分鐘到 48 小時。
+1. 決定要還原的檔案。`runId` 是移除該檔案的封存執行的 ID（範例中為 `trial-002`），`keys` 是封存輸入選中該檔案時的鍵。台帳中為 `DELETED` 的檔案是對象。
+2. 啟動 `restore` 狀態機器（堆疊輸出 `RestoreStateMachineArn`）。`restoreRunId` 由您自己決定，它會成為結果檔名的一部分。`tier` 是 `Expedited`、`Standard`、`Bulk` 之一，省略時為 `Bulk`。
+   ```bash
+   aws stepfunctions start-execution --state-machine-arn <RestoreStateMachineArn> \
+     --input '{"runId": "trial-002", "keys": ["<key>"], "tier": "Standard", "restoreRunId": "restore-001"}'
+   ```
+3. 等待。執行每隔 `RestorePollMinutes`（預設 30 分鐘）確認一次還原是否完成。在 S3 Glacier Flexible Retrieval 的 `Standard` 下，第 1 個 256 KiB 檔案在請求 3 小時 10 分鐘後回來了（1 次觀測。[恢復](#恢復)）。還原多個檔案時，如果 `MapConcurrency` 為 1，等待時間會按檔案數累加。
+4. 確認結果。執行為 `SUCCEEDED`，且執行輸出中的 `reapply.outcome` 為 `COMPLETED` 時，檔案已回到 Access Point，並與台帳的 SHA-256、CRC64NVME 和大小一致（台帳項目為 `RESTORE_VERIFIED`）。為 `COMPLETED_WITH_ERRORS` 時，請看 [恢復](#恢復) 中的 4 個條件。結果檔案可用下面的指令讀取。在 2026-12-08 的 2 次真實還原中，結果檔案沒有寫出，結果只出現在執行輸出中；讀不到時，請讀執行輸出。這 2 個指令沒有為本 README 執行過。
+   ```bash
+   aws s3 cp s3://<ArchiveBucketName>/manifests/trial-002-restore-restore-001-result.json -
+   aws s3api list-objects-v2 --bucket <AccessPointAlias> --prefix <key>
+   ```
+5. 還原後檔案的所有者、模式和修改時間與原檔案不同。重新設定的步驟在 [屬性的重新設定](#屬性的重新設定) 中。
+
+全部輸入項見 [恢復（`restore` 狀態機器）](#恢復restore-狀態機器)。
+
+接下來，先看一遍[上線前確認專案](#上線前確認專案)中「對象」為「封存」和「共通」的列，然後進行[正式執行](#正式執行)。
+
 ### 正式執行
 
-dry run 透過之後，在允許對正式的磁碟區執行刪除之前，先完成[上線前確認專案](#上線前確認專案)。執行到刪除為止的執行，用 JSON 的布林值傳入 `"dryRun": false`，並把啟動者的主體 ARN 填入 `requestedBy`。字串 `"false"` 會成為輸入錯誤，不會執行刪除。
+先做[首次移除（測試用）](#首次移除測試用)和[首次還原](#首次還原)。在允許對正式的磁碟區執行刪除之前，先看一遍[上線前確認專案](#上線前確認專案)中「對象」為「封存」和「共通」的列。執行到刪除為止的執行，用 JSON 的布林值傳入 `"dryRun": false`，並把啟動者的主體 ARN 填入 `requestedBy`。字串 `"false"` 會成為輸入錯誤，不會執行刪除。
 
 ```bash
 aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
   --input "{\"runId\": \"prod-001\", \"olderThanDays\": 365, \"prefix\": \"projects/\", \"maxFiles\": 20, \"storageClass\": \"GLACIER\", \"dryRun\": false, \"requestedBy\": \"$(aws sts get-caller-identity --query Arn --output text)\"}"
 ```
 
+核准由與啟動執行的主體不同的主體進行（[核准操作](#核准操作)）。執行為 `SUCCEEDED`，且結果檔案的 `outcome` 為 `COMPLETED` 時，帳本項目是 `DELETED`，原檔案已從 Access Point 消失。確認用的命令與[首次移除（測試用）](#首次移除測試用)的步驟 4 相同（替換 `runId`）。為 `COMPLETED_WITH_ERRORS` 時，前往[故障時的處理](#故障時的處理)。
+
+## 匯入的首次執行
+
+匯入把 S3 儲存貯體中的物件，透過 Access Point 以檔案形式複製到 FSx for ONTAP 磁碟區。不移除任何內容。與封存不同，匯入的輸入沒有 `dryRun`。取而代之，`requireApproval` 的預設值 `true` 是首次執行的安全措施。執行會把要匯入的清單寫入 `manifests/<runId>.json` 並等待核准，核准之前不複製任何內容。拒絕核准，則執行結束且不複製任何內容。整體處理見[處理流程](#處理流程)中的[匯入](#匯入)。
+
+### 匯入的前提
+
+- 工具、部署權限和 Access Point 的條件與封存相同（[準備事項](#準備事項)）。
+- 1 個匯入來源儲存貯體。它是與 Access Point 同一區域的一般用途儲存貯體，與封存用儲存貯體不同。堆疊不會建立它。以 SSE-KMS 加密的儲存貯體，要在部署之後，為 `IngestFunctionRole` 和 `IngestStateMachineRole` 兩者都加上該金鑰的 `kms:Decrypt`。不加的話，所有檔案都會失敗。
+- 匯入位置。Access Point 的檔案系統使用者能寫入匯入位置的目錄。在 NTFS 風格的磁碟區上，要先把這個使用者（或其群組）加入匯入位置父目錄的 ACL（[對匯入的檔案應用權限與審計](#對匯入的檔案應用權限與審計)）。
+- 要試的物件。選幾個不需要還原的儲存類別（如 S3 Standard）的物件。只有 S3 Glacier Flexible Retrieval 和 S3 Glacier Deep Archive 的物件才會送出還原請求，並增加等待和還原費用（[匯入](#匯入)）。
+- 啟動的人和核准的人。`RequireSeparateApprover` 的預設值是 `true`，與啟動者相同的主體做出的核准會成為 `APPROVAL_REFUSED`。一個人試用時，只在試用的堆疊上設為 `RequireSeparateApprover=false`（用於驗證。正式環境保持 `true`）。
+
+### 匯入的步驟
+
+1. 填入匯入來源儲存貯體名稱並部署。必須決定的值是與封存相同的 4 個（`AccessPointAlias`、`AccessPointArn`、`ArchiveBucketName`、`NotificationEmail`）和匯入專用的 `IngestSourceBucketName`。匯入也使用 `ArchiveBucketName` 的儲存貯體，並把要匯入的清單和結果檔案寫入 `manifests/`。把 `samconfig.toml` 中的 `"IngestSourceBucketName=\"\""` 一行改為 `"IngestSourceBucketName=<匯入來源儲存貯體名稱>"`。
+   - 尚未建立堆疊時：執行[首次 dry run](#首次-dry-run)的步驟 1～4。
+   - 已為封存部署過時：確認沒有正在執行的匯入，然後執行 `sam build && sam deploy`。在變更集中確認儲存貯體、台帳表和 KMS 金鑰沒有被取代（[部署後不更改的參數](#部署後不更改的參數)）。
+   部署之後，記下堆疊輸出中的 `IngestStateMachineArn`。
+   ```bash
+   aws cloudformation describe-stacks --stack-name <stack> --query 'Stacks[0].Outputs' > outputs.json
+   ```
+
+2. 如果為 Access Point 附加了政策，要重新產生政策並附加，使匯入的角色包含在內（[部署後附加的 Access Point 策略](#部署後附加的-access-point-策略)）。不附加政策時匯入能否通過，無法從本 README 的記錄中讀出。
+3. 開始匯入。`runId` 自己決定，已用過的值會成為輸入錯誤。`maxFiles` 設為 5（預設為 100）。`prefix` 是匯入來源儲存貯體中鍵的前綴，`targetPrefix` 是 Access Point 上的匯入位置。匯入後的鍵為 `<targetPrefix><原來的鍵>`。`RequireSeparateApprover=true` 時必須提供 `requestedBy`（`false` 時可省略）。
+   ```bash
+   aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
+     --input '{"runId": "ingest-trial-001", "sourceBucket": "<IngestSourceBucketName>", "prefix": "<folder with the objects to try>/", "targetPrefix": "ingest-trial/", "maxFiles": 5, "requestedBy": "<ARN of the principal that starts the run>"}'
+   ```
+
+4. 核准。核准請求郵件的主旨是 `Approval needed: ingest run ingest-trial-001`。核准之前，可以從封存用儲存貯體讀取要匯入的清單（`manifests/ingest-trial-001.json`）。核准與拒絕的操作與封存相同（[核准命令](#核准命令)。權杖在 `/<stack>/approvals/ingest-trial-001`）。只想看清單而不複製任何內容時，就拒絕。
+5. 確認結果。執行為 `SUCCEEDED` 且結果檔案的 `outcome` 為 `COMPLETED` 時，所有項目都是 `INGEST_VERIFIED`（重新讀取複製目標，完整性檢查通過）或 `EXISTS`（Access Point 上已有同一個鍵，未覆寫）。
+   ```bash
+   aws s3 cp s3://<ArchiveBucketName>/manifests/ingest-trial-001-result.json -
+   aws s3api list-objects-v2 --bucket <AccessPointAlias> --prefix ingest-trial/
+   ```
+   | `outcome` | 意義 |
+   |---|---|
+   | `COMPLETED` | 所有項目都是 `INGEST_VERIFIED` 或 `EXISTS` |
+   | `COMPLETED_WITH_ERRORS` | 因 `INGEST_MISMATCH`、`FAILED`、核准過期等，仍有未複製或不一致的項目。`INGEST_MISMATCH` 的檔案留在 Access Point 上。請閱讀台帳項目的狀態和原因 |
+   | `REJECTED_OR_TIMED_OUT` | 核准被拒絕或逾時。沒有複製任何內容 |
+   第二個指令（`list-objects-v2`）沒有為本 README 執行過。
+
+### 匯入之後的清理
+
+匯入的檔案留在磁碟區上。本程式碼在匯入中不移除任何內容。不需要時，用平常的檔案操作移除。匯入的清單、結果和台帳項目（`direction: INGEST`）留在封存用儲存貯體和台帳中。保留期限在[上線前確認專案](#上線前確認專案)的「保留期限的決定」中決定。
+
+### 匯入的正式執行
+
+首次執行通過之後，向正式環境磁碟區匯入之前，先看一遍[上線前確認專案](#上線前確認專案)中「對象」為「匯入」和「共通」的列。輸入與首次執行（步驟 3）形式相同，`runId` 用新值。與首次執行不同的地方如下。
+
+- 把啟動的人和核准的人分開。`RequireSeparateApprover` 保持 `true`（預設值）。
+- 先為匯入位置的父目錄設定權限（NTFS 風格為 ACL，UNIX 風格為所有者）和稽核（[對匯入的檔案應用權限與審計](#對匯入的檔案應用權限與審計)）。父目錄的 ACL 中沒有 Access Point 使用者時，匯入會以 `AccessDenied` 結束，且不建立任何內容。
+- 匯入 S3 Glacier Flexible Retrieval 或 S3 Glacier Deep Archive 的物件時，把 `ApprovalValidityHours`（預設 24）設得比還原等待更長。等待太長會使核准過期，該檔案不會被複製（`NOT_APPROVED`，原因 `APPROVAL_EXPIRED`）。決定方法見[選擇依據與警告](#選擇依據與警告)。
+- 把 `maxFiles` 從首次執行的 5 改為想匯入的件數（預設為 100）。
+
+## 首次執行中的問題與對策
+
+這是首次 dry run 和匯入的首次執行中出現過的問題。有因環境而起的（下面前 5 項）、匯入特有的（2 項），以及封存的移除與匯入共通的（最後 1 項）。這裡沒有的失敗見[故障時的處理](#故障時的處理)。
+
+### 安裝 Python 與 `boto3`
+
+`tools/verify_approval_chain.py` 會 import `boto3`，所以要用 `python3 -m pip install boto3` 安裝到執行它的 Python 中。在 macOS 上使用 Homebrew 的 Python 時，由於 PEP 668（把系統 Python 視為外部管理的規則），`pip install` 會被拒絕。請建立虛擬環境（`python3 -m venv .venv && .venv/bin/python -m pip install boto3`），再用 `.venv/bin/python tools/verify_approval_chain.py ...` 執行（2026-12-08，在 Homebrew 的 Python 3.15 上確認：沒有 `boto3` 時會出現 `ModuleNotFoundError: No module named 'boto3'`）。`tools/render_access_point_policy.py` import 的只有標準函式庫的 `argparse`、`json`、`sys`。
+
+### Python 版本與 `sam build`
+
+Lambda 函式的執行環境是 `python3.13`（`template.yaml` 的 `Globals`）。本機的 Python 版本是否適合 `sam build`，沒有確認過。本機沒有 Python 3.13 時，可以用 `sam build --use-container` 在容器中建置（需要 Docker。[Building applications with sam build](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/using-sam-cli-build.html)，2026-12-08 確認）。
+
+### 以 `ROLLBACK_COMPLETE` 結束的堆疊
+
+用 `aws cloudformation describe-stack-events --stack-name <stack>` 讀取失敗原因，刪除堆疊，修正後重新執行。
+
+### `sam deploy` 中 SSO 權杖過期
+
+用 IAM Identity Center（SSO）的設定檔執行 `sam deploy` 時，有時會以 `Error when retrieving token from sso: Token has expired and refresh failed` 結束（SAM CLI 1.169.0，1 次。同一時刻 `aws sts get-caller-identity` 是成功的）。把短期憑證匯出到環境變數後重新執行，就通過了。
+
+```bash
+eval "$(aws configure export-credentials --format env)"
+sam deploy
+```
+
+### 保留著上次驗證的設定重新執行
+
+步驟 1 的 `cp` 會覆寫既有的 `samconfig.toml`。如果不想原樣使用含有上次驗證值的 `samconfig.toml` 和 `.aws-sam/` 所在的程式碼目錄，可用 `sam build --build-dir <目錄> --cache-dir <目錄>` 和 `sam deploy --config-file <檔案>` 指定其他位置（2026-12-09，在不編輯儲存庫檔案的情況下通過，1 次。改變 `sam build` 的輸出位置時傳給 `sam deploy` 的範本指定，沒有確認過）。
+
+### 匯入以 `AccessDenied` 結束，且沒有建立任何內容
+
+在 NTFS 風格的磁碟區上，如果匯入位置父目錄的 ACL 中沒有 Access Point 使用者（或其群組），`CopyObject` 會被 `AccessDenied` 拒絕，檔案和目錄都不會建立（工作群組為 6/6，加入 AD 的為 7/7 被拒絕）。用 `icacls` 或 ONTAP REST 讀取父目錄的 ACL，加上具有修改權限的 ACE，再重新匯入（[對匯入的檔案應用權限與審計](#對匯入的檔案應用權限與審計)、[故障時的處理](#故障時的處理)）。
+
+### 從 SSE-KMS 儲存貯體匯入時所有檔案都失敗
+
+為 `IngestFunctionRole` 和 `IngestStateMachineRole` 兩者都加上該金鑰的 `kms:Decrypt`（[匯入的前提](#匯入的前提)）。
+
+### 自己核准會得到 `APPROVAL_REFUSED`
+
+因為 `RequireSeparateApprover` 的預設值是 `true`，與啟動者相同的主體做出的核准會被拒絕。封存中移除原檔案的執行（`dryRun=false`）也一樣（dry run 不做這項檢查）。一個人試用時，只在試用的堆疊上設為 `RequireSeparateApprover=false`（用於驗證。正式環境保持 `true`）。
 ## 參數的選擇
 
 `template.yaml` 的參數有 37 個。按下面的順序決定。
@@ -1408,6 +1627,8 @@ aws ecr describe-images --repository-name <倉庫> --image-ids imageTag=<tag> \
 | Lambda 執行時的期限 | `python3.13` 的預定廢棄日期是 2029-06-30（[AWS 的記載](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html)，2026-12-08 確認。這是預定日期，可能變化） | 在期限的 6 個月之前，有更新的計劃 | 把 `template.yaml` 的 `Runtime` 換成新的版本，並透過 `tests/` 和 dry run |
 | 檔案系統的維護時間 | `aws fsx describe-file-systems --query 'FileSystems[].[FileSystemId,OntapConfiguration.WeeklyMaintenanceStartTime]'` | 與執行的時間段不重疊（重疊時的行為未測量。理由：無法有意觸發） | 錯開時間段 |
 | 啟用了 ONTAP 審計的磁碟區的撤除 | 撤除之前，用 `curl -sk --user fsxadmin -X DELETE "https://<管理端點>/api/protocols/audit/<SVM 的 UUID>"` 刪除審計的設定，用 `GET /api/protocols/audit?svm.name=<SVM 名稱>` 確認為空 | 審計的設定消失，可以刪除日誌用的磁碟區和 SVM（ONTAP 9.19.1P4D3，2026-12-09，1 次） | 設定殘留時，日誌用的磁碟區的刪除等了 30 分鐘也沒有完成（`Cannot delete the volume because it is configured to hold audit logs`），SVM 的刪除以 `BadRequest` 停止。刪除之後立即返回「Final consolidation is in progress」的 500，第 2 次成功 |
+
+封存的列確認完畢後，前往[正式執行](#正式執行)。
 
 ### 故障時的處理
 

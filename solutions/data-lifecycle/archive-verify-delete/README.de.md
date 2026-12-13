@@ -1,4 +1,4 @@
-# archive-verify-delete: Archivierung allein mit S3-API-Aufrufen: kopieren, abgleichen und erst nach Freigabe löschen
+# archive-verify-delete: Archiveless-Workflows für Archivierung und Ingest mit Prüfung und Freigabe
 
 🌐 **Language / 言語**: [日本語](README.md) | [English](README.en.md) | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [Français](README.fr.md) | Deutsch | [Español](README.es.md)
 
@@ -10,15 +10,68 @@
 
 [Version mit dunklem Hintergrund](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
 
-Dieses Pattern verschiebt selten genutzte Dateien eines Amazon-FSx-for-NetApp-ONTAP-Volumes (im Folgenden FSx for ONTAP) in einen Bucket mit einer S3-Glacier-Speicherklasse und löscht die Originaldateien nach einer Freigabe. Mit einer AWS-SAM-Vorlage und dem Funktionscode legt es 3 AWS-Step-Functions-Zustandsautomaten (`archive`, `restore`, `ingest`) und 10 AWS-Lambda-Funktionen an. Im Folgenden heißt diese Lösung „dieses Pattern“. Es enthält auch den umgekehrten „Ingest“ (Objekte eines S3-Buckets werden auf das Volume kopiert).
+Auf einem Volume (dem Ort, an dem die Dateien liegen) von Amazon FSx for NetApp ONTAP (FSx for ONTAP, ein verwalteter Dateispeicherdienst von AWS) bleiben zum Beispiel Dateien abgeschlossener Projekte jahrelang liegen, obwohl sie kaum jemand öffnet, und belegen weiter Kapazität. Umgekehrt möchte man manchmal Daten aus S3 unter Dateizugriffsrechten und den ONTAP-Auditprotokollen nutzen.
 
-**Was sich ändert.** Kopieren, Abgleichen, Löschen und Zurückholen erledigen die Zustandsautomaten. Menschen starten nur den Lauf und entscheiden über die Freigabe. Zum Lesen, Schreiben und Löschen von Dateien dient die S3-API von S3 Access Points. Weder ein NFS-Mount noch eine SMB-Freigabe ist dafür nötig. Es gibt zwei Ausnahmen. Die Auswahl nach dem Zeitpunkt des letzten Zugriffs (`selection=ATIME`) und das Erfassen von Attributen nutzen die ONTAP-REST-API (eine Lambda-Funktion im VPC, ONTAP-Zugangsdaten und den Verwaltungsendpunkt). Das erneute Setzen von Eigentümer, Modus und Änderungszeit nach einer Rückholung erfolgt auf einem Host, der das Volume per NFS eingehängt hat.
+Archiveless ist die Idee, dass Nutzer (die Menschen, die die Dateien verwenden) sich nicht darum kümmern müssen, wo archivierte Daten liegen und welche Ressourcen sie halten, so wie Serverless sie davon entlastet, wo Server stehen und welche Ressourcen sie betreiben. Das „less“ hat dieselbe Bedeutung wie bei Serverless: Die Server verschwinden nicht, Nutzer müssen sich nur nicht mehr um ihren Standort kümmern. Das Archiv bleibt ebenfalls bestehen; Nutzer müssen nur nicht mehr verwalten, wo es liegt.
 
-**Für wen.** Für Infrastruktur- und Storage-Verantwortliche, die selten genutzte Dateien in Objektspeicher verschieben und die Auslastung des Volumes senken wollen. Vorausgesetzt werden die AWS CLI und die AWS SAM CLI sowie die Möglichkeit, S3 Access Points an ein FSx-for-ONTAP-Volume anzuhängen.
+archive-verify-delete (dieser Code) setzt die Idee zwischen FSx for ONTAP und Amazon S3 um. Er arbeitet in zwei Richtungen; der Name Archiveless steht für beide.
 
-**Nächster Schritt.** Im [Ersten Dry Run](#der-erste-dry-run) kopieren Sie höchstens 5 Dateien in den Archiv-Bucket und gleichen sie ab (gelöscht wird nichts). Die Werte für Ihre Umgebung legen Sie unter [Parameter auswählen](#parameter-auswählen) fest. Gehen Sie die [Prüfpunkte vor dem Produktivbetrieb](#prüfpunkte-vor-dem-produktivbetrieb) durch, bevor Sie auf einem Produktiv-Volume das Löschen erlauben.
+- **Archivierung**: Selten genutzte Dateien des Volumes werden in einen Bucket mit einer S3-Glacier-Speicherklasse (eine günstige Klasse für die Langzeitaufbewahrung) kopiert. Eine Integritätsprüfung bestätigt, dass jede Kopie ihrem Original entspricht; nachdem eine Person freigegeben hat, werden die Originaldateien vom Volume entfernt, wodurch Kapazität frei wird.
+- **Ingest**: Daten aus S3 werden als Dateien auf das FSx-for-ONTAP-Volume kopiert. Die Dateien stehen dann unter Dateizugriffsrechten (Windows-ACL, UNIX-Eigentümer) und den ONTAP-Auditprotokollen. Es wird nichts entfernt.
 
-Eine Datei durchläuft die folgenden Schritte. Eine Datei, deren Bedingungen unterwegs nicht mehr erfüllt sind, wird vom Löschen ausgenommen. Die Bedingungen sind: ETag, Größe und Prüfsumme nach dem Kopieren stimmen mit den Werten im Ledger überein, und ETag und Größe der Originaldatei sind auch nach der Freigabe noch dieselben wie im Ledger.
+Das „delete“ im Namen archive-verify-delete bezeichnet den Schritt, der in der Archivierung die Originaldateien entfernt. Der Ingest entfernt nichts.
+
+Beide Richtungen sind serverlose Workflows mit Prüfung und Freigabe auf Basis von AWS Step Functions (ein Workflow-Dienst) und AWS Lambda (ein Dienst zur Ausführung von Funktionen). Die Dateien des Volumes werden über S3 Access Points (ein Zugang, der ein Volume über die S3-API bereitstellt) gelesen und geschrieben.
+
+**Was Archiveless abdeckt.** Das bedeutet keinen transparenten Zugriff. Eine archivierte und entfernte Datei lässt sich unter dem ursprünglichen Pfad nicht öffnen.
+
+**Die Wartezeit beim Zurückholen.** Zum Zurückholen starten Sie eine Wiederherstellung und warten auf die Abrufphase (Retrieval) des S3-Glacier-Objekts. Die Wartezeit beträgt Minuten bis 48 Stunden, je nach Speicherklasse und `tier` (der S3-Glacier-Einstellung für die Abrufgeschwindigkeit). Nutzer müssen diese Wartezeit akzeptieren.
+
+**Was das Nachverfolgen des Speicherorts erspart.** Ein Ledger (eine DynamoDB-Tabelle) hält fest, wohin jede Datei gegangen ist. State Machines (Step-Functions-Workflows) kopieren, prüfen die Integrität, entfernen, stellen wieder her und nehmen Daten auf. Im Betrieb starten Menschen Läufe und geben sie frei. Hinzu kommen die Einrichtung (die Richtlinie des Access Points und, vor einem Ingest, die ACL des übergeordneten Ordners) und nach einer Wiederherstellung das erneute Setzen von Eigentümer, Modus und Änderungszeit auf einem Host, der das Volume per NFS einbindet. In diesem Dokument heißen die Personen, die Läufe starten und freigeben, „Betreiber“ ([In diesem Dokument verwendete Begriffe](#in-diesem-dokument-verwendete-begriffe)).
+
+**Was Sie bekommen.** Wiederverwendbaren Code. Eine AWS-SAM-Vorlage legt 2 State Machines (`archive` und `restore`) an, dazu `ingest` nur, wenn `IngestSourceBucketName` gesetzt ist. Es entstehen bis zu 10 Lambda-Funktionen; die Funktionen für Ingest und ONTAP REST gibt es nur mit den zugehörigen Parametern. Der Code liegt im Repository FSx-for-ONTAP-S3AccessPoints-Serverless-Patterns (dem Pattern-Repository) unter `solutions/data-lifecycle/archive-verify-delete/`.
+
+**Für wen.**
+
+- Leserinnen und Leser, die entscheiden, ob es ihre Organisation betrifft (IT-Administratoren, Planer, Führungskräfte): Dieser Überblick zeigt, ob Sie das Problem „Kapazität auf einem Volume freigeben“ oder „S3-Daten unter Dateirechten und Audit nutzen“ haben. Vor dem Entfernen einer Datei steht immer die Freigabe durch einen Menschen.
+- Ingenieure, die es einsetzen: Sie können die AWS CLI und die AWS SAM CLI nutzen und S3 Access Points an ein FSx-for-ONTAP-Volume anhängen.
+
+**So fangen Sie an.** Beginnen Sie mit einem der beiden Wege. Die Voraussetzungen (Werkzeuge, Berechtigungen, Bedingungen des Access Points) stehen in [Voraussetzungen](#voraussetzungen).
+
+- Archivierung: Beginnen Sie mit einem Dry Run von höchstens 5 Dateien. Er entfernt keine Originaldatei, und Sie legen nur 4 Werte fest. [Der erste Dry Run](#der-erste-dry-run)
+- Ingest: Nehmen Sie ein paar Objekte auf und warten Sie zuerst auf die Freigabe eines Betreibers. Vor der Freigabe wird nichts kopiert. [Erster Ingest-Lauf](#erster-ingest-lauf)
+
+### Geprüfter Umfang und Grenzen, die die Entscheidung beeinflussen
+
+**Geprüfter Umfang.** Unit-Tests und Läufe auf echten AWS-Ressourcen in der Region Tokio (ap-northeast-1). Was geprüft wurde und was nicht, steht in [Messprotokoll](#messprotokoll) und [Einschränkungen und ungeprüfte Punkte](#einschränkungen-und-ungeprüfte-punkte).
+
+**Grenzen, die die Entscheidung beeinflussen.**
+
+- Eine archivierte und entfernte Datei lässt sich unter dem ursprünglichen Pfad nicht öffnen. Beim Zurückholen dauert das Warten auf den Abruf Minuten bis 48 Stunden. Die 48 Stunden sind die übliche Dauer von S3 Glacier Deep Archive `Bulk` in der AWS-Dokumentation, keine garantierte Obergrenze (siehe `ApprovalValidityHours` und `RestorePollMinutes` in [Parameter auswählen](#parameter-auswählen)). Die Wartezeit gilt je Datei. Der Standard-`tier` von `restore` ist `Bulk` und der Standardwert von `MapConcurrency` ist 1; deshalb addieren sich die Wartezeiten mehrerer Dateien ungefähr zur Dateizahl mal der Wartezeit einer Datei. Die Formel für die Schätzung steht in der Zeile „Wartezeit der Wiederherstellung beim Ingest und Gültigkeitsdauer der Freigabe“ der [Prüfpunkte vor dem Produktivbetrieb](#prüfpunkte-vor-dem-produktivbetrieb).
+- Es ist kein Backup. Es gibt eine Kopie (zwei, wenn Sie einen zweiten Bucket festlegen) und keinen Wiederherstellungspunkt zu einem bestimmten Zeitpunkt ([Aufgabenteilung mit dem Backup](#aufgabenteilung-mit-dem-backup)).
+- Dieser Code richtet auf dem Archiv-Bucket keine Unveränderlichkeitsfunktion ein ([Aufbewahrungsdauer und Unveränderlichkeit](#aufbewahrungsdauer-und-unveränderlichkeit)).
+- Die Bedingungen, unter denen dieser Code passt oder nicht passt, stehen in der Tabelle in [Wann dieses Pattern passt und wann nicht](#wann-dieses-pattern-passt-und-wann-nicht).
+
+### Lesereihenfolge
+
+Wenn Sie den Code einsetzen, lesen Sie in dieser Reihenfolge.
+
+| Phase | Wo | Was Sie bekommen |
+|---|---|---|
+| 1. Voraussetzungen prüfen | [Voraussetzungen](#voraussetzungen) | Werkzeuge, Berechtigungen und Bedingungen des Access Points |
+| 2a. Erster Lauf (Archivierung) | [Der erste Dry Run](#der-erste-dry-run) | Bis zu 5 Dateien kopieren und prüfen, ohne die Originale zu entfernen. Sie legen nur 4 Werte fest |
+| 2b. Erste Entfernung (Archivierung) | [Die erste Entfernung (Test)](#die-erste-entfernung-test) | 1 bis 3 Testdateien nach der Freigabe tatsächlich entfernen und das Ergebnis prüfen |
+| 2c. Die erste Wiederherstellung (Archiv) | [Die erste Wiederherstellung](#die-erste-wiederherstellung) | Eine entfernte Testdatei wiederherstellen und Wartezeit und Ergebnis prüfen |
+| 2d. Erster Lauf (Ingest) | [Erster Ingest-Lauf](#erster-ingest-lauf) | `IngestSourceBucketName` ergänzen, bereitstellen und nach der Freigabe ein paar Objekte aufnehmen. Es wird nichts entfernt |
+| 3. Werte für Ihre Umgebung | [Parameter auswählen](#parameter-auswählen) | Reihenfolge und Begründung der 37 Parameter |
+| 4. Funktionsweise | [Ablauf der Verarbeitung](#ablauf-der-verarbeitung), [Freigaben bearbeiten](#freigaben-bearbeiten) | Zustandsübergänge sowie Freigeben und Ablehnen |
+| 5. Vor der Produktion | [Prüfpunkte vor dem Produktivbetrieb](#prüfpunkte-vor-dem-produktivbetrieb), [Produktiver Lauf](#produktiver-lauf) | Prüfungen, bevor Sie auf einem Produktions-Volume das Entfernen erlauben. Jede Zeile nennt, ob sie für Archivierung, Ingest oder beides gilt. Danach folgt der produktive Lauf der Archivierung |
+| 6. Nachschlagen | [Messprotokoll](#messprotokoll), [Einschränkungen und ungeprüfte Punkte](#einschränkungen-und-ungeprüfte-punkte) | Was geprüft wurde und was nicht |
+| Bei Problemen | [Probleme beim ersten Lauf](#probleme-beim-ersten-lauf) | Umgebungsabhängige Fehler: Python, SSO, vorhandene `samconfig.toml` u. a. |
+
+### Funktionsweise im Überblick
+
+**Wie Dateien gelesen und geschrieben werden.** Kopieren, Integritätsprüfung, Entfernen und Wiederherstellen nutzen die S3-API der S3 Access Points. Diese Aufgaben brauchen weder einen NFS-Mount noch eine SMB-Freigabe. Es gibt zwei Ausnahmen. Die Auswahl nach dem letzten Zugriffszeitpunkt (`selection=ATIME`) und das Lesen von Dateiattributen nutzen die ONTAP-REST-API; dafür sind eine Lambda-Funktion in Ihrer VPC, ONTAP-Zugangsdaten und der Management-Endpunkt nötig. Das erneute Setzen von Eigentümer, Modus und Änderungszeit nach einer Wiederherstellung läuft auf einem Host, der das Volume per NFS einbindet.
 
 1. Größe, ETag, SHA-256 und CRC64NVME der Originaldatei im Ledger (einer DynamoDB-Tabelle) erfassen
 2. Mit `CopyObject` und angegebener Speicherklasse in den Archiv-Bucket kopieren (der Schlüssel lautet `<ArchivePrefix><runId>/<Originalschlüssel>`)
@@ -28,13 +81,13 @@ Eine Datei durchläuft die folgenden Schritte. Eine Datei, deren Bedingungen unt
 
 Beim Zurückholen sucht das Pattern die Zieldateien im Ledger, fordert die Wiederherstellung der Bucket-Objekte an, wartet auf deren Abschluss und kopiert die Dateien mit `CopyObject` zurück auf den Access Point. Die zurückgeholte Datei wird erneut gelesen und mit SHA-256 und CRC64NVME im Ledger abgeglichen.
 
+### Aufbewahrungsdauer und Unveränderlichkeit
 Dieses Pattern verwendet weder S3 Object Lock noch S3 Glacier Vault Lock, AWS Backup Vault Lock, SnapLock oder Snapshot-Sperren. Auch in der Vorlage kommen sie nicht vor. Es wird keine Aufbewahrungsfrist gesetzt, daher können Objekte im Archiv-Bucket mit entsprechender Berechtigung gelöscht werden. Die Voraussetzungen dieses Patterns und der Vergleich mit anderen Verfahren stehen im [Vergleich von 9 Mechanismen zum Verschieben in Archivklassen](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/reference/comparison/archive-tiering-library-options.md) (auf Japanisch).
-
 ### Wann dieses Pattern passt und wann nicht
 
 | Passende Bedingungen | Unpassende Bedingungen (ein anderes Verfahren wählen) |
 |---|---|
-| Selten genutzte Dateien belegen SSD-Kapazität, und die SSD-Kapazität des Dateisystems lässt sich verkleinern | Bei Dateisystemen der 1. Generation lässt sich die bereitgestellte SSD-Kapazität nur erhöhen, nicht verringern. Das Verschieben von Dateien senkt den SSD-Preis nicht. Bei der 2. und 3. Generation lässt sich die Kapazität verkleinern, das dauert aber Stunden bis Wochen und pausiert, wenn die SSD-Auslastung 80 % übersteigt ([File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html), geprüft am 2026-12-08). Prüfen Sie zuerst, ob das Tiering über den Kapazitätspool genügt |
+| Selten genutzte Dateien belegen SSD-Kapazität, und die SSD-Kapazität des Dateisystems lässt sich verkleinern | Bei Dateisystemen der 1. Generation lässt sich die bereitgestellte SSD-Kapazität nur erhöhen, nicht verringern (so steht es in der AWS-Dokumentation). Ich gehe daher davon aus, dass das Verschieben von Dateien den SSD-Preis nicht senkt (meine Folgerung aus dieser Aussage; den Preis habe ich nicht gemessen). Bei der 2. und 3. Generation lässt sich die Kapazität verkleinern, das dauert aber Stunden bis Wochen und pausiert, wenn die SSD-Auslastung 80 % übersteigt ([File system storage capacity and IOPS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/storage-capacity-and-IOPS.html), geprüft am 2026-12-08). Prüfen Sie zuerst, ob das Tiering über den Kapazitätspool genügt |
 | Die Dateigröße beträgt mindestens 128 KiB (die Standard-Untergrenze), und jede Datei ist für sich lesbar | Volumes, die überwiegend kleine Dateien enthalten. S3 Glacier Flexible Retrieval und S3 Glacier Deep Archive fügen je Objekt 40 KB Metadaten hinzu, und S3 Glacier Instant Retrieval berechnet je Objekt mindestens 128 KB ([Vergleich der Amazon-S3-Speicherklassen](https://docs.aws.amazon.com/AmazonS3/latest/userguide/storage-class-intro.html#sc-compare), geprüft am 2026-11-26). Bei kleinen Dateien ist der Zuschlag größer als die Nutzdaten |
 | Ein Mensch kann die Liste vor dem Verschieben prüfen, und die Wartezeit auf die Freigabe ist zulässig | Betrieb, der ohne Freigabe automatisch löschen soll. Das Löschen dieses Patterns findet ohne Freigabe nicht statt |
 | Das Zurückholen darf Minuten bis Dutzende Stunden dauern (je nach Klasse und `tier`) | Dateien, die offen bleiben und weiter beschrieben werden (Datenbanken, VM-Disk-Images), und Anwendungen, bei denen nur ein Teil tabellarischer Daten verschoben wird |
@@ -48,7 +101,7 @@ Das Archiv dieses Patterns ist kein Backup. Die Kopie liegt einmal im Archiv-Buc
 | Was geschützt werden soll | Passendes Mittel | Bedingungen auf Seiten des Mittels (laut Dokumentation, geprüft am 2026-12-08) |
 |---|---|---|
 | Rückkehr zu einem Volume-Stand zu einem bestimmten Zeitpunkt nach versehentlichem Löschen oder Beschädigung | Volume-Backups von FSx for ONTAP (automatische tägliche Backups, AWS Backup) | Das Ziel ist ein neues Volume auf einem FSx-for-ONTAP-Dateisystem in derselben Region. Wenn die SSD-Auslastung des Volumes beim Erstellen des Backup-Snapshots über 98 % liegt, schlägt das Backup fehl ([Protecting your data with volume backups](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/using-backups.html)) |
-| Einzelne Dateien nach einem kürzlichen versehentlichen Löschen zurückholen | Volume-Snapshots | Sie belegen Kapazität desselben Volumes. Solange ein Snapshot aufbewahrt wird, gibt das Löschen einer Datei deren Kapazität nicht frei. Das widerspricht dem Ziel dieses Patterns, Kapazität freizugeben, solange der Snapshot aufbewahrt wird |
+| Einzelne Dateien nach einem kürzlichen versehentlichen Löschen zurückholen | Volume-Snapshots | Sie belegen Kapazität desselben Volumes. Solange ein Snapshot die entfernte Datei festhält, wird nicht die gesamte Größe der Datei frei. In einer Messung senkte das Entfernen einer 1-GiB-Datei, von der nach dem Schreiben ein Snapshot gemacht worden war, die genutzte Kapazität des Volumes um etwa 800 MiB (Volume mit Speichereffizienz, ein Lauf; der Snapshot belegte mehr als die für Snapshots reservierte Kapazität, und der Überschuss ging in die genutzte Kapazität des Volumes). Ohne Snapshot kam die Kapazität innerhalb von 10 Sekunden zurück |
 | Replikation auf ein anderes Dateisystem | SnapMirror | Auch das Ziel braucht Kapazität |
 | Langzeitaufbewahrung selten genutzter Dateien und Abruf einzelner Dateien | Dieses Pattern | Es erfüllt keine Aufbewahrungsfrist und keine Unveränderbarkeit. Die Wartezeit beim Zurückholen beträgt Minuten bis Dutzende Stunden |
 
@@ -60,13 +113,17 @@ Eine Übersicht, in welchen Kopien (Snapshots, SnapMirror-Ziele, Backups) die ar
 
 | Begriff | Bedeutung |
 |---|---|
+| Nutzer | Eine Person, die die Dateien verwendet. Will sie eine Datei zurück, muss sie die Wartezeit des Abrufs akzeptieren |
+| Betreiber | Eine Person, die einen Lauf startet und freigibt. Das sind die täglichen Aufgaben im Betrieb. Die Einrichtung und das erneute Setzen der Attribute nach einer Wiederherstellung erledigen ebenfalls Menschen |
+| Principal | Der Aufrufer einer API, etwa ein IAM-Benutzer oder eine IAM-Rolle. „Dieselbe Person hat gestartet und freigegeben“ heißt: derselbe Principal |
 | Access Point | Ein Eingang von S3 Access Points, den Sie an ein Volume anhängen. Wie einen S3-Bucket sprechen Sie ihn über einen Alias an (einen Namen, den Sie anstelle des Bucket-Namens verwenden). Der Name des Features lautet „S3 Access Points“ |
 | Ledger | Eine DynamoDB-Tabelle mit dem Zustand jeder Datei (`SELECTED`, `VERIFIED`, `APPROVED`, `DELETED` und weitere) sowie Prüfsummen, Attributen und Freigabeprotokoll. Der Schlüssel ist `(runId, key)` |
 | `runId` | Die Kennung eines Laufs. Sie ist Teil des Schlüssels im Archiv-Bucket und des Schlüssels im Ledger. Wenn die Eingabe sie nicht angibt, wird der Name der Step-Functions-Ausführung verwendet |
 | Kopie | Das im Archiv-Bucket erzeugte Objekt. Die zweite Kopie ist ein weiteres Objekt in einem anderen Bucket derselben Region |
 | Dry Run | Ein Lauf mit `dryRun=true`. Er erstellt und gleicht die Kopien ab, löscht die Originaldateien aber nicht. Er wartet ebenfalls auf eine Freigabe |
 | Rückholung | Der Vorgang, der Dateien aus den Kopien auf den Access Point des Volumes zurückbringt (Zustandsautomat `restore`). Das Lesbarmachen eines S3-Glacier-Objekts heißt hier „Retrieval“ und ist ein Teil der Rückholung |
-| ETag, SHA-256, CRC64NVME | Der ETag zeigt, ob sich der Inhalt eines Objekts geändert hat (dieses Pattern erkennt keine anderen Änderungen als am Inhalt; siehe „Am realen System bestätigtes Verhalten“). SHA-256 und CRC64NVME sind Prüfsummen über den gesamten Dateiinhalt |
+| ETag | Der Wert, den S3 für jedes Objekt zurückgibt. Auf FSx for ONTAP S3 Access Points ist er kein Hash des Inhalts. In dieser Umgebung (je eine Messung) änderte er sich, wenn `touch` nur die Änderungszeit änderte; er war für 3 Dateien mit gleicher Größe und gleicher Änderungszeit, aber unterschiedlichem Inhalt identisch; und er änderte sich weder durch `chown` noch durch `chmod`. Dieser Code vergleicht den ETag mit dem Ledger als Signal für eine Änderung von Größe oder Änderungszeit und bestätigt den Inhalt mit SHA-256 und CRC64NVME |
+| SHA-256, CRC64NVME | Prüfsummen über den gesamten Dateiinhalt |
 | Task-Token | Die Zeichenfolge, die `waitForTaskToken` von Step Functions ausgibt, damit die freigebende Person eine Freigabe oder Ablehnung zurückmelden kann |
 | `claim` | Der ARN der aufrufenden Ausführung, den Sie beim Aufruf der Funktion `delete` übergeben. Es werden nur Einträge gelöscht, deren `approvalExecutionArn` im Ledger damit übereinstimmt |
 | `reconcile` | Eine Aktion der Funktion `delete` (keine eigene Lambda-Funktion). Sie bringt die nach einer unterbrochenen Löschung übrig gebliebenen Einträge `DELETING` und `APPROVED` in Einklang mit dem Zustand des Access Points. Sie läuft, wenn Sie denselben `runId` mit `"resume": true` starten |
@@ -197,15 +254,178 @@ aws s3 rm s3://<ArchiveBucketName>/<ArchivePrefix>trial-001/ --recursive
 
 Bei `EnableArchiveVersioning=true` bleiben Löschmarkierungen und alte Versionen zurück. Wie Sie den Test-Stack abbauen, steht unter [Aktualisieren, Abbauen, Neu aufbauen](#aktualisieren-abbauen-neu-aufbauen).
 
+Weiter geht es mit [Die erste Entfernung (Test)](#die-erste-entfernung-test).
+
+### Die erste Entfernung (Test)
+Entfernen Sie nach dem Dry Run einige Testdateien tatsächlich und prüfen Sie Freigabe, Entfernungsbedingungen und Ledger-Eintrag. Die Dateien, die dieser Lauf entfernt, sind die Eingabe für [Die erste Wiederherstellung](#die-erste-wiederherstellung). Eine entfernte Datei lässt sich am ursprünglichen Pfad nicht mehr öffnen; verwenden Sie daher nur 1 bis 3 Testdateien, die Sie entfernen dürfen.
+Die Schritte dieses Abschnitts stammen aus der Tabelle der [Startparameter](#archivierung-zustandsautomat-archive) in diesem README, aus dem Code (`functions/delete/handler.py`, `functions/approval/handler.py`, `shared/archive_verify/plan.py`) und aus `template.yaml`. Diese Kombination von Eingaben habe ich für dieses README nicht ausgeführt. Einen Lauf von der Freigabe bis zum Löschen habe ich einmal mit anderen Eingaben bestätigt (2026-12-08; siehe den Hinweis zu Schritt 4 unter [Der erste Dry Run](#der-erste-dry-run)).
+Bevor Sie beginnen:
+
+- Legen Sie 1 bis 3 Testdateien (mindestens 128 KiB), die Sie entfernen dürfen, in einen Ordner, der nicht produktiv ist. Dateien unter 128 KiB werden standardmäßig nicht ausgewählt (`MinFileSizeBytes`).
+- Stellen Sie sicher, dass der Access-Point-Benutzer in das übergeordnete Verzeichnis dieser Dateien schreiben darf. Sonst gelingt das Kopieren, aber `DeleteObject` endet mit `AccessDenied`, der Eintrag bleibt `DELETING` und die Datei bleibt erhalten ([Dateisystembenutzer des Access Points](#dateisystembenutzer-des-access-points)).
+- Nach dem Entfernen ist die Kopie im Archiv-Bucket die einzige Kopie der Datei (wenn Sie keine zweite Kopie eingerichtet haben). Löschen Sie diese Kopie erst nach der ersten Wiederherstellung. Wie beim Dry Run fallen die Speichergebühr und die Mindestspeicherdauer an (90 Tage für `GLACIER`, 180 Tage für `DEEP_ARCHIVE`).
+
+Schritte:
+
+1. Legen Sie fest, wer freigibt.
+   - Test mit zwei Personen: Verwenden Sie für die startende und die freigebende Person getrennte IAM-Rollen. `RequireSeparateApprover` bleibt `true` (Standard) ([Beispiel für Rollen von Freigebenden und Startern](#beispiel-für-rollen-von-freigebenden-und-startern)).
+   - Test allein: Ändern Sie nur auf dem Test-Stack in `samconfig.toml` `"RequireSeparateApprover=true"` in `"RequireSeparateApprover=false"` und aktualisieren Sie mit `sam build && sam deploy`. Tun Sie das, solange kein Lauf auf eine Freigabe wartet ([Aktualisieren, Abbauen, Neu aufbauen](#aktualisieren-abbauen-neu-aufbauen)). Der Preis: Wer einen Lauf startet, kann ihn selbst freigeben, daher wirkt die Prüfung nicht, die Start und Freigabe trennt. Diese Einstellung ist für Tests; in der Produktion bleibt `true` ([Ihre eigene Freigabe endet mit `APPROVAL_REFUSED`](#ihre-eigene-freigabe-endet-mit-approval_refused)).
+2. Starten Sie den Entfernungslauf. Verwenden Sie eine andere `runId` als beim Dry Run (eine bereits verwendete `runId` ist ein Eingabefehler). `prefix` ist der Ordner mit den vorbereiteten Testdateien und endet auf `/`. `dryRun` ist der JSON-Boolean `false`; die Zeichenfolge `"false"` ist ein Eingabefehler.
+   ```bash
+   aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
+     --input '{"runId": "trial-002", "olderThanDays": 0, "prefix": "<folder that holds the test files>/", "maxFiles": 3, "storageClass": "GLACIER", "dryRun": false}'
+   ```
+   Bei `RequireSeparateApprover=true` ergänzen Sie `requestedBy` in der Eingabe, mit dem ARN der startenden Identität (die Ausgabe von `aws sts get-caller-identity --query Arn --output text`). Bei `false` können Sie es weglassen.
+3. Geben Sie frei. Wenn die E-Mail mit der Freigabeanfrage (Betreff `Approval needed: archive run trial-002`) eintrifft, lesen Sie vor der Freigabe die Entfernungsliste und prüfen Sie, dass sie nur Dateien enthält, die Sie entfernen dürfen ([Wie über eine Freigabe entschieden wird](#wie-über-eine-freigabe-entschieden-wird)).
+   ```bash
+   aws s3 cp s3://<ArchiveBucketName>/manifests/trial-002.json -
+   ```
+   Die Befehle zum Freigeben und Ablehnen stehen unter [Freigabebefehle](#freigabebefehle). Das Token liegt unter `/<stack>/approvals/trial-002`. Gibt niemand frei, endet der Lauf nach `ApprovalTimeoutHours` (Standard 72 Stunden), und nichts wird entfernt.
+4. Prüfen Sie das Ergebnis. Die Datei ist entfernt, wenn alle drei Punkte zutreffen.
+   - Der Lauf ist `SUCCEEDED`, und `outcome` in der Ergebnisdatei ist `COMPLETED`.
+     ```bash
+     aws s3 cp s3://<ArchiveBucketName>/manifests/trial-002-result.json -
+     ```
+   - Der `status` des Ledger-Eintrags ist `DELETED`.
+     ```bash
+     aws dynamodb get-item --table-name <stack>-ledger \
+       --key '{"runId":{"S":"trial-002"},"key":{"S":"<key>"}}' \
+       --projection-expression '#s' --expression-attribute-names '{"#s":"status"}'
+     ```
+   - Der Access Point enthält den Schlüssel nicht mehr.
+     ```bash
+     aws s3api list-objects-v2 --bucket <AccessPointAlias> --prefix <key>
+     ```
+   Bei `COMPLETED_WITH_ERRORS` lesen Sie [Vorgehen bei Störungen](#vorgehen-bei-störungen). Die Bedeutung der übrigen `outcome`-Werte steht in der Tabelle in Schritt 7 unter [Der erste Dry Run](#der-erste-dry-run).
+5. Weiter geht es mit [Die erste Wiederherstellung](#die-erste-wiederherstellung). Verwenden Sie `trial-002` als `runId` und den Schlüssel der entfernten Datei als `keys`.
+6. Wenn Sie zum Testen allein `RequireSeparateApprover=false` gesetzt haben, setzen Sie den Wert auf `true` zurück und aktualisieren Sie den Stack, oder bauen Sie den Stack neu auf.
+
+### Die erste Wiederherstellung
+Stellen Sie eine Testdatei wieder her, die ein Archivlauf entfernt hat, und prüfen Sie Wartezeit und Ergebnis. Das geht nach einem Lauf, der Originale entfernt (`dryRun=false`; [Die erste Entfernung (Test)](#die-erste-entfernung-test)). Ein Dry Run entfernt nichts, daher gibt es dort nichts wiederherzustellen. Eine entfernte Datei lässt sich am ursprünglichen Pfad nicht öffnen; um sie zurückzuholen, brauchen Sie eine Wiederherstellungsanforderung und Wartezeit. Die Wartezeit liegt je nach Speicherklasse und `tier` zwischen Minuten und 48 Stunden.
+1. Wählen Sie die Datei. `runId` ist der Archivlauf, der sie entfernt hat (im Beispiel `trial-002`). `keys` enthält den Schlüssel, unter dem die Eingabe des Archivlaufs die Datei ausgewählt hat. Infrage kommen Dateien, die im Ledger `DELETED` sind.
+2. Starten Sie die `restore`-State-Machine (Stack-Ausgabe `RestoreStateMachineArn`). `restoreRunId` wählen Sie selbst; er wird Teil des Namens der Ergebnisdatei. `tier` ist `Expedited`, `Standard` oder `Bulk`; ohne Angabe gilt `Bulk`.
+   ```bash
+   aws stepfunctions start-execution --state-machine-arn <RestoreStateMachineArn> \
+     --input '{"runId": "trial-002", "keys": ["<key>"], "tier": "Standard", "restoreRunId": "restore-001"}'
+   ```
+3. Warten Sie. Der Lauf prüft alle `RestorePollMinutes` (Standard 30 Minuten), ob die Wiederherstellung abgeschlossen ist. Bei S3 Glacier Flexible Retrieval mit `Standard` kam die erste Datei mit 256 KiB 3 Stunden 10 Minuten nach der Anforderung zurück (eine Beobachtung; [Rückholung](#rückholung)). Bei mehreren Dateien und `MapConcurrency` 1 addieren sich die Wartezeiten nach Dateianzahl.
+4. Prüfen Sie das Ergebnis. Ist der Lauf `SUCCEEDED` und `reapply.outcome` in der Ausgabe `COMPLETED`, ist die Datei am Access Point zurück und stimmt in SHA-256, CRC64NVME und Größe mit dem Ledger überein (Ledger-Eintrag `RESTORE_VERIFIED`). Bei `COMPLETED_WITH_ERRORS` lesen Sie die vier Bedingungen unter [Rückholung](#rückholung). Die Ergebnisdatei lesen Sie mit den folgenden Befehlen. Bei den zwei echten Wiederherstellungen vom 2026-12-08 wurde die Ergebnisdatei nicht geschrieben; das Ergebnis stand nur in der Ausgabe des Laufs. Fehlt die Datei, lesen Sie die Ausgabe. Diese zwei Befehle wurden für dieses README nicht ausgeführt.
+   ```bash
+   aws s3 cp s3://<ArchiveBucketName>/manifests/trial-002-restore-restore-001-result.json -
+   aws s3api list-objects-v2 --bucket <AccessPointAlias> --prefix <key>
+   ```
+5. Eigentümer, Modus und Änderungszeit der wiederhergestellten Datei weichen vom Original ab. Wie Sie sie zurücksetzen, steht unter [Attribute neu setzen](#attribute-neu-setzen).
+
+Alle Eingabefelder stehen unter [Rückholung (Zustandsautomat `restore`)](#rückholung-zustandsautomat-restore).
+
+Als Nächstes gehen Sie die Zeilen der [Prüfpunkte vor dem Produktivbetrieb](#prüfpunkte-vor-dem-produktivbetrieb) durch, die für die Archivierung oder für beides gelten, und führen danach [Produktiver Lauf](#produktiver-lauf) aus.
+
 ### Produktiver Lauf
 
-Wenn der Dry Run durchläuft, gehen Sie die [Prüfpunkte vor dem Produktivbetrieb](#prüfpunkte-vor-dem-produktivbetrieb) durch, bevor Sie auf dem Produktiv-Volume das Löschen erlauben. Einen Lauf, der auch löscht, starten Sie mit `"dryRun": false` als JSON-Boolean und tragen den ARN der startenden Identität in `requestedBy` ein. Die Zeichenfolge `"false"` ist ein Eingabefehler, und es wird nichts gelöscht.
+Führen Sie zuerst [Die erste Entfernung (Test)](#die-erste-entfernung-test) und [Die erste Wiederherstellung](#die-erste-wiederherstellung) aus. Bevor Sie auf dem Produktiv-Volume das Löschen erlauben, gehen Sie die Zeilen der [Prüfpunkte vor dem Produktivbetrieb](#prüfpunkte-vor-dem-produktivbetrieb) durch, die für die Archivierung oder für beides gelten. Einen Lauf, der auch löscht, starten Sie mit `"dryRun": false` als JSON-Boolean und tragen den ARN der startenden Identität in `requestedBy` ein. Die Zeichenfolge `"false"` ist ein Eingabefehler, und es wird nichts gelöscht.
 
 ```bash
 aws stepfunctions start-execution --state-machine-arn <ArchiveStateMachineArn> \
   --input "{\"runId\": \"prod-001\", \"olderThanDays\": 365, \"prefix\": \"projects/\", \"maxFiles\": 20, \"storageClass\": \"GLACIER\", \"dryRun\": false, \"requestedBy\": \"$(aws sts get-caller-identity --query Arn --output text)\"}"
 ```
 
+Die Freigabe erteilt eine andere Identität als die, die den Lauf gestartet hat ([Freigaben bearbeiten](#freigaben-bearbeiten)). Ist der Lauf `SUCCEEDED` und `outcome` in der Ergebnisdatei `COMPLETED`, ist der Ledger-Eintrag `DELETED`, und die Originaldatei ist vom Access Point verschwunden. Die Prüfbefehle sind dieselben wie in Schritt 4 unter [Die erste Entfernung (Test)](#die-erste-entfernung-test) (ändern Sie die `runId`). Bei `COMPLETED_WITH_ERRORS` lesen Sie [Vorgehen bei Störungen](#vorgehen-bei-störungen).
+
+## Erster Ingest-Lauf
+
+Der Ingest kopiert Objekte aus einem S3-Bucket über den Access Point als Dateien auf ein FSx-for-ONTAP-Volume. Er entfernt nichts. Anders als die Archivierung hat die Eingabe des Ingest kein `dryRun`. Stattdessen ist der Standardwert `requireApproval=true` die Sicherung für den ersten Lauf. Der Lauf schreibt die Liste der aufzunehmenden Objekte nach `manifests/<runId>.json`, wartet auf die Freigabe und kopiert vorher nichts. Lehnen Sie die Freigabe ab, endet der Lauf, ohne etwas zu kopieren. Den gesamten Ablauf beschreibt [Ingest](#ingest) unter [Ablauf der Verarbeitung](#ablauf-der-verarbeitung).
+
+### Voraussetzungen für den Ingest
+
+- Werkzeuge, Berechtigungen zum Bereitstellen und Bedingungen des Access Points entsprechen denen der Archivierung ([Voraussetzungen](#voraussetzungen)).
+- Ein Quell-Bucket. Es ist ein Allzweck-Bucket in derselben Region wie der Access Point und nicht der Archiv-Bucket. Der Stack legt ihn nicht an. Ist der Bucket mit SSE-KMS verschlüsselt, fügen Sie nach der Bereitstellung `kms:Decrypt` für diesen Schlüssel sowohl zu `IngestFunctionRole` als auch zu `IngestStateMachineRole` hinzu. Ohne das schlägt jede Datei fehl.
+- Das Ziel. Der Dateisystembenutzer des Access Points kann in das Zielverzeichnis schreiben. Auf einem Volume im NTFS-Stil nehmen Sie diesen Benutzer (oder seine Gruppe) zuerst in die ACL des übergeordneten Verzeichnisses des Ziels auf ([Berechtigungen und Auditierung auf per Ingest übernommene Dateien anwenden](#berechtigungen-und-auditierung-auf-per-ingest-übernommene-dateien-anwenden)).
+- Die Testobjekte. Wählen Sie ein paar Objekte in einer Klasse, die keinen Abruf braucht, etwa S3 Standard. Eine Abrufanforderung gibt es nur für Objekte in S3 Glacier Flexible Retrieval und S3 Glacier Deep Archive; sie bringt eine Wartezeit und Abrufkosten mit ([Ingest](#ingest)).
+- Wer startet und wer gibt frei. `RequireSeparateApprover` ist standardmäßig `true`, und eine Freigabe durch denselben Principal, der den Lauf gestartet hat, wird zu `APPROVAL_REFUSED`. Wenn eine Person allein testet, setzen Sie `RequireSeparateApprover=false` nur auf dem Test-Stack (nur zum Testen; in der Produktion bleibt `true`).
+
+### Schritte des ersten Ingest-Laufs
+
+1. Tragen Sie den Namen des Quell-Buckets ein und stellen Sie bereit. Festzulegen sind dieselben 4 Werte wie bei der Archivierung (`AccessPointAlias`, `AccessPointArn`, `ArchiveBucketName`, `NotificationEmail`) und zusätzlich `IngestSourceBucketName` für den Ingest. Der Ingest nutzt ebenfalls den Bucket `ArchiveBucketName` und schreibt die Liste der aufzunehmenden Objekte und die Ergebnisdatei unter `manifests/`. Ersetzen Sie in `samconfig.toml` die Zeile `"IngestSourceBucketName=\"\""` durch `"IngestSourceBucketName=<Name des Quell-Buckets>"`.
+   - Wenn der Stack noch nicht existiert: Führen Sie die Schritte 1 bis 4 aus [Der erste Dry Run](#der-erste-dry-run) aus.
+   - Wenn Sie bereits für die Archivierung bereitgestellt haben: Stellen Sie sicher, dass kein Ingest läuft, und führen Sie `sam build && sam deploy` aus. Prüfen Sie im Change Set, dass kein Bucket, keine Ledger-Tabelle und kein KMS-Schlüssel ersetzt wird ([Parameter, die sich nach der Bereitstellung nicht ändern](#parameter-die-sich-nach-der-bereitstellung-nicht-ändern)).
+   Notieren Sie nach der Bereitstellung `IngestStateMachineArn` aus den Stack-Ausgaben.
+   ```bash
+   aws cloudformation describe-stacks --stack-name <stack> --query 'Stacks[0].Outputs' > outputs.json
+   ```
+
+2. Wenn Sie dem Access Point eine Richtlinie angehängt haben, erzeugen Sie sie neu und hängen Sie sie an, sodass die Ingest-Rollen enthalten sind ([Access-Point-Richtlinie nach der Bereitstellung anhängen](#access-point-richtlinie-nach-der-bereitstellung-anhängen)). Aus den Aufzeichnungen dieses README geht nicht hervor, ob der Ingest ohne Richtlinie gelingt.
+3. Starten Sie den Ingest. `runId` legen Sie selbst fest; ein bereits verwendeter Wert ist ein Eingabefehler. Setzen Sie `maxFiles` auf 5 (Standard 100). `prefix` ist das Schlüsselpräfix im Quell-Bucket, `targetPrefix` das Ziel auf dem Access Point. Der Zielschlüssel lautet `<targetPrefix><ursprünglicher Schlüssel>`. `requestedBy` ist bei `RequireSeparateApprover=true` Pflicht (bei `false` optional).
+   ```bash
+   aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
+     --input '{"runId": "ingest-trial-001", "sourceBucket": "<IngestSourceBucketName>", "prefix": "<folder with the objects to try>/", "targetPrefix": "ingest-trial/", "maxFiles": 5, "requestedBy": "<ARN of the principal that starts the run>"}'
+   ```
+
+4. Geben Sie frei. Der Betreff der E-Mail mit der Freigabeanforderung lautet `Approval needed: ingest run ingest-trial-001`. Vor der Freigabe können Sie die aufzunehmende Liste (`manifests/ingest-trial-001.json`) aus dem Archiv-Bucket lesen. Freigeben und Ablehnen funktionieren wie bei der Archivierung ([Freigabebefehle](#freigabebefehle); das Token liegt unter `/<stack>/approvals/ingest-trial-001`). Wenn Sie nur die Liste ansehen und nichts kopieren wollen, lehnen Sie ab.
+5. Prüfen Sie das Ergebnis. Ist der Lauf `SUCCEEDED` und `outcome` der Ergebnisdatei `COMPLETED`, ist jedes Element `INGEST_VERIFIED` (das Ziel wurde erneut gelesen und die Integritätsprüfung bestanden) oder `EXISTS` (derselbe Schlüssel war auf dem Access Point schon vorhanden und wurde nicht überschrieben).
+   ```bash
+   aws s3 cp s3://<ArchiveBucketName>/manifests/ingest-trial-001-result.json -
+   aws s3api list-objects-v2 --bucket <AccessPointAlias> --prefix ingest-trial/
+   ```
+   | `outcome` | Bedeutung |
+   |---|---|
+   | `COMPLETED` | Jedes Element ist `INGEST_VERIFIED` oder `EXISTS` |
+   | `COMPLETED_WITH_ERRORS` | Es blieben Elemente, die nicht kopiert wurden oder nicht übereinstimmen (`INGEST_MISMATCH`, `FAILED`, abgelaufene Freigabe usw.). Dateien mit `INGEST_MISMATCH` bleiben auf dem Access Point. Lesen Sie Status und Grund im Ledger |
+   | `REJECTED_OR_TIMED_OUT` | Die Freigabe wurde abgelehnt oder ist abgelaufen. Es wurde nichts kopiert |
+   Den zweiten Befehl (`list-objects-v2`) habe ich für dieses README nicht ausgeführt.
+
+### Aufräumen nach dem ersten Ingest-Lauf
+
+Die aufgenommenen Dateien bleiben auf dem Volume. Dieser Code entfernt beim Ingest nichts. Wenn Sie sie nicht brauchen, entfernen Sie sie mit den üblichen Dateioperationen. Die Liste, das Ergebnis und die Ledger-Elemente (`direction: INGEST`) bleiben im Archiv-Bucket und im Ledger. Die Aufbewahrungsdauer legen Sie bei „Entscheidung zur Aufbewahrung“ in [Prüfpunkte vor dem Produktivbetrieb](#prüfpunkte-vor-dem-produktivbetrieb) fest.
+
+### Ingest in der Produktion
+
+Wenn der erste Ingest-Lauf gelungen ist, gehen Sie vor dem Ingest in ein Produktions-Volume die Zeilen von [Prüfpunkte vor dem Produktivbetrieb](#prüfpunkte-vor-dem-produktivbetrieb) durch, deren Ziel „Ingest“ oder „Gemeinsam“ ist. Die Eingabe hat dieselbe Form wie im ersten Lauf (Schritt 3), mit einer neuen `runId`. Das ändert sich gegenüber dem ersten Lauf:
+
+- Trennen Sie die Person, die startet, von der Person, die freigibt. Lassen Sie `RequireSeparateApprover` auf `true` (Standard).
+- Richten Sie zuerst Berechtigungen (ACL auf einem Volume im NTFS-Stil, Eigentümer auf einem Volume im UNIX-Stil) und Audit auf dem übergeordneten Verzeichnis des Ziels ein ([Berechtigungen und Auditierung auf per Ingest übernommene Dateien anwenden](#berechtigungen-und-auditierung-auf-per-ingest-übernommene-dateien-anwenden)). Enthält die ACL des übergeordneten Verzeichnisses den Access-Point-Benutzer nicht, endet der Ingest mit `AccessDenied` und legt nichts an.
+- Wenn Sie Objekte aus S3 Glacier Flexible Retrieval oder S3 Glacier Deep Archive aufnehmen, setzen Sie `ApprovalValidityHours` (Standard 24) über die Wartezeit des Abrufs. Ist die Wartezeit lang, läuft die Freigabe ab, und dieser Code kopiert die Datei nicht (`NOT_APPROVED`, Grund `APPROVAL_EXPIRED`). Wie Sie den Wert wählen, steht in [Begründungen und Warnungen zur Auswahl](#begründungen-und-warnungen-zur-auswahl).
+- Ändern Sie `maxFiles` von 5 im ersten Lauf auf die Anzahl der Dateien, die Sie aufnehmen wollen (Standard 100).
+
+## Probleme beim ersten Lauf
+
+Das sind Probleme, die beim ersten Dry Run und beim ersten Ingest-Lauf aufgetreten sind. Manche hängen von der Umgebung ab (die ersten 5 Punkte), manche sind spezifisch für den Ingest (2 Punkte), und einer gilt für das Entfernen bei der Archivierung wie für den Ingest (der letzte Punkt). Fehler, die hier fehlen, stehen in [Vorgehen bei Störungen](#vorgehen-bei-störungen).
+
+### Python und `boto3` installieren
+
+`tools/verify_approval_chain.py` importiert `boto3`; installieren Sie es mit `python3 -m pip install boto3` in dem Python, das das Werkzeug ausführt. Unter macOS mit dem Homebrew-Python wird `pip install` wegen PEP 668 (die Regel, die das System-Python als extern verwaltet kennzeichnet) abgelehnt. Legen Sie eine virtuelle Umgebung an (`python3 -m venv .venv && .venv/bin/python -m pip install boto3`) und führen Sie `.venv/bin/python tools/verify_approval_chain.py ...` aus (2026-12-08: Mit Homebrew-Python 3.15 führt ein fehlendes `boto3` zu `ModuleNotFoundError: No module named 'boto3'`). `tools/render_access_point_policy.py` importiert nur `argparse`, `json` und `sys` aus der Standardbibliothek.
+
+### Python-Version und `sam build`
+
+Die Lambda-Laufzeit ist `python3.13` (`Globals` in `template.yaml`). Ich habe nicht geprüft, welche lokalen Python-Versionen zu `sam build` passen. Haben Sie kein Python 3.13, bauen Sie mit `sam build --use-container` in einem Container (Docker erforderlich; [Building applications with sam build](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/using-sam-cli-build.html), geprüft am 2026-12-08).
+
+### Ein Stack, der in `ROLLBACK_COMPLETE` endete
+
+Lesen Sie den Fehlergrund mit `aws cloudformation describe-stack-events --stack-name <stack>`, löschen Sie den Stack, beheben Sie die Ursache und führen Sie die Schritte erneut aus.
+
+### Abgelaufenes SSO-Token bei `sam deploy`
+
+Mit einem IAM-Identity-Center-Profil (SSO) kann `sam deploy` mit `Error when retrieving token from sso: Token has expired and refresh failed` enden (SAM CLI 1.169.0, einmal; `aws sts get-caller-identity` war zur gleichen Zeit erfolgreich). Es gelang, nachdem ich kurzlebige Zugangsdaten in Umgebungsvariablen exportiert hatte.
+
+```bash
+eval "$(aws configure export-credentials --format env)"
+sam deploy
+```
+
+### Erneut ausführen, ohne die Einstellungen eines früheren Tests zu übernehmen
+
+Das `cp` in Schritt 1 überschreibt eine vorhandene `samconfig.toml`. Enthält das Code-Verzeichnis bereits eine `samconfig.toml` und ein `.aws-sam/` aus einem früheren Test und wollen Sie diese nicht übernehmen, geben Sie andere Orte an mit `sam build --build-dir <Verzeichnis> --cache-dir <Verzeichnis>` und `sam deploy --config-file <Datei>` (2026-12-09, ohne Änderung der Repository-Dateien gelungen, einmal; wie die Vorlage an `sam deploy` zu übergeben ist, wenn sich die Ausgabe von `sam build` ändert, habe ich nicht geprüft).
+
+### Der Ingest endet mit `AccessDenied` und legt nichts an
+
+Enthält auf einem Volume im NTFS-Stil die ACL des übergeordneten Verzeichnisses des Ziels den Access-Point-Benutzer (oder seine Gruppe) nicht, wird `CopyObject` mit `AccessDenied` abgelehnt und legt weder Dateien noch Verzeichnisse an (abgelehnt 6/6 auf einer SVM in einer Arbeitsgruppe und 7/7 auf einer SVM mit AD-Beitritt). Lesen Sie die ACL des übergeordneten Verzeichnisses mit `icacls` oder der ONTAP-REST-API, fügen Sie einen ACE mit der Berechtigung „Ändern“ hinzu und nehmen Sie erneut auf ([Berechtigungen und Auditierung auf per Ingest übernommene Dateien anwenden](#berechtigungen-und-auditierung-auf-per-ingest-übernommene-dateien-anwenden), [Vorgehen bei Störungen](#vorgehen-bei-störungen)).
+
+### Der Ingest aus einem SSE-KMS-Bucket schlägt für jede Datei fehl
+
+Fügen Sie `kms:Decrypt` für diesen Schlüssel sowohl zu `IngestFunctionRole` als auch zu `IngestStateMachineRole` hinzu ([Voraussetzungen für den Ingest](#voraussetzungen-für-den-ingest)).
+
+### Ihre eigene Freigabe endet mit `APPROVAL_REFUSED`
+
+`RequireSeparateApprover` ist standardmäßig `true`, und eine Freigabe durch denselben Principal, der den Lauf gestartet hat, wird abgelehnt. Das gilt auch für einen Archivlauf, der Originale entfernt (`dryRun=false`); ein Dry Run führt diese Prüfung nicht aus. Wenn eine Person allein testet, setzen Sie `RequireSeparateApprover=false` nur auf dem Test-Stack (nur zum Testen; in der Produktion bleibt `true`).
 ## Parameter auswählen
 
 `template.yaml` hat 37 Parameter. Legen Sie sie in dieser Reihenfolge fest.
@@ -1408,6 +1628,8 @@ Die folgende Tabelle enthält die Punkte, die Sie der Reihe nach prüfen, bevor 
 | Frist der Lambda-Laufzeit | Die geplante Abkündigung von `python3.13` ist der 2029-06-30 ([Angabe von AWS](https://docs.aws.amazon.com/lambda/latest/dg/lambda-runtimes.html), geprüft am 2026-12-08. Ein geplanter Termin, der sich ändern kann) | 6 Monate vor der Frist gibt es einen Plan für die Aktualisierung | `Runtime` in `template.yaml` durch eine neuere ersetzen und `tests/` sowie einen Dry Run durchlaufen lassen |
 | Wartungsfenster des Dateisystems | `aws fsx describe-file-systems --query 'FileSystems[].[FileSystemId,OntapConfiguration.WeeklyMaintenanceStartTime]'` | Es überschneidet sich nicht mit dem Zeitfenster des Laufs (das Verhalten bei einer Überschneidung wurde nicht gemessen; Grund: lässt sich nicht gezielt herbeiführen) | Das Zeitfenster verschieben |
 | Entfernen eines Volumes mit aktiviertem ONTAP-Audit | Löschen Sie vor dem Entfernen die Audit-Konfiguration mit `curl -sk --user fsxadmin -X DELETE "https://<Verwaltungsendpunkt>/api/protocols/audit/<SVM-UUID>"`, und prüfen Sie, dass `GET /api/protocols/audit?svm.name=<SVM-Name>` nichts zurückgibt. | Die Audit-Konfiguration ist weg, und Sie können das Protokoll-Volume und die SVM löschen (ONTAP 9.19.1P4D3, 2026-12-09, 1 Mal). | Blieb die Konfiguration bestehen, wurde das Löschen des Protokoll-Volumes nach 30 Minuten Wartezeit nicht abgeschlossen (`Cannot delete the volume because it is configured to hold audit logs`), und das Löschen der SVM stoppte mit `BadRequest`. Unmittelbar nach dem Löschen lieferte ONTAP 500 mit „Final consolidation is in progress“, und der zweite Versuch gelang. |
+
+Wenn die Zeilen für die Archivierung bestanden sind, gehen Sie zu [Produktiver Lauf](#produktiver-lauf).
 
 ### Vorgehen bei Störungen
 

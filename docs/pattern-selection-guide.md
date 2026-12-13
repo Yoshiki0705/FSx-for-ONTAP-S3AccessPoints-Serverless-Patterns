@@ -99,7 +99,7 @@
 | 既存のワークフローを AI エージェントのツールにしたい | [stepfunctions-agentcore-tools](../solutions/genai/stepfunctions-agentcore-tools/) |
 | 日本語のスキャン文書を東京の Textract で OCR し、AI エージェントから使いたい | [japanese-document-ocr-agent](../solutions/genai/japanese-document-ocr-agent/) |
 | ERP に隣接するファイルワークフロー | [sap/erp-adjacent](../solutions/sap/erp-adjacent/) |
-| アクセス頻度の低いファイルを S3 API だけで S3 Glacier 系へ移し、照合と承認の後に取り除きたい。S3 のオブジェクトをボリュームへ取り込みたい場合もこの実装 | [data-lifecycle/archive-verify-delete](../solutions/data-lifecycle/archive-verify-delete/)。どのデータが合うかの判断は、Adoption Playbook の[アーカイブの用途と連携先](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/archive-use-cases-and-integrations.md)、取り込んだファイルの所有者・ACL・監査は[同 Playbook の測定](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/security-governance/notes/access-point-authorization-layers.md#取り込みcopyobjectで作ったファイルの所有者acl監査) |
+| アーカイブレス（アーカイブしたデータの所在を意識しない運用）として、アクセス頻度の低いファイルを S3 API だけで S3 Glacier 系へ移し、整合性チェックと承認の後に取り除きたい。S3 のデータをファイルとしてボリュームへ取り込み、権限と監査の下に置きたい場合もこの実装。取り除いたファイルは元のパスで開けず、戻すには数分から 48 時間の待ちが要る | [data-lifecycle/archive-verify-delete](../solutions/data-lifecycle/archive-verify-delete/)。どのデータが合うかの判断は、Adoption Playbook の[アーカイブの用途と連携先](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/archive-use-cases-and-integrations.md)、取り込んだファイルの所有者・ACL・監査は[同 Playbook の測定](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/security-governance/notes/access-point-authorization-layers.md#取り込みcopyobjectで作ったファイルの所有者acl監査) |
 
 ---
 

@@ -83,9 +83,9 @@ through Amazon Athena and the AWS Glue Data Catalog.
 - `solutions/genai/`, `solutions/edge/`, `solutions/event-driven/`, `solutions/sap/`,
   `solutions/ha/` — agentic workspaces and self-service knowledge bases; CDN and VOD delivery;
   real-time FPolicy detection; ERP-adjacent file workflows; HA monitoring.
-- `solutions/data-lifecycle/archive-verify-delete/` — moving rarely accessed files to S3 Glacier storage classes through the access point,
+- `solutions/data-lifecycle/archive-verify-delete/` — archiveless (users need not track where archived data is kept): moving rarely accessed files to S3 Glacier storage classes through the access point,
   verifying the copies, and removing the originals only after a recorded approval. The same template
-  ingests objects from S3 back into the volume, and waits for a restore when one is needed.
+  ingests S3 data into the volume as files under access permissions and audit logs, and waits for a restore when one is needed. Removed files no longer open at their original path; a restore takes minutes to 48 hours.
 
 **`operations/` — optimising a file system that already runs.** 7 patterns (OPS1-OPS7):
 capacity rightsizing, storage efficiency, FabricPool tiering, snapshot lifecycle, cost optimisation,

@@ -117,7 +117,7 @@ Web UI からファイルを閲覧・処理する場合の動線です。まず
 ### データライフサイクル
 | ディレクトリ | 概要 |
 |---|---|
-| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | アクセス頻度の低いファイルを S3 Glacier 系のバケットへ写し、照合と承認の後にボリュームから取り除く。逆向きに、S3 バケットのオブジェクトを FSx for ONTAP のボリュームへ写す取り込みも、同じ AWS SAM テンプレートで持つ |
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | アーカイブレス（アーカイブしたデータの所在やリソースを利用者が意識しなくてよくする考え方）の実装。アクセス頻度の低いファイルを S3 Glacier 系のバケットへコピーし、整合性チェックと承認の後にボリュームから取り除く。逆向きに、S3 のデータを FSx for ONTAP のボリュームへファイルとして取り込み、アクセス権限と監査ログの下に置く向きも、同じ AWS SAM テンプレートで持つ。取り除いたファイルは元のパスで開けず、戻すには数分から 48 時間の待ちが要る |
 
 ### インフラ・共通
 
