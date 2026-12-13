@@ -10,18 +10,18 @@
 
 [Dark-background version](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
 
-A volume on Amazon FSx for NetApp ONTAP (FSx for ONTAP, a managed file storage service on AWS) keeps files, for example from projects that ended, for years while almost nobody opens them, and they keep filling its capacity. In the other direction, you may want to use data that sits in S3 under file access permissions and ONTAP audit logs.
+A volume on Amazon FSx for NetApp ONTAP (FSx for ONTAP, a managed file storage service on AWS) keeps files, for example from projects that ended, for years while almost nobody opens them, and they keep filling its capacity. Conversely, you may want to use data that sits in S3 under file access permissions and ONTAP audit logs. The archive process suits volumes that hold data kept for years and almost never opened: deliverables of completed projects, areas of people who left or projects that went dormant, and research or design data within a retention period. It does not suit volumes where most data is regenerated and deleted within weeks (scratch space that is deleted automatically, regression-test or CI output), because little data stays for years and archiving frees little capacity.
 
 Archiveless is the idea that users (the people who use the files) need not think about where archived data is kept or which resources hold it, in the same way that serverless lets users stop thinking about where servers are and which resources run them. The "less" means the same as in serverless. The servers do not disappear; users just no longer have to think about where they are. The archive works the same way: it still exists, and users no longer have to manage where it is kept.
 
-archive-verify-delete (this code) implements that idea between FSx for ONTAP and Amazon S3. It works in two directions, and the name archiveless covers both.
+archive-verify-delete (this code) implements that idea between FSx for ONTAP and Amazon S3. It has two processes: the archive process (volume to S3 Glacier) and the ingest process (S3 to the volume). The name archiveless covers both.
 
 - **Archive**: Files on the volume (the place where the files are kept) that are rarely accessed are copied to a bucket in an S3 Glacier storage class (a low-cost class for long-term storage). An integrity check confirms that each copy matches its original, and after a person approves, the original files are removed from the volume, which frees capacity.
 - **Ingest**: Data in S3 is copied to an FSx for ONTAP volume as files. The files then sit under file access permissions (Windows ACL, UNIX owner) and ONTAP audit logs. Nothing is removed.
 
-The `delete` in the name archive-verify-delete refers to the step that removes the original files in the archive direction. The ingest direction removes nothing.
+The `delete` in the name archive-verify-delete refers to the step that removes the original files in the archive process. The ingest process removes nothing.
 
-Both directions are serverless workflows with checks and approval, built on AWS Step Functions (a workflow service) and AWS Lambda (a function execution service). This code reads and writes the volume's files through S3 Access Points (an entry point that exposes a volume through the S3 API).
+Both processes are serverless workflows with checks and approval, built on AWS Step Functions (a workflow service) and AWS Lambda (a function execution service). This code reads and writes the volume's files through S3 Access Points (an entry point that exposes a volume through the S3 API).
 
 **What archiveless covers.** It does not mean transparent access. Once this code removes an archived file, that file is no longer at its original path, so you do not open it there.
 
@@ -73,7 +73,7 @@ To deploy this code, read in this order.
 
 **How files are read and written.** Copying, integrity checks, removing, and restoring use the S3 API of S3 Access Points. These tasks need no NFS mount and no SMB share. There are two exceptions. Selecting files by last access time (`selection=ATIME`) and reading file attributes use the ONTAP REST API, which needs a Lambda function in your VPC, ONTAP credentials, and the management endpoint. Re-applying the owner, mode, and modification time after a restore runs on a host that mounts the volume over NFS.
 
-In the archive direction, each file goes through the following steps. Only files that pass the integrity check of the copy (step 3) appear in the approval list. After approval, the `delete` function checks the following six conditions, in this order, for each file of a `dryRun=false` run. It removes the original file only when all six hold. A file that fails a condition is dropped from the removal set and stays.
+In the archive process, each file goes through the following steps. Only files that pass the integrity check of the copy (step 3) appear in the approval list. After approval, the `delete` function checks the following six conditions, in this order, for each file of a `dryRun=false` run. It removes the original file only when all six hold. A file that fails a condition is dropped from the removal set and stays.
 
 | No. | Condition | What is checked | Result of the item when it fails |
 |---|---|---|---|
@@ -339,7 +339,7 @@ A principal other than the one that started the run approves ([Approving and rej
 
 ## First ingest run
 
-Ingest copies objects from an S3 bucket to an FSx for ONTAP volume as files through the Access Point. It removes nothing. Unlike the archive direction, the ingest input has no `dryRun` (the input check is `validate_ingest_input` in `shared/archive_verify/ingest.py`). Instead, the default `requireApproval=true` is the safety measure for the first run. The run writes the list of objects to ingest to `manifests/<runId>.json`, waits for approval, and copies nothing before the approval. If you reject the approval, the run ends with nothing copied. The whole process is described in [Ingest](#ingest) under "Processing flow".
+Ingest copies objects from an S3 bucket to an FSx for ONTAP volume as files through the Access Point. It removes nothing. Unlike the archive process, the ingest input has no `dryRun` (the input check is `validate_ingest_input` in `shared/archive_verify/ingest.py`). Instead, the default `requireApproval=true` is the safety measure for the first run. The run writes the list of objects to ingest to `manifests/<runId>.json`, waits for approval, and copies nothing before the approval. If you reject the approval, the run ends with nothing copied. The whole process is described in [Ingest](#ingest) under "Processing flow".
 
 ### Prerequisites for ingest
 
@@ -527,7 +527,7 @@ In the "How to look it up" column, you find a console path or an `aws` or ONTAP 
 | `LogRetentionInDays` | Default OK | Number, `90` | AllowedValues: 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653 | Check your organization's log retention policy. | The retention in days for every log group that the stack creates. You can specify only the values that CloudWatch Logs accepts (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653; [PutRetentionPolicy](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutRetentionPolicy.html), viewed 2026-12-08). | Operations owner. Decide with `StateMachineLogLevel`. |
 | `StateMachineLogLevel` | Default OK | String, `ERROR` | AllowedValues: ALL, ERROR, FATAL, OFF | You do not look this up. | Choose from `ERROR` (failures only), `ALL` (everything), `FATAL`, and `OFF`. At no level do the logs contain the execution data (file keys). Use `ALL` only while you investigate, and weigh the log volume against `LogRetentionInDays`. | Operations owner. Decide with `LogRetentionInDays`. |
 
-#### Group 7: the ingest direction (optional)
+#### Group 7: the ingest process (optional)
 
 | Name | Category | Type and default | Constraint | How to look it up | How to choose | Who decides, and what to decide together |
 |---|---|---|---|---|---|---|
@@ -818,7 +818,7 @@ Restore waits by tier (S3 Glacier Flexible Retrieval, two 256 KiB files per run,
 
 [Dark-background version](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket-en-dark@2x.png)
 
-Ingest copies objects in a bucket to an FSx for ONTAP volume through an Access Point. It runs in the opposite direction to the archive, and it deletes neither the objects in the source bucket nor the files on the Access Point. Unlike the archive, ingest has no exclusion patterns. If you give `prefix` the directory of a table format (Iceberg, Delta, or Hudi), this code copies the data files and the metadata files one file at a time. One run covers up to 1,000 files, so the copy can cover only part of the table. Do not ingest a table directory. This code chooses the files to copy from the listing of the source bucket (`prefix`) or from the keys that you give (`keys`), not from the ledger. Ingest is a separate state machine from archive and restore (the stack output `IngestStateMachineArn`). The stack creates it only when you set the source bucket name in the `IngestSourceBucketName` parameter at deployment. The input `sourceBucket` must equal that one bucket, and IAM also limits reads to that bucket. If you give the archive bucket as the source, the state machine rejects it.
+Ingest copies objects in a bucket to an FSx for ONTAP volume through an Access Point. It is the reverse of the archive process, and it deletes neither the objects in the source bucket nor the files on the Access Point. Unlike the archive, ingest has no exclusion patterns. If you give `prefix` the directory of a table format (Iceberg, Delta, or Hudi), this code copies the data files and the metadata files one file at a time. One run covers up to 1,000 files, so the copy can cover only part of the table. Do not ingest a table directory. This code chooses the files to copy from the listing of the source bucket (`prefix`) or from the keys that you give (`keys`), not from the ledger. Ingest is a separate state machine from archive and restore (the stack output `IngestStateMachineArn`). The stack creates it only when you set the source bucket name in the `IngestSourceBucketName` parameter at deployment. The input `sourceBucket` must equal that one bucket, and IAM also limits reads to that bucket. If you give the archive bucket as the source, the state machine rejects it.
 
 | Input | Required | Default | Meaning |
 |---|---|---|---|
@@ -2071,9 +2071,9 @@ Conditions: I checked each item once in the ingest checks (2026-12-07 UTC, ap-no
 
 Conditions: I checked each item once (2026-12-08 UTC, ap-northeast-1, first-generation `SINGLE_AZ_1` file system, 128 MBps, a UNIX-style volume, with UNIX root as the Access Point's file system user. I did not record the ONTAP version in this check. I separated the starter's role and the approver's role, assumed them in separate sessions, and set `RequireSeparateApprover=true`, `ApprovalSigning=true`, and `ApprovalValidityHours=24`. The deployed version had the code from before the fixes for the defects that I describe below).
 
-- I checked the flow from approval to deletion, `NOT_VERIFIED`, `MANIFEST_CHANGED`, and a `resume` with signing, in the archive direction.
-- I checked `EXISTS` and `FAILED` of a restore, and the rejection of `RestorePollMinutes=1`, in the restore direction.
-- I checked an ingest signature failure, ingest without signing, an expired approval (reproduced by rewriting the approval time), 1,000 files, and `INGEST_MISMATCH`, in the ingest direction.
+- I checked the flow from approval to deletion, `NOT_VERIFIED`, `MANIFEST_CHANGED`, and a `resume` with signing, in the archive process.
+- I checked `EXISTS` and `FAILED` of a restore, and the rejection of `RestorePollMinutes=1`, in the restore process.
+- I checked an ingest signature failure, ingest without signing, an expired approval (reproduced by rewriting the approval time), 1,000 files, and `INGEST_MISMATCH`, in the ingest process.
 - I ran the audit tool against the whole chain and against concurrent approvals.
 - I checked the update of the atime and the delay until it appears in the ONTAP file listing, the ETag after `chown` and `chmod`, and the class of an old version in a bucket with versioning enabled.
 - I measured the time until an ingest retrieval finished for S3 Glacier Flexible Retrieval `Standard`, with `MapConcurrency` 1 and 4, 5 files per run, and `ApprovalValidityHours=24`. During the checks, I switched `ApprovalSigning` in both runs, so the signature check refused the copy after the retrieval for every file.

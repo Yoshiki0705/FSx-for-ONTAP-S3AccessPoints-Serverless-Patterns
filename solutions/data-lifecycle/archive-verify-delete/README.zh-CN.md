@@ -6,7 +6,7 @@
 
 ## 概述
 
-![两层结构图。归档方向：Amazon FSx for NetApp ONTAP 卷上的文件经 S3 Access Points 复制到 S3 存储桶，完成完整性检查和批准后删除原文件。导入方向：S3 存储桶中的对象经 S3 Access Points 复制到卷，不删除任何内容](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview@2x.png)
+![两层结构图。归档处理：Amazon FSx for NetApp ONTAP 卷上的文件经 S3 Access Points 复制到 S3 存储桶，完成完整性检查和批准后删除原文件。导入处理：S3 存储桶中的对象经 S3 Access Points 复制到卷，不删除任何内容](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview@2x.png)
 
 [深色背景版本](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-dark@2x.png)
 
@@ -14,14 +14,14 @@ Amazon FSx for NetApp ONTAP（以下简称 FSx for ONTAP，AWS 的托管文件�
 
 Archiveless（归档无感化）的想法是：正如无服务器让用户不必关心服务器在哪里、由哪些资源运行，它让用户（使用文件的人）不必关心已归档数据存放在哪里、由哪些资源保存。名称中的“less”与 serverless 的“less”含义相同：服务器并没有消失，而是用户不必再关心它在哪里；归档同样仍然存在，只是用户不必再管理它存放在哪里。
 
-archive-verify-delete（本代码）在 FSx for ONTAP 与 Amazon S3 之间实现这一想法。有两个方向，Archiveless 这个名称同时指这两个方向。
+archive-verify-delete（本代码）在 FSx for ONTAP 与 Amazon S3 之间实现这一想法。有两个处理，即归档处理（从卷到 S3 Glacier）和导入处理（从 S3 到卷）。Archiveless 这个名称同时指这两个处理。
 
 - **归档**: 把卷上访问频率低的文件复制到 S3 Glacier 系列存储类别（面向长期保存的低价类别）的存储桶。通过完整性检查确认副本与原文件一致，并经人批准后，从卷中移除原文件，腾出容量。
 - **导入**: 把 S3 中的数据作为文件复制到 FSx for ONTAP 卷。文件处于文件访问权限（Windows ACL、UNIX 所有者）和 ONTAP 审计日志的管控之下。不移除任何内容。
 
-名称 archive-verify-delete 中的 `delete` 指归档方向中移除原文件的步骤。导入方向不移除任何内容。
+名称 archive-verify-delete 中的 `delete` 指归档处理中移除原文件的步骤。导入处理不移除任何内容。
 
-两个方向都是基于 AWS Step Functions（工作流服务）和 AWS Lambda（函数执行服务）的、带检查与批准的无服务器工作流。卷中的文件通过 S3 Access Points（用 S3 API 操作卷的入口）读写。
+两个处理都是基于 AWS Step Functions（工作流服务）和 AWS Lambda（函数执行服务）的、带检查与批准的无服务器工作流。卷中的文件通过 S3 Access Points（用 S3 API 操作卷的入口）读写。
 
 **Archiveless 的范围。** 这不等于透明访问。已归档并移除的文件无法在原路径打开。
 
@@ -512,7 +512,7 @@ sam deploy
 | `LogRetentionInDays` | 可默认 | Number，`90` | AllowedValues: 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653 | 确认组织的日志保留规程 | 这是堆栈创建的所有日志组的保留天数。只能指定 CloudWatch Logs 接受的值（1、3、5、7、14、30、60、90、120、150、180、365、400、545、731、1096、1827、2192、2557、2922、3288、3653。[PutRetentionPolicy](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutRetentionPolicy.html)，2026-12-08 查阅） | 运维负责人。`StateMachineLogLevel` |
 | `StateMachineLogLevel` | 可默认 | String，`ERROR` | AllowedValues: ALL, ERROR, FATAL, OFF | 这不是需要查询的值 | 从 `ERROR`（仅失败）、`ALL`（全部）、`FATAL`、`OFF` 中选择。执行的数据（文件的键），在任何级别下都不会进入日志。仅在调查期间设为 `ALL`，并考虑日志量与 `LogRetentionInDays` 的平衡 | 运维负责人。`LogRetentionInDays` |
 
-#### 组 7：导入方向（可选）
+#### 组 7：导入处理（可选）
 
 | 名称 | 类别 | 类型与默认值 | 约束 | 查询方法 | 选择方法 | 决定者，以及需要一起决定的项目 |
 |---|---|---|---|---|---|---|
@@ -2027,7 +2027,7 @@ Step Functions 的执行历史和日志（`/aws/vendedlogs/states/<stack>-archiv
 - 用 Cost Explorer 读取了 2026-11-30 UTC 两次 1,000 个文件的运行的账单
 - 结果见下面各节
 
-#### 导入方向的确认（2026-12-07 UTC）
+#### 导入处理的确认（2026-12-07 UTC）
 
 条件：各确认 1 次（2026-12-07 UTC。环境与开头的项目相同，文件系统为 128 MBps，为这次确认新建的 UNIX 样式的卷，`ApprovalSigning=true`，`RestorePollMinutes=1`）
 

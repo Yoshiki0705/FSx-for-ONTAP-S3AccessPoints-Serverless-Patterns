@@ -6,7 +6,7 @@
 
 ## 개요
 
-![2단 구성도. 아카이브 방향에서는 Amazon FSx for NetApp ONTAP 볼륨의 파일을 S3 Access Points를 통해 S3 버킷으로 복사하고, 정합성 검사와 승인 후에 원본을 삭제한다. 가져오기 방향에서는 S3 버킷의 객체를 S3 Access Points를 통해 볼륨으로 복사하며, 아무것도 삭제하지 않는다.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
+![2단 구성도. 아카이브 처리에서는 Amazon FSx for NetApp ONTAP 볼륨의 파일을 S3 Access Points를 통해 S3 버킷으로 복사하고, 정합성 검사와 승인 후에 원본을 삭제한다. 가져오기 처리에서는 S3 버킷의 객체를 S3 Access Points를 통해 볼륨으로 복사하며, 아무것도 삭제하지 않는다.](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en@2x.png)
 
 [어두운 배경 버전](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-en-dark@2x.png)
 
@@ -14,14 +14,14 @@ Amazon FSx for NetApp ONTAP(이하 FSx for ONTAP. AWS의 관리형 파일 스토
 
 아카이브리스는 서버리스에서 서버의 위치와 리소스를 의식하지 않아도 되는 것처럼, 아카이브한 데이터의 위치와 리소스를 사용자(파일을 사용하는 사람)가 의식하지 않아도 되게 하는 개념입니다. 이름의 '리스(-less)'는 서버리스와 같은 뜻입니다. 서버가 없어지는 것이 아니라 사용자가 그 위치를 의식하지 않아도 되는 것이며, 아카이브도 그대로 남고 그 보관 위치를 사용자가 관리하지 않아도 됩니다.
 
-archive-verify-delete(이 코드)는 그 개념을 FSx for ONTAP과 Amazon S3 사이에서 구현합니다. 방향은 2가지이며, 아카이브리스라는 이름은 두 방향을 모두 가리킵니다.
+archive-verify-delete(이 코드)는 그 개념을 FSx for ONTAP과 Amazon S3 사이에서 구현합니다. 처리는 2가지이며, 아카이브 처리(볼륨에서 S3 Glacier로)와 가져오기 처리(S3에서 볼륨으로)입니다. 아카이브리스라는 이름은 두 처리를 모두 가리킵니다.
 
 - **아카이브**: 볼륨에 있는, 접근 빈도가 낮은 파일을 S3 Glacier 계열 스토리지 클래스(장기 보관용 저비용 클래스)의 버킷으로 복사합니다. 복사본이 원본과 일치하는지 무결성 검사로 확인하고 사람이 승인한 뒤에, 원본 파일을 볼륨에서 제거해 용량을 비웁니다.
 - **가져오기**: S3의 데이터를 FSx for ONTAP 볼륨에 파일로 복사합니다. 파일은 파일 접근 권한(Windows ACL, UNIX 소유자)과 ONTAP 감사 로그 아래에 놓입니다. 아무것도 제거하지 않습니다.
 
-이름 archive-verify-delete의 `delete`는 아카이브 방향에서 원본 파일을 제거하는 단계를 가리킵니다. 가져오기 방향은 아무것도 제거하지 않습니다.
+이름 archive-verify-delete의 `delete`는 아카이브 처리에서 원본 파일을 제거하는 단계를 가리킵니다. 가져오기 처리은 아무것도 제거하지 않습니다.
 
-두 방향 모두 AWS Step Functions(워크플로 서비스)와 AWS Lambda(함수 실행 서비스)로 만든, 확인과 승인이 있는 서버리스 워크플로입니다. 볼륨의 파일은 S3 Access Points(볼륨을 S3 API로 다루는 입구)를 통해 읽고 씁니다.
+두 처리 모두 AWS Step Functions(워크플로 서비스)와 AWS Lambda(함수 실행 서비스)로 만든, 확인과 승인이 있는 서버리스 워크플로입니다. 볼륨의 파일은 S3 Access Points(볼륨을 S3 API로 다루는 입구)를 통해 읽고 씁니다.
 
 **아카이브리스의 범위.** 투명하게 열 수 있다는 뜻은 아닙니다. 아카이브하여 제거한 파일은 원래 경로에서 열 수 없습니다.
 
@@ -512,7 +512,7 @@ NTFS 스타일 볼륨에서 가져올 위치 상위 디렉터리의 ACL에 Acces
 | `LogRetentionInDays` | 기본값 가능 | Number, `90` | AllowedValues: 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653 | 조직의 로그 보존 규정을 확인합니다 | 스택이 만드는 모든 로그 그룹의 보존 일수입니다. CloudWatch Logs가 받아들이는 값만 지정할 수 있습니다(1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653. [PutRetentionPolicy](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutRetentionPolicy.html), 2026-12-08 열람) | 운영 담당자. `StateMachineLogLevel` |
 | `StateMachineLogLevel` | 기본값 가능 | String, `ERROR` | AllowedValues: ALL, ERROR, FATAL, OFF | 조회하는 값이 아닙니다 | `ERROR`(실패만), `ALL`(전부), `FATAL`, `OFF` 중에서 고릅니다. 실행의 데이터(파일의 키)는 어느 수준에서도 로그에 들어가지 않습니다. 조사하는 동안만 `ALL`로 하고, 로그의 양과 `LogRetentionInDays`의 균형을 봅니다 | 운영 담당자. `LogRetentionInDays` |
 
-#### 그룹 7: 가져오기 방향(선택)
+#### 그룹 7: 가져오기 처리(선택)
 
 | 이름 | 구분 | 타입과 기본값 | 제약 | 조회 방법 | 선택 방법 | 정하는 사람과 함께 정하는 것 |
 |---|---|---|---|---|---|---|
@@ -2030,7 +2030,7 @@ Step Functions의 실행 이력과 로그(`/aws/vendedlogs/states/<stack>-archiv
 - 2026-11-30 UTC의 1,000개 파일 2회 실행의 청구를 Cost Explorer에서 읽었다
 - 결과는 아래 각 절에 있다
 
-#### 가져오기 방향의 확인(2026-12-07 UTC)
+#### 가져오기 처리의 확인(2026-12-07 UTC)
 
 조건: 1회씩 확인했다(2026-12-07 UTC. 환경은 첫 항목과 같고, 파일 시스템은 128 MBps, 이 확인을 위해 만든 새 UNIX 스타일 볼륨, `ApprovalSigning=true`, `RestorePollMinutes=1`)
 

@@ -135,7 +135,7 @@ These state what was run, in which environment, and what was not covered.
   (Japanese, Adoption Playbook): the design decision before using archive-verify-delete, including
   which AWS services connect to the archive bucket and which to the access point.
 - [Owner, ACL and audit of files ingested with CopyObject](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/en/domains/security-governance/notes/access-point-authorization-layers.md#owner-acl-and-audit-for-files-created-by-ingest-copyobject)
-  (Adoption Playbook): the measured behaviour of the ingest direction on the volume side.
+  (Adoption Playbook): the measured behaviour of the ingest process on the volume side.
 
 ## Feature requests submitted to AWS
 

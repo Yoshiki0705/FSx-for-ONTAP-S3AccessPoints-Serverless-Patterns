@@ -6,22 +6,22 @@
 
 ## 概要
 
-![2 段の構成図。アーカイブの向きでは、Amazon FSx for NetApp ONTAP のボリュームのファイルを S3 Access Points 経由で S3 バケットへコピーし、整合性チェックと承認の後に元を取り除く。取り込みの向きでは、S3 バケットのオブジェクトを S3 Access Points 経由でボリュームへコピーし、何も取り除かない](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview@2x.png)
+![2 段の構成図。アーカイブ処理では、Amazon FSx for NetApp ONTAP のボリュームのファイルを S3 Access Points 経由で S3 バケットへコピーし、整合性チェックと承認の後に元を取り除く。取り込み処理では、S3 バケットのオブジェクトを S3 Access Points 経由でボリュームへコピーし、何も取り除かない](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview@2x.png)
 
 [暗い背景の版](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/archive-ingest-overview-dark@2x.png)
 
-Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP。AWS のマネージドなファイルストレージ）のボリューム（ファイルの置き場）には、たとえば終わったプロジェクトのファイルが、何年も残るのにほとんど開かれず、容量を埋め続けます。逆に、S3 に置いたデータを、ファイルのアクセス権限と ONTAP の監査ログの下で使いたい場面もあります。
+Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP。AWS のマネージドなファイルストレージ）のボリューム（ファイルの置き場）には、たとえば終わったプロジェクトのファイルが、何年も残るのにほとんど開かれず、容量を埋め続けます。逆に、S3 に置いたデータを、ファイルのアクセス権限と ONTAP の監査ログの下で使いたい場面もあります。アーカイブ処理に適しているのは、完了した案件の成果物、休止したプロジェクトの領域、保持期間中の研究・設計データなど、何年も残すのにほとんど開かれないデータを置くボリュームです。データの大半が数週間で作り直されて削除されるボリューム（定期的に自動削除する scratch、回帰テストや CI の出力）は適しません。何年も残るデータがほとんどなく、アーカイブしても空く容量が小さいためです。
 
 アーカイブレスは、サーバーレスでサーバーの所在やリソースを意識しなくてよいのと同じように、アーカイブしたデータの所在やリソースを利用者（ファイルを使う人）が意識しなくてよくする考え方です。名前の「レス」は、サーバーレスの「レス」と同じ意味です。サーバーがなくなるわけではなく、利用者がその所在を意識しなくてよくなります。アーカイブも同じで、アーカイブは残り、その置き場所を利用者が管理しなくてよくなります。
 
-archive-verify-delete（このコード）は、その考え方を FSx for ONTAP と Amazon S3 の間で実装します。向きは 2 つあり、アーカイブレスという名前は両方を指します。
+archive-verify-delete（このコード）は、その考え方を FSx for ONTAP と Amazon S3 の間で実装します。処理は 2 つあります。アーカイブ処理（ボリュームから S3 Glacier 系のバケットへ）と、取り込み処理（S3 からボリュームへ）です。アーカイブレスという名前は両方を指します。
 
 - **アーカイブ**: ボリュームにある、アクセス頻度の低いファイルを、S3 Glacier 系のストレージクラス（長期保管向けの低料金のクラス）のバケットへコピーします。コピーが元と一致することを整合性チェックで確かめ、人が承認した後に、元のファイルをボリュームから取り除いて、容量を空けます。
 - **取り込み**: S3 のデータを、FSx for ONTAP のボリュームへファイルとしてコピーします。ファイルは、ファイルのアクセス権限（Windows の ACL、UNIX の所有者）と ONTAP の監査ログの下に置かれます。何も取り除きません。
 
-名前 archive-verify-delete の `delete` は、アーカイブの向きで元のファイルを取り除く手順を指します。取り込みの向きは、何も取り除きません。
+名前 archive-verify-delete の `delete` は、アーカイブ処理で元のファイルを取り除く手順を指します。取り込み処理は、何も取り除きません。
 
-どちらの向きも、AWS Step Functions（ワークフローのサービス）と AWS Lambda（関数の実行のサービス）による、確認と承認の付いたサーバーレスのワークフローです。ボリュームのファイルは、S3 Access Points（ボリュームを S3 の API で扱う入口）を通して読み書きします。
+どちらの処理も、AWS Step Functions（ワークフローのサービス）と AWS Lambda（関数の実行のサービス）による、確認と承認の付いたサーバーレスのワークフローです。ボリュームのファイルは、S3 Access Points（ボリュームを S3 の API で扱う入口）を通して読み書きします。
 
 **アーカイブレスの範囲。** 透過的に開けるという意味ではありません。アーカイブして取り除いたファイルは、元のパスでは開けません。
 
@@ -73,7 +73,7 @@ archive-verify-delete（このコード）は、その考え方を FSx for ONTAP
 
 **ファイルの読み書きの経路。** コピー、整合性チェック、取り除き、戻しの作業は、S3 Access Points の S3 API で行います。NFS のマウントも SMB の共有も、これらの作業には要りません。例外は 2 つあります。最終アクセス時刻で選ぶ `selection=ATIME` と属性の取得は、ONTAP REST API（VPC 内の Lambda 関数、ONTAP の認証情報、管理エンドポイント）を使います。戻した後の所有者・モード・更新時刻の付け直しは、NFS でボリュームをマウントしたホストで行います。
 
-アーカイブの向きで、1 つのファイルは次の順に進みます。コピーの整合性チェック（手順 3）に通ったファイルだけが、承認の一覧に載ります。承認の後、`delete` 関数が、`dryRun=false` の実行でファイルごとに、次の 6 つの条件を番号の順に確かめます。すべて満たしたときだけ、元のファイルを取り除きます。満たさないファイルは、取り除く対象から外れて残ります。
+アーカイブ処理で、1 つのファイルは次の順に進みます。コピーの整合性チェック（手順 3）に通ったファイルだけが、承認の一覧に載ります。承認の後、`delete` 関数が、`dryRun=false` の実行でファイルごとに、次の 6 つの条件を番号の順に確かめます。すべて満たしたときだけ、元のファイルを取り除きます。満たさないファイルは、取り除く対象から外れて残ります。
 
 | 番号 | 条件 | 確かめる内容 | 満たさないときの項目の結果 |
 |---|---|---|---|
@@ -525,7 +525,7 @@ NTFS スタイルのボリュームで、置き先の親ディレクトリの AC
 | `LogRetentionInDays` | 既定可 | Number、`90` | AllowedValues: 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653 | 組織のログ保持の規程を確かめます | スタックが作るすべてのロググループの保持日数です。CloudWatch Logs が受け付ける値だけを指定できます（1、3、5、7、14、30、60、90、120、150、180、365、400、545、731、1096、1827、2192、2557、2922、3288、3653。[PutRetentionPolicy](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutRetentionPolicy.html)、2026-12-08 閲覧） | 運用担当。`StateMachineLogLevel` |
 | `StateMachineLogLevel` | 既定可 | String、`ERROR` | AllowedValues: ALL, ERROR, FATAL, OFF | 調べる値ではありません | `ERROR`（失敗だけ）、`ALL`（すべて）、`FATAL`、`OFF` から選びます。実行のデータ（ファイルのキー）は、どのレベルでもログに入りません。調査のあいだだけ `ALL` にし、ログの量と `LogRetentionInDays` の兼ね合いを見ます | 運用担当。`LogRetentionInDays` |
 
-#### グループ 7: 取り込みの向き（任意）
+#### グループ 7: 取り込み処理（任意）
 
 | 名前 | 区分 | 型と既定値 | 制約 | 調べ方 | 選び方 | 決める人と、一緒に決めるもの |
 |---|---|---|---|---|---|---|
@@ -816,7 +816,7 @@ Iceberg、Delta、Hive 形式の表のデータファイル、使用中のデー
 
 [暗い背景の版](https://raw.githubusercontent.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/12ba10ff95a062bda3ec88981a0a73da7b2b1488/docs/_assets/images/png/ingest-from-bucket-dark@2x.png)
 
-バケットにあるオブジェクトを、Access Point 経由で FSx for ONTAP のボリュームへコピーする向きです。アーカイブとは逆向きで、元のバケットのオブジェクトも、Access Point のファイルも取り除きません。アーカイブと違い、除外のパターンはありません。表形式のデータ（Iceberg、Delta、Hudi）のディレクトリを `prefix` に指定すると、データファイルとメタデータファイルを、1 ファイルずつ（1 回の実行で最大 1,000 件）コピーするので、表の一部だけがコピーされた状態になりえます。表のディレクトリは、取り込みの対象にしないでください。コピーする対象は台帳ではなく、元のバケットの一覧（`prefix`）か指定したキー（`keys`）から選びます。アーカイブ、戻しとは別のステートマシン（スタックの出力 `IngestStateMachineArn`）で、デプロイ時にパラメーター `IngestSourceBucketName` へ元のバケット名を入れたときだけ作られます。入力の `sourceBucket` はこの 1 つのバケットと同じでなければならず、IAM もこのバケットの読み取りに限っています。アーカイブ用バケットを元に指定すると、ステートマシンが拒否します。
+バケットにあるオブジェクトを、Access Point 経由で FSx for ONTAP のボリュームへコピーする処理です。アーカイブ処理とは逆の処理で、元のバケットのオブジェクトも、Access Point のファイルも取り除きません。アーカイブと違い、除外のパターンはありません。表形式のデータ（Iceberg、Delta、Hudi）のディレクトリを `prefix` に指定すると、データファイルとメタデータファイルを、1 ファイルずつ（1 回の実行で最大 1,000 件）コピーするので、表の一部だけがコピーされた状態になりえます。表のディレクトリは、取り込みの対象にしないでください。コピーする対象は台帳ではなく、元のバケットの一覧（`prefix`）か指定したキー（`keys`）から選びます。アーカイブ、戻しとは別のステートマシン（スタックの出力 `IngestStateMachineArn`）で、デプロイ時にパラメーター `IngestSourceBucketName` へ元のバケット名を入れたときだけ作られます。入力の `sourceBucket` はこの 1 つのバケットと同じでなければならず、IAM もこのバケットの読み取りに限っています。アーカイブ用バケットを元に指定すると、ステートマシンが拒否します。
 
 | 入力 | 必須 | 既定 | 内容 |
 |---|---|---|---|
@@ -2038,7 +2038,7 @@ Step Functions の実行履歴とログ（`/aws/vendedlogs/states/<stack>-archiv
 - 2026-11-30 UTC の 1,000 ファイルの 2 回の実行の請求を、Cost Explorer で読んだ
 - 結果は、以下の各節にある
 
-#### 取り込みの向きの確認（2026-12-07 UTC）
+#### 取り込み処理の確認（2026-12-07 UTC）
 
 条件: 1 回ずつ確認した（2026-12-07 UTC。環境は先頭の項目と同じで、ファイルシステムは 128 MBps、この確認のために作った新しい UNIX スタイルのボリューム、`ApprovalSigning=true`、`RestorePollMinutes=1`）
 
@@ -2055,9 +2055,9 @@ Step Functions の実行履歴とログ（`/aws/vendedlogs/states/<stack>-archiv
 
 条件: 1 回ずつ確認した（2026-12-08 UTC、ap-northeast-1、第 1 世代 `SINGLE_AZ_1`（128 MBps）、UNIX スタイルのボリューム、Access Point のユーザーは UNIX root。ONTAP のバージョンは、この確認では記録していません。起動者のロールと承認者のロールを分け、別のセッションで引き受けて使い、`RequireSeparateApprover=true`、`ApprovalSigning=true`、`ApprovalValidityHours=24`。デプロイした版は、後述の欠陥を直す前のコードです）
 
-- 承認から削除までの通し、`NOT_VERIFIED`、`MANIFEST_CHANGED`、署名ありの `resume` を、アーカイブの向きで確かめた
-- 戻しの `EXISTS` と `FAILED`、`RestorePollMinutes=1` の拒否を、戻しの向きで確かめた
-- 取り込みの署名の失敗、署名なし、承認の期限切れ（承認時刻の書き換えで再現）、1,000 件、`INGEST_MISMATCH` を、取り込みの向きで確かめた
+- 承認から削除までの通し、`NOT_VERIFIED`、`MANIFEST_CHANGED`、署名ありの `resume` を、アーカイブ処理で確かめた
+- 戻しの `EXISTS` と `FAILED`、`RestorePollMinutes=1` の拒否を、戻しの処理で確かめた
+- 取り込みの署名の失敗、署名なし、承認の期限切れ（承認時刻の書き換えで再現）、1,000 件、`INGEST_MISMATCH` を、取り込み処理で確かめた
 - 監査ツールを、連鎖の全体と、並列の承認に対して実行した
 - ATIME の更新と、ONTAP のファイル一覧に現れるまでの遅れ、`chown` と `chmod` の後の ETag、バージョニングを有効にしたバケットでの古い版のクラスを確かめた
 - 取り込みで、S3 Glacier Flexible Retrieval の `Standard` の復元が終わるまでの時間を、`MapConcurrency` 1 と 4 で測った。5 ファイルずつ、`ApprovalValidityHours=24`。どちらの実行も、検証の途中で `ApprovalSigning` を切り替えていたため、復元の後のコピーは全ファイルが署名の確認で拒否された

@@ -14,14 +14,14 @@ Auf einem Volume (dem Ort, an dem die Dateien liegen) von Amazon FSx for NetApp 
 
 Archiveless ist die Idee, dass Nutzer (die Menschen, die die Dateien verwenden) sich nicht darum kümmern müssen, wo archivierte Daten liegen und welche Ressourcen sie halten, so wie Serverless sie davon entlastet, wo Server stehen und welche Ressourcen sie betreiben. Das „less“ hat dieselbe Bedeutung wie bei Serverless: Die Server verschwinden nicht, Nutzer müssen sich nur nicht mehr um ihren Standort kümmern. Das Archiv bleibt ebenfalls bestehen; Nutzer müssen nur nicht mehr verwalten, wo es liegt.
 
-archive-verify-delete (dieser Code) setzt die Idee zwischen FSx for ONTAP und Amazon S3 um. Er arbeitet in zwei Richtungen; der Name Archiveless steht für beide.
+archive-verify-delete (dieser Code) setzt die Idee zwischen FSx for ONTAP und Amazon S3 um. Er hat zwei Prozesse, den Archivierungsprozess (Volume nach S3 Glacier) und den Ingest-Prozess (S3 nach Volume); der Name Archiveless steht für beide.
 
 - **Archivierung**: Selten genutzte Dateien des Volumes werden in einen Bucket mit einer S3-Glacier-Speicherklasse (eine günstige Klasse für die Langzeitaufbewahrung) kopiert. Eine Integritätsprüfung bestätigt, dass jede Kopie ihrem Original entspricht; nachdem eine Person freigegeben hat, werden die Originaldateien vom Volume entfernt, wodurch Kapazität frei wird.
 - **Ingest**: Daten aus S3 werden als Dateien auf das FSx-for-ONTAP-Volume kopiert. Die Dateien stehen dann unter Dateizugriffsrechten (Windows-ACL, UNIX-Eigentümer) und den ONTAP-Auditprotokollen. Es wird nichts entfernt.
 
 Das „delete“ im Namen archive-verify-delete bezeichnet den Schritt, der in der Archivierung die Originaldateien entfernt. Der Ingest entfernt nichts.
 
-Beide Richtungen sind serverlose Workflows mit Prüfung und Freigabe auf Basis von AWS Step Functions (ein Workflow-Dienst) und AWS Lambda (ein Dienst zur Ausführung von Funktionen). Die Dateien des Volumes werden über S3 Access Points (ein Zugang, der ein Volume über die S3-API bereitstellt) gelesen und geschrieben.
+Beide Prozesse sind serverlose Workflows mit Prüfung und Freigabe auf Basis von AWS Step Functions (ein Workflow-Dienst) und AWS Lambda (ein Dienst zur Ausführung von Funktionen). Die Dateien des Volumes werden über S3 Access Points (ein Zugang, der ein Volume über die S3-API bereitstellt) gelesen und geschrieben.
 
 **Was Archiveless abdeckt.** Das bedeutet keinen transparenten Zugriff. Eine archivierte und entfernte Datei lässt sich unter dem ursprünglichen Pfad nicht öffnen.
 
@@ -513,7 +513,7 @@ Die Spalte „So ermitteln“ nennt den Konsolenpfad oder `aws`- und ONTAP-Befeh
 | `LogRetentionInDays` | Standard möglich | Number, `90` | AllowedValues: 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653 | Prüfen Sie die Vorgabe Ihrer Organisation zur Protokollaufbewahrung | Die Aufbewahrungstage aller Protokollgruppen, die der Stack anlegt. Angeben lassen sich nur Werte, die CloudWatch Logs akzeptiert (1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653; [PutRetentionPolicy](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutRetentionPolicy.html), abgerufen am 2026-12-08) | Betriebsverantwortliche. `StateMachineLogLevel` |
 | `StateMachineLogLevel` | Standard möglich | String, `ERROR` | AllowedValues: ALL, ERROR, FATAL, OFF | Kein zu ermittelnder Wert | Wählen Sie zwischen `ERROR` (nur Fehler), `ALL` (alles), `FATAL` und `OFF`. Die Ausführungsdaten (Dateischlüssel) gelangen auf keiner Stufe ins Protokoll. Setzen Sie `ALL` nur für die Dauer einer Untersuchung und wägen Sie Protokollmenge und `LogRetentionInDays` ab | Betriebsverantwortliche. `LogRetentionInDays` |
 
-#### Gruppe 7: Ingest-Richtung (optional)
+#### Gruppe 7: Ingest-Prozess (optional)
 
 | Name | Kategorie | Typ und Standard | Einschränkung | So ermitteln | Auswahl | Verantwortlich und gemeinsam zu entscheiden |
 |---|---|---|---|---|---|---|
@@ -2030,7 +2030,7 @@ Bedingungen: Je 1 Mal geprüft (2026-12-06 UTC. Die Umgebung entspricht dem erst
 - Die Abrechnung der 2 Läufe mit 1.000 Dateien vom 2026-11-30 UTC wurde in Cost Explorer gelesen
 - Die Ergebnisse stehen in den folgenden Abschnitten
 
-#### Prüfung der Ingest-Richtung (2026-12-07 UTC)
+#### Prüfung des Ingest-Prozesses (2026-12-07 UTC)
 
 Bedingungen: Je 1 Mal geprüft (2026-12-07 UTC. Die Umgebung entspricht dem ersten Punkt, das Dateisystem hat 128 MBps, ein für diese Prüfung angelegtes neues Volume im UNIX-Stil, `ApprovalSigning=true`, `RestorePollMinutes=1`)
 
