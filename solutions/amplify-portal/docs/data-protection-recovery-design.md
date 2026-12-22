@@ -43,7 +43,7 @@ LAG ボールトは、AWS アカウント（管理境界）そのものが侵害
 | 既存の仕組み | 置き場所 | 復元導線での使い方 |
 |------------|---------|------------------|
 | 不可逆操作の確認ガード | `functions/data-protection`（`_require_ack`）、`functions/snapshots`（`acknowledgeIrreversible`） | 復元の起票時に、結果を一文で示したうえで明示的な確認を要求 |
-| 人の承認ツール | `functions/agent-chat`（`request_action_approval`、"safety-controller"） | 復元ジョブの開始前に承認を経由させる |
+| 人の承認ツール | `functions/agent-chat`（`request_action_approval`、"safety-controller"） | 提案の提示に使う。チャットの承認ボタンは書き込みを実行せず、復元をゲートするのは `_require_ack` 側（下の「#460 で実装した承認付き復元」） |
 | AppSync → Step Functions 配線 | `amplify/custom/step-functions.ts`（休眠中） | 人の承認待ち状態を挟んだ復元実行のオーケストレーション |
 
 読み取り専用の一覧パネルには `acknowledgeIrreversible` は不要です。確認ガードと人の承認は、復元ジョブの開始という書き込み・不可逆の操作にだけかけます。

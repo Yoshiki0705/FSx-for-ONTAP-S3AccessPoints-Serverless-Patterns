@@ -163,6 +163,31 @@ the operator enabled it, when the scanner-side steps and the interoperability li
 This is observed from the published article and the component's comment; the first version's behaviour was not
 recorded anywhere else.
 
+### Line Icons Replacing Emoji
+Recorded 2026-12-23 against `origin/main` (`dca4a39c`), from the code, the commit messages of #520, #521 and #566,
+and Issue #518 (state as read on that date).
+
+- **Why.** An emoji is drawn by the operating system's font, so its shape and colour differ per platform and
+  cannot follow the light and dark themes. `src/components/Icon.tsx` draws inline SVG on a 24 x 24 grid with
+  `stroke="currentColor"` and a 1.75 stroke width, so an icon takes the colour of the text around it in both themes.
+- **Accessible name.** The SVG is `aria-hidden`. The name comes from the text next to the icon or from the
+  `aria-label` of the button that contains it. An icon-only button without an `aria-label` has no name.
+- **How the work was sized.** `tools/check-ui.mjs` (`emoji` rule) found 585 hits on 2026-11-10, excluding 5 inside
+  comments: 191 in the translation dictionaries (`src/i18n/locales/*.ts`, 24 of them in `ja.ts`) and 394 elsewhere.
+  The most frequent were the warning sign (31), the check mark (28), the lock (27), the cross mark (24), the robot (15) and the
+  closed lock with key (14), per Issue #518. The count is the detector's, taken before the change; it is not a count of screens.
+  The work was split into four parts (#520 navigation, #521 components, then admin screens and dictionaries); #566
+  finished the remaining glyph characters (refresh, chevrons, arrows, play).
+- **Stored data was not rewritten.** Agent records keep whatever the client saved in `icon`. Older records hold an emoji;
+  new ones hold an icon name, and `AgentIcon.tsx` draws both. The `agent-chat` backend still defaults `icon` to an emoji
+  (the robot) when a record is created without one. The legacy emoji in that mapping carry `check-ui-ignore` because they are data, not UI text.
+- **The detector.** `tools/check-ui.mjs` is derived from an Apache-2.0 tool (see `NOTICE`). The `emoji` rule skips
+  CSS, `console` and `logger` lines and text inside comments, and a line containing `check-ui-ignore` is exempt. A new
+  icon is added to `PATHS` in `Icon.tsx`; do not put an emoji in JSX text, a dictionary string or an `aria-label`.
+- **Accessibility findings fixed in #566.** axe-core reported the volume selector's selects and five AI settings
+  toggles as unnamed; they now have accessible names. This is the commit message's description; no record of the
+  axe-core run is in the repository.
+
 ## Adding a New Admin Action
 
 1. Add handler in `functions/resource-management/handler.py`:
@@ -313,6 +338,26 @@ All AI features are **disabled by default** and controlled via `PortalSettingsTa
 Admin toggles these from **Resource Management > AI Settings** panel.
 
 ---
+
+### Agent Chat: What the Implementation Does and Does Not Do
+Recorded 2026-12-23 against `origin/main` (`dca4a39c`), from the code. The earlier published description of this
+feature (the file portal AI agent article, 2026-08) said more than the code does; the points below are the ones
+that differ, so a reader of the older text can tell which statements to discard.
+
+| Question | What the code does | Where |
+|---|---|---|
+| How are tools called? | Bedrock Converse `tool_use` inside the `agent-chat` Lambda. The six tools are Python functions in the same handler. The portal does not call AgentCore Gateway or an MCP server from this path. The MCP route to the same data is a separate setup ([`docs/agentcore-mcp-tools.md`](../../../docs/agentcore-mcp-tools.md)) | `functions/agent-chat/handler.py` (`TOOLS_ALL`, `TOOL_HANDLERS`, `bedrock.converse`) |
+| Which tools exist? | `list_files`, `read_file`, `search_files`, `get_volume_summary`, `kb_search`, `request_action_approval`. A stored agent's tool list is intersected with these. None of them writes to FSx for ONTAP | `TOOLS_ALL`, `TOOLS_BY_MODE` |
+| How many tool rounds? | At most 8 per request (`MAX_TOOL_ITERATIONS`, set to `"8"` in `backend.ts`). One file read is capped at 50 KB, and one model response at 2,048 output tokens | `MAX_TOOL_ITERATIONS`, `MAX_FILE_READ_BYTES`, `maxTokens` |
+| What does approving an action do? | Nothing beyond closing the dialog and adding a system message. `request_action_approval` returns a JSON request and the loop stops. `handleApprove` and `handleReject` in the UI only clear the pending card and append a message, so no write is sent in either case. `block_user` and similar strings are example `action_type` values supplied by the model, not operations the portal implements | `handler.py` (`approval_required` branch of `run_agent_loop`), `src/components/AgentChat.tsx` (`handleApprove`, `handleReject`) |
+| How does search work? | `bedrock-agent-runtime` `Retrieve`, optionally filtered by `startsWith` on the source URI per the caller's allowed prefixes. It does not call `RetrieveAndGenerate`; the answer is generated by the Converse loop. The Knowledge Base is created outside the portal and referenced by `bedrockKbId` | `_tool_kb_search` (`bedrock_agent_runtime.retrieve`) |
+| What is a "team"? | One Converse conversation. The supervisor prompt lists the members and what each is for, and the tool set is the union of the members' tools. The agent labels shown on each tool call come from a fixed tool-to-label map (`file-explorer`, `knowledge-analyst`, `safety-controller`), not from separate agent processes. A member that cannot be reached is reported in `unavailableMembers` and the run continues | `_team_runtime` docstring, `TOOL_AGENT_MAP` |
+| Guardrails | The portal creates none. When `bedrockGuardrailId` is set in the portal configuration it is passed to Converse as `guardrailConfig` (version from `BEDROCK_GUARDRAIL_VERSION`, default `DRAFT`). What it checks is whatever the Guardrail you configure checks | `GUARDRAIL_ID`, `GUARDRAIL_VERSION`, `backend.ts` (`BEDROCK_GUARDRAIL_ID`) |
+| Fallback when Bedrock is unreachable | `AgentChat.tsx` has no keyword-search fallback; a Converse error is returned to the user as an error | `run_agent_loop` (`Bedrock converse error`) |
+
+Not found in the repository on this date, and therefore not stated as behaviour: chunking settings of the
+Knowledge Base (`scripts/create_bedrock_kb.py` sets none), per-conversation cost figures, and latency or
+monitoring thresholds. No log of the figures in the older article was kept.
 
 ## Modification Log
 
