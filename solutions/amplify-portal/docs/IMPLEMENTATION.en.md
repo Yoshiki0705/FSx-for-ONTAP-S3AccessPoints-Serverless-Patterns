@@ -128,6 +128,41 @@ Without this, `JSON.parse(object)` silently produces `{}` → Lambda receives em
 - **Intent**: An admin panel that only describes features but doesn't show current state is useless for operational monitoring. Users need to see "what is locked NOW" and "when does it expire."
 - **File**: `src/components/SnaplockStatus.tsx`
 
+### Trade-offs Accepted
+Recorded 2026-12-22 against `origin/main` (`a7d9fda0`), from the code. Where the entry says "as published", the
+reason comes from the file portal articles (2026-08-03), not from a measurement. The generic dispatch and the VPC
+split are described above; their trade-offs are the coarser per-action IAM scoping and the need for two kinds of Lambda.
+
+| Decision | Benefit | Trade-off | Where |
+|---|---|---|---|
+| Incident state kept in browser `localStorage`, one record per volume | Nothing to deploy | The record is not shared between browsers, and clearing browser data removes it. The hook's own comment lists DynamoDB persistence as future work | `src/hooks/useIncidentState.ts` |
+| Dashboard cards fetched with `Promise.allSettled` | One failed request does not blank the other cards | A card whose request was rejected keeps its initial value (0, and 1.0 for the efficiency ratio) | `src/components/admin/StorageDashboard.tsx` |
+| Retention presets written into the component | Usable without configuration | The preset list and the SOX/J-SOX, HIPAA and FISC labels change only by editing the component. The labels are a UI convenience, not a statement of what a regulation requires | `src/components/SnaplockStatus.tsx` |
+| Regulated-folder check by key name only | Cheap, and the browser and the Lambdas share one definition | File contents are not inspected, so regulated data outside the named folders is not detected. It guards against accidental submission and is not the enforcement boundary | `shared/portal_regulated_path.py` |
+
+### Confirm-Gated Deletes: One Contract in Three Places
+Destructive actions (SnapMirror break, resync and delete; Vscan and FPolicy deletes; peer deletes; FlexClone
+delete) are confirmed in two layers: an inline confirmation row in the UI, and a `confirm=true` parameter that the
+handler requires. A UI-only guard is a request, not a control, because a direct call to the dispatch endpoint skips it.
+
+The first version of the Vscan and FPolicy delete buttons sent no `confirm`, showed no confirmation row, and the
+handler did not check for it, while the documentation said confirmation was required. The button looked functional
+and the documentation looked correct. The test docstring records that this shipped once. The current contract is
+`TestConfirmGatedDeletesMatchUiPayloads` in `functions/resource-management/tests/test_handler.py`, which for each
+action asserts both that the handler refuses without `confirm` and that it succeeds with the parameters the UI sends.
+The second assertion is the one that catches a UI that omits `confirm`. When adding a confirm-gated action, add
+its UI payload to `UI_DELETE_PAYLOADS`.
+
+The published article describes this from the time it was found. The test and its docstring are the record that
+remains; no log of the original incident was kept.
+
+### Vscan Setup Guide Stays Reachable After Enabling
+The first version rendered the Vscan setup guide only while Vscan was disabled, so it disappeared at the moment
+the operator enabled it, when the scanner-side steps and the interoperability links are most needed. The current
+`VscanManager.tsx` shows the guide automatically when Vscan is off and on demand (`showGuide`) when it is on.
+This is observed from the published article and the component's comment; the first version's behaviour was not
+recorded anywhere else.
+
 ## Adding a New Admin Action
 
 1. Add handler in `functions/resource-management/handler.py`:
