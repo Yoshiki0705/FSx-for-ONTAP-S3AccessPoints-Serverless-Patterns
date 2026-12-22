@@ -98,15 +98,14 @@ aws s3api put-object-annotation \
 
 ### 起票済み
 
-- Case ID: `case-123456789012-muen-2026-22bf69f4797c9848`
 - 起票日: 2026-06-17T15:52:05Z
 - Service: FSx for NetApp ONTAP - Linux
 - Category: Feature Request
 - Severity: Low (General guidance)
-- Status: unassigned
+- Status: 未確認
 - Submitted by: リポジトリ管理者
 
-### テンプレート（起票時に使用した内容）
+### 起票用テンプレート（実測結果を反映した版）
 
 ### Subject
 
@@ -119,7 +118,7 @@ General guidance
 ### Description
 
 **Current behavior:**
-Amazon S3 Annotations (GA 2026-06-16) provides PutObjectAnnotation, GetObjectAnnotation, ListObjectAnnotations, and DeleteObjectAnnotation APIs for attaching mutable metadata to S3 objects. When these APIs are called against an FSx for ONTAP S3 Access Point alias, the operation returns [NotImplemented / error code from investigation].
+Amazon S3 Annotations (GA 2026-06-16) provides PutObjectAnnotation, GetObjectAnnotation, ListObjectAnnotations, and DeleteObjectAnnotation APIs for attaching mutable metadata to S3 objects. When these APIs are called against an FSx for ONTAP S3 Access Point alias, the operation fails with HTTP 501 and the error code `NotImplemented`.
 
 **Expected behavior:**
 S3 Annotations APIs should be supported on FSx for ONTAP S3 Access Points, enabling customers to attach AI-generated metadata (classification labels, processing lineage, confidence scores, summaries) directly to NAS files without modifying the file content.
@@ -203,6 +202,8 @@ PutObjectAnnotation FAILED:
 - [ ] AWS サポート Feature Request 起票（下記テンプレート使用）
 - [x] shared/s3_annotations.py のフォールバック設計は正しい（API 未サポート時の graceful degradation）
 - [ ] shared/s3_annotations.py の `ContentType` パラメータ削除（API が受け付けないため）
+
+> 注記: 上の「AWS サポート Feature Request 起票」は未完了のままだが、「3. AWS サポート Feature Request」は「起票済み」と書いている。起票日（2026-06-17）は検証日（2026-06-18）より前で、起票した文面が実測前のものかどうかは、この文書からは確認できない。 <!-- allow:not-a-claim: 文書内の記載の食い違いについての注記で、ベンダーの機能の有無は主張していない -->
 
 ---
 
