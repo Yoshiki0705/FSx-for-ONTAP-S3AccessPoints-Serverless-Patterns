@@ -331,6 +331,10 @@ async function triggerProcessing(filePath) {
 | **Brute-force settings** | Login protection |
 | **Files access control** | Fine-grained file access rules |
 
+### License Note
+
+Nextcloud server is published under the AGPL. The GitHub repository states that contributions from 2016-06-16 onward are licensed under AGPLv3 or any later version ([nextcloud/server](https://github.com/nextcloud/server), checked 2026-12-22). The published article described this as free to use with no per-user charge. That wording describes the community edition; the terms of the subscription editions were not checked. Whether a source-disclosure obligation applies when you modify and serve the server code depends on the licence text and how it is used, and this document does not decide that. Licensing and legal judgment are outside its scope.
+
 ### Monitoring
 
 ```bash

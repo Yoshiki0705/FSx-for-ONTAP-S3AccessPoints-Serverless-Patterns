@@ -333,6 +333,12 @@ With this panel, storage administrators and data engineers can run SQL queries d
 - "What was modified in the last 7 days?" (change tracking)
 - "How much data is in the engineering/ folder?" (project sizing)
 
+> **Notes on Athena formats and cost** (checked against AWS documentation on 2026-12-22):
+> The built-in Glue classifiers recognize, among others, Avro, ORC, Parquet, JSON, XML, Ion, CSV (comma, pipe, tab, semicolon and Ctrl-A delimiters) and several log formats such as Apache ([Defining and managing classifiers](https://docs.aws.amazon.com/glue/latest/dg/add-classifier.html)). There is no separate TSV classifier in that list; tab-delimited files are handled by the CSV classifier. CAD and EDA binaries match no classifier, so a crawler does not turn them into tables.
+> The usual ways to reduce the data scanned are partitions such as a date, a columnar format such as Parquet or ORC, selecting only the columns you need, and `LIMIT` on exploratory queries. This list keeps the published article's advice; the effect of each was not measured here.
+> Workgroup limits come in two kinds ([Configure per-query and per-workgroup data usage controls](https://docs.aws.amazon.com/athena/latest/ug/workgroups-setting-control-limits-cloudwatch.html)). A per-query limit cancels a query that exceeds it. A workgroup-wide limit (hourly or daily aggregate) only sends an Amazon SNS notification when exceeded and does not cancel queries. The published article said that a 10 GB/day workgroup limit keeps unexpected scans down; for the workgroup-wide kind that is a notification, not a cap. The 10 GB/day figure was an example in the article, not a recommendation.
+> The example queries in the published article assume a `default.s3_objects` table with `key`, `size` and `last_modified` columns. A crawler does not necessarily create that table. Check the tables and columns that exist with **Browse data catalog** before using them.
+
 ### Scenario 18: Storage Health Dashboard
 
 1. Navigate to **Admin > Resources**
