@@ -15,7 +15,7 @@ essential for:
 |---------|-----|-------------------|
 | **A. Native S3AP output** (original design, now with unified API) | UC1, UC2, UC3, UC4, UC5 | FSx for ONTAP S3 Access Point (same volume as input) |
 | **B. Selectable via `OutputDestination`** | UC9, UC10, UC11, UC12, UC14, **UC15, UC16, UC17** | Standard S3 (default) OR FSx for ONTAP S3 AP |
-| **C. Standard S3 only** (partial) | UC6, UC7, UC8, UC13 | Standard S3 (Athena results require this per AWS spec) |
+| **C. Standard S3 only** (partial) — see the status note below for UC6, UC7, UC8 and UC13 | UC6, UC7, UC8, UC13 | Standard S3 (Athena results require this per AWS spec) |
 
 Pattern A and B both deliver the "no data movement" promise for the AI/ML
 outputs; they differ only in whether the choice is a fixed parameter
@@ -28,6 +28,42 @@ standard S3 only), they are now Pattern B — processing Lambdas read
 standard S3 bucket (default) or FSx for ONTAP S3 AP (opt-in). Discovery Lambdas
 continue to write manifests directly to S3AP via the existing
 `S3_ACCESS_POINT_OUTPUT` env var (unchanged).
+
+**Status note on UC6, UC7, UC8 and UC13 (read from `main` on 2026-12-23)**: the
+Quick Reference above and the Pattern C section still describe these four UCs
+as they were before `OutputDestination` reached them. They are no longer
+Standard-S3-only. What `main` contains:
+
+- `solutions/industry/{semiconductor-eda,genomics-pipeline,energy-seismic}/template.yaml`
+  (UC6, UC7, UC8) define `OutputDestination` (default `STANDARD_S3`, allowed
+  `STANDARD_S3` / `FSXN_S3AP`), the `OutputS3AP*` parameters and the
+  `UseStandardS3` / `UseFsxnS3AP` conditions. Their `template-deploy.yaml` files
+  mark the same parameters "(Phase 9)". The merge into `template.yaml` is
+  commit `8405cff9` (#53, 2026-07-03). UC13 (`education-research`)
+  `template.yaml` carries the same parameter and conditions; its
+  `template-deploy.yaml` has no Phase label, so this document does not date
+  UC13 to a phase.
+- These handlers call `OutputWriter.from_env()`:
+  UC6 `metadata_extraction`, `report_generation`;
+  UC7 `qc`, `variant_aggregation`, `summary`;
+  UC8 `anomaly_detection`, `seismic_metadata`, `compliance_report`;
+  UC13 `ocr`, `classification`, `citation_analysis`, `metadata`.
+- UC6, UC7 and UC8 are therefore a partial Pattern B. The Athena stage is
+  unchanged: the workgroup's `OutputLocation` is still
+  `s3://${OutputBucket}/athena-results/`, the Athena handlers
+  (UC6 `drc_aggregation`, UC7 and UC8 `athena_analysis`) do not use
+  `OutputWriter`, and `OutputBucket` has no `Condition`, so the bucket exists in
+  `FSXN_S3AP` mode too. The "zero standard S3 footprint" statement under
+  Pattern B does not hold for them.
+- Evidence level: unit tests patch `OutputWriter` for UC6 (`test_metadata_extraction`),
+  UC7 (`test_qc`, `test_variant_aggregation`) and UC8 (`test_anomaly_detection`,
+  `test_seismic_metadata`). [`verification-evidence/`](verification-evidence/README.md)
+  holds deployed-run listings for UC11 and UC14 to UC17 only, so no deployed
+  `FSXN_S3AP` run is recorded for UC6, UC7, UC8 or UC13. This note is based on
+  reading the templates and handlers, not on a new deployment.
+
+The rest of this document keeps its original wording as the record of the
+design at the time; the Rollout History table has the matching rows.
 
 ## Pattern A: Native S3AP Output (UC1-UC5, UC15-UC17)
 
@@ -171,7 +207,7 @@ aws cloudformation deploy \
   (`arn:aws:s3:<region>:<account>:accesspoint/<name>/object/*`) — the Phase 7
   learning is baked in
 - AWS verified: UC11 + UC14 deployed 2026-05-10 in FSXN_S3AP mode, both
-  SUCCEEDED. See `verification-results-output-destination.md`.
+  SUCCEEDED. See [`verification-evidence/`](verification-evidence/README.md) (UC11, UC14).
 
 ## Pattern C: Standard S3 Only (UC6, UC7, UC8, UC13)
 
@@ -220,10 +256,11 @@ has no `S3AccessPointOutputAlias` parameter, it's Pattern C.
 | 2026-05-11 morning | UC1-UC5 extended to accept Pattern B parameters (`OutputDestination`, `OutputS3APAlias`, `OutputS3APPrefix`, `S3AccessPointName`, `OutputS3APName`) while keeping `S3AccessPointOutputAlias` as optional legacy. Default `OutputDestination=FSXN_S3AP` preserves existing behavior. Handler code unchanged (still reads `S3_ACCESS_POINT_OUTPUT` env var, which now resolves via the new fallback chain). This unifies the CFN-level API across UC1-5 (Pattern A) and UC9/10/11/12/14 (Pattern B). |
 | **2026-05-11 afternoon** | **UC15 + UC16 + UC17 refactored from Pattern A+C hybrid to full Pattern B.** Processing Lambda handlers migrated from direct `s3.put_object(Bucket=OUTPUT_BUCKET, ...)` to `OutputWriter.from_env()`. Added symmetric `get_bytes/get_text/get_json` to `shared/output_writer.py` so UC16's chain (OCR→Classification→EntityExtraction→Redaction→IndexGeneration) reads previous-stage artifacts from the same destination as the producer. Templates gained `OutputDestination`/`OutputS3APAlias`/`OutputS3APPrefix`/`OutputS3APName` params, `UseStandardS3`/`UseFsxnS3AP` conditions, conditional `OutputBucket` resource, and conditional IAM policies. Default remains `STANDARD_S3` (backward compatible). Tests: 148 PASS (34+52+34+28 shared). Discovery Lambdas unchanged (still use S3_ACCESS_POINT_OUTPUT). |
 | TBD | Handler code migration: Pattern A (UC1-5) UC handlers could optionally migrate from `S3ApHelper(os.environ["S3_ACCESS_POINT_OUTPUT"]).put_object()` to `OutputWriter.from_env().put_json()` for full consistency with Pattern B handlers |
-| TBD | Consider Pattern C → Pattern B (partial) refactor for UC6, UC7, UC8, UC13 (non-Athena artifacts could be FSXN_S3AP selectable) |
+| 2026-07-03 (commit `8405cff9`, #53) | `OutputDestination` merged into the `template.yaml` of UC6, UC7, UC8 and UC13; their handlers (listed in the status note above) read `OutputWriter.from_env()`. Athena results stay in the standard S3 bucket. No deployed `FSXN_S3AP` run is recorded for these UCs |
+| Done in part (see the 2026-07-03 row) | Consider Pattern C → Pattern B (partial) refactor for UC6, UC7, UC8, UC13 (non-Athena artifacts could be FSXN_S3AP selectable) |
 
 ## Cross-Reference
 
 - [aws-feature-requests/fsxn-s3ap-improvements.md](aws-feature-requests/fsxn-s3ap-improvements.md) — requested AWS enhancements including Athena result FSx for ONTAP support
-- `verification-results-output-destination.md` — AWS verification results for UC11/UC14 in FSXN_S3AP mode
+- [verification-evidence/README.md](verification-evidence/README.md) — AWS verification listings for UC11 and UC14 to UC17 in FSXN_S3AP mode
 - [../README.md#aws-仕様上の制約と回避策](../README.md#aws-仕様上の制約と回避策) — top-level project docs on AWS limitations
