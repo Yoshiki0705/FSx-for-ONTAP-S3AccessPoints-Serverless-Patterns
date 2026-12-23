@@ -908,6 +908,31 @@
         "solutions/data-lifecycle/archive-verify-delete/README.de.md",
         "solutions/data-lifecycle/archive-verify-delete/README.es.md"
       ]
+    },
+    {
+      "id": "E-025",
+      "claim": "FSx for ONTAP S3 Access Points do not support S3 Object Annotations (PutObjectAnnotation, GetObjectAnnotation) or object ACL operations (GetObjectAcl, PutObjectAcl).",
+      "subject": "AWS",
+      "tier": "documented",
+      "premise": false,
+      "sources": [
+        {
+          "url": "https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html",
+          "read": "full",
+          "retrieved": "2026-12-23",
+          "says": "The compatibility table lists PutObjectAnnotation, GetObjectAnnotation, GetObjectAcl and PutObjectAcl as Not supported, and the limitations exclude Object Annotations and ACLs other than bucket-owner-full-control."
+        }
+      ],
+      "support_inquiry": {
+        "status": "not-needed",
+        "topic": "Stated in the FSx for ONTAP user guide."
+      },
+      "feature_request": {
+        "status": "not-applicable"
+      },
+      "appears_in": [
+        "docs/investigations/aws-context-fsxn-metadata-graph.md"
+      ]
     }
   ]
 }

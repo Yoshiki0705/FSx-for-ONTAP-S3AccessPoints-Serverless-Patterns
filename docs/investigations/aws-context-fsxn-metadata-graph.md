@@ -1,10 +1,30 @@
 # AWS Context × FSx for ONTAP — メタデータ Knowledge Graph 連携調査
 
+> GA 後の確認結果は、冒頭の「GA 後の状況」の節にまとめた。本文の設計は GA 前の想定で、GA 後に確認していない記述を含む。
+
 - 調査開始日: 2026-06-18
-- 対象リリース: AWS Context (Coming soon — AWS Summit NYC 2026 キーノート発表)
+- 対象リリース: AWS Context（2026-12-01 に一般提供。この文書の本文は、発表だけだった 2026-06 時点の調査と設計）
 - 一次情報: https://aws.amazon.com/blogs/machine-learning/context-intelligence-for-your-data-and-ai-agents-at-scale/
 - 関連: Glue Data Catalog Business Context & Semantic Search (Preview)
 - 関連: Amazon S3 Annotations (GA — 別途調査済み: s3-annotations-fsxn-compatibility.md)
+
+---
+
+## GA 後の状況（2026-12-23 時点）
+
+Amazon FSx for NetApp ONTAP（以下 FSx for ONTAP）と AWS Context の組み合わせについて、GA 後に確認した内容。実機の確認は 1 回ずつで、再現は確認していない。実機の詳細は [AWS Context への経路（Adoption Playbook）](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/aws-context-paths-from-fsx-for-ontap.md) にある。
+
+| 項目 | 状態 | 確認の出どころ |
+|------|------|--------------|
+| GA 日とリージョン | 2026-12-01 に一般提供。提供リージョンは US East (N. Virginia)、US West (Oregon)、Europe (Ireland) | [What's New](https://aws.amazon.com/about-aws/whats-new/2026/12/aws-context-is-now-generally-available/) |
+| FSx for ONTAP が公式の対象データソースにあるか | 一覧にない。FSx for ONTAP も S3 Access Points も記載がない。文書は Amazon Bedrock Managed Knowledge Base 経由で、コネクタのないソースは custom connector で送る | [構造化ソース](https://docs.aws.amazon.com/context/latest/userguide/aws-native-structured-sources.html)、[非構造化ソース](https://docs.aws.amazon.com/context/latest/userguide/unstructured-sources.html) |
+| Glue テーブル（S3 Access Points が場所） | 動いた。S3 Access Points のエイリアスを場所にした Glue テーブルを AWS Context に接続し、ExecuteSql が、汎用バケットを場所にした同じ内容のテーブルと同じ合計を返した | `us-east-1`、2026-12-23、各 1 回 |
+| custom connector | 動いた。アクセスポイント越しに読んだ文書を自分で送ると、コピーなしで AWS Context から答えと引用が返った | `us-east-1`、2026-12-23、各 1 回 |
+| Managed Knowledge Base の S3 コネクタ | 動かなかった。アクセスポイントのエイリアスを渡すと、データソースが FAILED になった | `us-east-1`、2026-12-23、各 1 回 |
+| 文書の ACL | custom connector の ACL は利用者のメールアドレスで指定する。ONTAP のファイル ACL（NTFS の SID、UNIX のモード）は読み込まれない | `us-east-1`、2026-12-23、各 1 回 |
+| S3 Annotations | FSx for ONTAP の S3 Access Points では未対応。PutObjectAnnotation をアクセスポイントに呼ぶと NotImplemented が返り、汎用バケットでは成功した。公式の互換性表も PutObjectAnnotation、GetObjectAnnotation、GetObjectAcl、PutObjectAcl を未対応としている | [互換性表](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)、`us-east-1`、2026-12-23、1 回 [E-025] |
+
+上記以外の本文の記述（Identity-aware search の挙動、コスト、Neptune の統合など）は、GA 後に確認していない。
 
 ---
 
@@ -49,7 +69,7 @@ AWS Context は、組織のデータ全体にわたる関係性を**自動的に
 
 | 項目 | 状態 |
 |------|------|
-| AWS Context 本体 | **Coming soon**（GA 時期未定） |
+| AWS Context 本体 | **GA**（2026-12-01。US East (N. Virginia)、US West (Oregon)、Europe (Ireland)） |
 | Glue Data Catalog Business Context & Semantic Search | **Preview** |
 | S3 Annotations | **GA** (2026-06-16) |
 
@@ -273,7 +293,9 @@ aws glue create-asset \
 
 ## 8. コスト見積もり
 
-### 8.1 AWS Context (Coming soon — 価格未公開)
+### 8.1 AWS Context (GA 前の想定。価格は公式の料金ページを参照)
+
+以下は GA 前の推測で、GA 後の価格は確認していない。
 
 | コンポーネント | 予測 |
 |-------------|------|
@@ -351,13 +373,13 @@ aws glue create-asset \
 
 ### 判定: APPROVE WITH COMMENTS (将来統合候補として追跡)
 
-AWS Context は **Coming soon** のため即時実装はできないが、FSx for ONTAP の Permission-Aware RAG に対して非常に高い親和性を持つ。Identity-aware な Knowledge Graph は、現在手動で行っている ACL → metadata filter 変換を自動化できる可能性がある。
+GA 後は、FSx for ONTAP の権限を ACL に反映する手段が課題である。FSx for ONTAP の Permission-Aware RAG に対して非常に高い親和性を持つ。Identity-aware な Knowledge Graph は、現在手動で行っている ACL → metadata filter 変換を自動化できる可能性がある。
 
 ### ブロッカー
 
-1. AWS Context の GA 時期が未定
-2. FSx for ONTAP / S3 AP が AWS Context のデータソースとしてネイティブ対応するかは不明
-3. Identity-aware search が NTFS ACL / AD Group を解決できる深さが不明
+1. 解消: 2026-12-01 に GA
+2. FSx for ONTAP は公式の対象データソース一覧にない（2026-12-23 に確認）。S3 Access Points を場所にした Glue テーブルと custom connector は動いた
+3. Identity-aware search の権限の解決: custom connector の ACL は利用者のメールアドレスで、NTFS ACL や AD グループは読まれない（2026-12-23 に確認）
 
 ### 即時アクション
 
