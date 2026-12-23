@@ -43,7 +43,7 @@ The portal already has the mechanisms to put irreversible operations behind huma
 | Existing mechanism | Where it lives | Use in the restore flow |
 |------------|---------------------|------------------|
 | Irreversibility acknowledgement guard | `functions/data-protection` (`_require_ack`), `functions/snapshots` (`acknowledgeIrreversible`) | Require an explicit acknowledgement, with a one-sentence consequence, when a restore is requested |
-| Human approval tool | `functions/agent-chat` (`request_action_approval`, "safety-controller") | Route the request through approval before the restore job starts |
+| Human approval tool | `functions/agent-chat` (`request_action_approval`, "safety-controller") | Used to present a proposal. The chat approve button performs no write and does not gate the restore; `_require_ack` does (see "The approval-gated restore implemented in #460" below) |
 | AppSync -> Step Functions wiring | `amplify/custom/step-functions.ts` (dormant) | Orchestrate the restore execution with a human-approval wait state |
 
 The read-only list panel needs no `acknowledgeIrreversible`. The acknowledgement guard and human approval apply only to the write and irreversible step of starting a restore job.
