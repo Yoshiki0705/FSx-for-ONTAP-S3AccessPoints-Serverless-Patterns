@@ -19,9 +19,8 @@ optimization).
 ## 詳細知識の所在
 
 このファイルは**タスクの内容が分かる前に必要な情報**だけを持つ。作業別の詳細は
-`docs/agent/` にある。ローカルの Kiro では `.kiro/steering/` と `.kiro/skills/` が
-「いつ読むか」だけを持ち、該当する作業をしているときに自動でこれらへ誘導する。
-`.kiro/` は公開しないため、**知識の本体は常に `docs/agent/` 側にある**。
+`docs/agent/` にあり、非公開の `.kiro/` は「いつ読むか」だけを持つ。
+**知識の本体は常に `docs/agent/` 側にある**。
 
 | 作業 | 参照先 |
 |---|---|
@@ -40,7 +39,7 @@ optimization).
 | ポータル UI の文字列 / 翻訳 | [portal-i18n](docs/agent/portal-i18n.md) |
 | 他端末に渡すデモ環境 | [portal-demo-environment](docs/agent/portal-demo-environment.md) |
 | 作業を PR に切り分けて main に載せる | [landing-work](docs/agent/landing-work.md) |
-| ベンダーの「できない」を主張する | [evidence-discipline](docs/agent/evidence-discipline.md) |
+| ベンダーの制約を主張する、FSx for ONTAP の仕様・上限・性能を書く | [evidence-discipline](docs/agent/evidence-discipline.md)、[primary-sources](docs/agent/primary-sources.md)（Quotas と Performance を全文で読む） |
 | コスト見積り / リソース停止 | [cost-awareness](docs/agent/cost-awareness.md) |
 | 依存追加 / Renovate | [dependency-updates](docs/agent/dependency-updates.md) |
 | 構成図の作成・再生成・寸法 | [diagram-regeneration](docs/agent/diagram-regeneration.md) |
