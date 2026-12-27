@@ -119,7 +119,7 @@ aws s3api get-object \
 | 制約 | 詳細 |
 |------|------|
 | SnapMirror Asynchronous のみ | Synchronous は S3 NAS bucket ボリュームで非サポート |
-| SVM-DR 非対応 | S3 NAS bucket を含む SVM は SVM-DR をブロック。Volume-level SnapMirror のみ |
+| SVM-DR 非対応 | FSx for ONTAP は SVM-DR をサポートしない（[AWS のユーザーガイド](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/scheduled-replication.html)）。S3 NAS bucket の有無に関係なく、Volume-level SnapMirror を使う |
 | DP Volume の FSx API 反映 | SM-VAL-009: ONTAP REST API で作成したボリュームは FSx コントロールプレーンへの反映に ~30 分かかる。即時 S3 AP アタッチが必要な場合は `aws fsx create-volume` を使用 |
 | S3 AP は転送されない | SM-002: S3 AP は AWS レイヤのリソース。宛先に新規 AP が必要 |
 | クライアント切替必須 | 新 AP は ARN/alias が異なる。アプリケーション側でエンドポイント更新が必要 |

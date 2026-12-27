@@ -117,7 +117,7 @@ aws s3api get-object \
 | Restricción | Detalles |
 |------------|---------|
 | Solo SnapMirror Asynchronous | El modo Synchronous NO es compatible con volúmenes S3 NAS bucket |
-| SVM-DR no soportado | Un SVM que contiene S3 NAS bucket bloquea SVM-DR. Solo SnapMirror a nivel de volumen |
+| SVM-DR (solo SnapMirror a nivel de volumen) | FSx for ONTAP solo soporta SnapMirror a nivel de volumen, no SVM-DR ([guía del usuario de AWS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/scheduled-replication.html)). Esto se aplica con o sin S3 NAS bucket en la SVM |
 | Propagación Volumen DP a FSx API | SM-VAL-009: Los volúmenes creados via ONTAP REST API tardan ~30 minutos en propagarse al plano de control FSx. Para adjuntar S3 AP inmediatamente, usar `aws fsx create-volume` |
 | S3 AP no se transfiere | SM-002: S3 AP es un recurso de la capa AWS. Nuevo AP requerido en destino |
 | Actualización de la aplicación cliente | El nuevo AP tiene diferente ARN/alias. Las aplicaciones deben cambiar de endpoint |
