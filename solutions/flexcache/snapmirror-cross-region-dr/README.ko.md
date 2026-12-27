@@ -117,7 +117,7 @@ aws s3api get-object \
 | 제약사항 | 상세 |
 |----------|------|
 | SnapMirror Asynchronous 전용 | S3 NAS bucket 볼륨에서 Synchronous 모드는 지원되지 않음 |
-| SVM-DR 미지원 | S3 NAS bucket을 포함하는 SVM은 SVM-DR을 차단. 볼륨 레벨 SnapMirror만 가능 |
+| SVM-DR (볼륨 레벨 SnapMirror만 가능) | FSx for ONTAP은 볼륨 레벨 SnapMirror만 지원하며 SVM-DR은 지원하지 않음 ([AWS 사용자 가이드](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/scheduled-replication.html)). SVM에 S3 NAS bucket이 있는지와 관계없이 동일 |
 | DP 볼륨 FSx API 전파 | SM-VAL-009: ONTAP REST API로 생성된 볼륨은 FSx 컨트롤 플레인에 전파되기까지 ~30분 소요. 즉시 S3 AP 연결이 필요하면 `aws fsx create-volume` 사용 |
 | S3 AP 비전송 | SM-002: S3 AP는 AWS 레이어 리소스. 대상에 새 AP 필요 |
 | 클라이언트 애플리케이션 업데이트 | 새 AP는 다른 ARN/alias를 가짐. 애플리케이션 엔드포인트 전환 필요 |
