@@ -56,7 +56,7 @@
 | 機能 | FSx for ONTAP | On-prem ONTAP | Cloud Volumes ONTAP | Lab/Simulator |
 |------|:---:|:---:|:---:|:---:|
 | SnapMirror (volume level) | ✅ | ✅ | ✅ | ✅ |
-| SVM-DR | ✅ | ✅ | ⚠️ 制限あり | ✅ |
+| SVM-DR | ❌ (ボリューム単位の SnapMirror のみ。AWS のユーザーガイド) | ✅ | ⚠️ 制限あり | ✅ |
 | MetroCluster | ❌ (マネージド HA) | ✅ | ❌ | ⚠️ |
 | Multi-AZ HA | ✅ (自動) | N/A | ✅ | N/A |
 | FlexCache + SnapMirror 連携 | ✅ | ✅ | ✅ | ✅ |
