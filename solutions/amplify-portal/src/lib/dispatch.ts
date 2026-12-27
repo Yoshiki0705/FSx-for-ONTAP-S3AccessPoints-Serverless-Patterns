@@ -129,6 +129,24 @@ async function dispatchFor<T, E extends DispatchEndpoint>(
 export const adminQuery = <T,>(call: DispatchCall<"adminQuery">) => dispatchFor<T, "adminQuery">("adminQuery", call);
 export const adminMutate = <T,>(call: DispatchCall<"adminMutation">) =>
   dispatchFor<T, "adminMutation">("adminMutation", call);
+/** Read-only views through the Amazon FSx API (`functions/fsx-read`). */
+export const fsxReadQuery = <T,>(call: DispatchCall<"fsxReadQuery">) =>
+  dispatchFor<T, "fsxReadQuery">("fsxReadQuery", call);
+/** Snapshot create and delete through the Amazon FSx API (`functions/fsx-snapshot-write`). */
+export const fsxSnapshotMutate = <T,>(call: DispatchCall<"fsxSnapshotMutation">) =>
+  dispatchFor<T, "fsxSnapshotMutation">("fsxSnapshotMutation", call);
+/** Clone listing and status through the FSx API and Step Functions (`functions/fsx-clone`). */
+export const fsxCloneQuery = <T,>(call: DispatchCall<"fsxCloneQuery">) =>
+  dispatchFor<T, "fsxCloneQuery">("fsxCloneQuery", call);
+/** Start a clone with S3 Access Points (`functions/fsx-clone`). */
+export const fsxCloneMutate = <T,>(call: DispatchCall<"fsxCloneMutation">) =>
+  dispatchFor<T, "fsxCloneMutation">("fsxCloneMutation", call);
+/** Cluster peer and SVM peer create, update and delete (`functions/fsx-peer-write`). `peering-admin` only. */
+export const fsxPeerMutate = <T,>(call: DispatchCall<"fsxPeerMutation">) =>
+  dispatchFor<T, "fsxPeerMutation">("fsxPeerMutation", call);
+/** Copy between the portal's Access Points and configured S3 buckets (`functions/bucket-copy`). */
+export const bucketCopyMutate = <T,>(call: DispatchCall<"bucketCopyMutation">) =>
+  dispatchFor<T, "bucketCopyMutation">("bucketCopyMutation", call);
 export const arpQuery = <T,>(call: DispatchCall<"arpQuery">) => dispatchFor<T, "arpQuery">("arpQuery", call);
 export const arpMutate = <T,>(call: DispatchCall<"arpMutation">) => dispatchFor<T, "arpMutation">("arpMutation", call);
 export const protectionQuery = <T,>(call: DispatchCall<"protectionQuery">) =>

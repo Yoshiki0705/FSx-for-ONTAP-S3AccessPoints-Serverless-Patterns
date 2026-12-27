@@ -20,7 +20,9 @@ Amazon FSx for NetApp ONTAP（以降 FSx for ONTAP）に対して、追加のサ
 - **委譲**: ストレージ管理者以外（セキュリティ、コンプライアンス、データ保護）に、クラスター管理者相当の SSH を渡さずに特定の操作だけを委譲できます。
 - **記録**: 誰がどの操作をいつ実行したかが Cognito の主体つきで残ります。
 
-とくに **クラスターピアリングと SVM ピアリング** は、FSx for ONTAP の AWS マネジメントコンソールに操作面がないため、これまで ONTAP CLI か REST API を手作業で叩く必要がありました。本ポータルはこの領域を画面から実行できるようにしています。
+とくに **クラスターピアリングと SVM ピアリング** は、2026-11-23 より前は FSx for ONTAP の AWS マネジメントコンソールに操作面がなく、ONTAP CLI か REST API を手作業で叩く必要がありました。本ポータルはこの領域を画面から実行できるようにしています。
+
+> **2026-11-23 の更新**: スナップショット、クローン、SnapMirror（ポリシー、関係、クラスターピア、SVM ピアを含む）は、Amazon FSx コンソール、API、CloudFormation からも操作できるようになりました。このポータルの実装は ONTAP REST API のままで、表の「ポータルを使わない場合の手段」の列は、該当する行に FSx API を加えて読んでください。画面ごとに FSx API へ移す案は [2026-11 アップデートと反映案](../../../docs/ja/fsx-ontap-2026-11-updates.md#ファイルポータルへの反映案) にあります。
 
 ONTAP のバージョン管理、ノード、ディスク・シェルフは **AWS が運用します**。利用者側の操作としては存在しないため、本ポータルにも他のどのインターフェースにも現れません。
 
@@ -37,12 +39,12 @@ ONTAP のバージョン管理、ノード、ディスク・シェルフは **AW
 | ボリューム・Qtree・クォータの日常運用 | ONTAP CLI / REST API | 実装済み |
 | NAS アクセス制御（エクスポートポリシー、SMB 共有） | ONTAP CLI / REST API | 実装済み |
 | ID マッピング（Windows ↔ UNIX）、SMB ローカルユーザー | ONTAP CLI / REST API | 実装済み |
-| スナップショット・SnapLock・改ざん防止 | ONTAP CLI / REST API | 実装済み |
+| スナップショット・SnapLock・改ざん防止 | ONTAP CLI / REST API | 実装済み。スナップショットの一覧・作成・削除は FSx API でも可（`fsxFileSystemId` が必須。削除はポータルが作成したものだけ。ロックは ONTAP REST のまま） |
 | ランサムウェア検知（ARP/AI）の確認と対処 | ONTAP CLI / REST API | 実装済み |
-| FlexCache・FlexClone | ONTAP CLI / REST API | 実装済み |
-| レプリケーション（SnapMirror）の状態確認と運用操作 | ONTAP CLI / REST API | 実装済み |
+| FlexCache・FlexClone | ONTAP CLI / REST API（FlexClone は 2026-11-23 以降 FSx API でも可） | 実装済み。S3 Access Points 付きのクローンは、`clone-with-s3ap.yaml` の Provision ステートマシンを呼ぶ形でも作成できる（`storage-admin` のみ。`fsxCloneProvisionStateMachineArn` と root 以外の `fsxCloneFileSystemUser` が必要） |
+| レプリケーション（SnapMirror）の状態確認と運用操作 | ONTAP CLI / REST API（2026-11-23 以降は FSx コンソール・API・CloudFormation でも可） | 実装済み。状態は FSx API の読み取り表示も併記（`fsxFileSystemId` を設定したとき。操作は ONTAP REST のまま） |
 | ウイルススキャン（Vscan）・FPolicy の設定 | ONTAP CLI / REST API | 実装済み |
-| クラスターピア・SVM ピア | ONTAP CLI / REST API | 実装済み（マネジメントコンソールに操作面なし） |
+| クラスターピア・SVM ピア | ONTAP CLI / REST API（2026-11-23 以降は FSx コンソール・API でも可） | 実装済み。FSx API 版は `peering-admin` グループだけが作成・削除でき、`fsxPeerAllowedCidrs` と `fsxPeerPassphraseKmsKeyArn` が要る（`storage-admin` は一覧のみ） |
 | ノード・ライセンス・LIF・プロトコルサービス・DNS・ジョブ | ONTAP CLI / REST API | 実装済み（参照） |
 | 長期のメトリクス蓄積・容量トレンド分析 | Amazon CloudWatch / ONTAP REST API | 本リポジトリの `operations/` パターン |
 | ファイルアクセス監査の集約・異常検知 | FPolicy → EventBridge → 本リポジトリのパターン | `solutions/event-driven/fpolicy/` |

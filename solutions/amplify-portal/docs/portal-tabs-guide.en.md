@@ -9,7 +9,7 @@
 
 ## Overview
 
-The File Portal for Amazon FSx for NetApp ONTAP (hereafter FSx for ONTAP) is organised as a sidebar navigation with 4 groups and 18 sections. Each section provides an independent capability, and all of them access data on the same FSx for ONTAP S3 Access Point.
+The File Portal for Amazon FSx for NetApp ONTAP (hereafter FSx for ONTAP) is organised as a sidebar navigation with 4 groups and 19 sections. Each section provides an independent capability, and all of them access data on the same FSx for ONTAP S3 Access Point.
 
 ![Sidebar layout](screenshots/portal-sidebar-layout.png)
 
@@ -264,6 +264,10 @@ This order cannot be swapped. Because a watch is your own record you can registe
 | Input path | The directory to process |
 | Job submission | Step Functions StartExecution (AppSync HTTP resolver) |
 
+The list shows each pattern's industry and task in the selected language (29 entries: UC1 to UC28 and OPS1; FC7 is not shown). The per-pattern state machine setting, the job history and the agent creator's industry templates are covered, with screenshots from a deployed environment, in [Industry use cases](industry-use-cases.en.md).
+
+![Processing pattern list](screenshots/industry/process-patterns-en.png)
+
 ---
 
 ### AI Chat (tool-executing agent)
@@ -274,7 +278,7 @@ An agent that responds while calling tools against files. It is used both for pl
 |------|------|
 | Mode selection | Normal chat / agent mode. Disabling agent mode in the admin settings removes the choice |
 | Tools | File listing, reading, search, and approval requests. The tools in an agent definition are intersected with the tools that actually exist |
-| Action approval | Operations that change something are presented as a card and are not executed until the user approves |
+| Action approval | When the agent proposes an operation that changes something, the portal shows it as a card and stops the response. Neither the approve nor the reject button makes the portal perform a write; each closes the card and adds a message, and the agent has no write tool (basis: the "Agent Chat" section of [IMPLEMENTATION](IMPLEMENTATION.en.md)) |
 | Running a saved agent | Launching from Agent Directory runs with that definition (system prompt + tools). While running, a badge shows the definition name and the mode selection is hidden |
 | Running a team | Launched from Multi-Agent Teams. Runs the member composition and roles as a single-turn supervisor (not as parallel agents) |
 
@@ -622,7 +626,7 @@ This portal is protected by the following quality gates:
 | Tool | What it checks |
 |--------|------------|
 | cdk-nag (AwsSolutionsChecks) | Over-permissive IAM, encryption, log retention |
-| CDK harness tests (146 assertions) | Lambda count, runtime, environment variables |
+| CDK harness tests (208 assertions) | Lambda count, runtime, environment variables |
 | IAM Access Analyzer | SECURITY_WARNING detection in policies |
 | floci integration tests (9 tests) | S3 ListObjectsV2 + Delimiter behaviour |
 

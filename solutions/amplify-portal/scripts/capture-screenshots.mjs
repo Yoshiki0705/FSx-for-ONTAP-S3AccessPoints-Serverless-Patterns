@@ -16,6 +16,13 @@
  * Sets:  blog     the Before/After pairs (output file is NN-name.png under --out)
  *        replace  the existing documentation screenshots, written to their repo paths
  *                 (--out is the repository root; default ../..)
+ *        not-configured  two screens that show the connection steps when ONTAP is not
+ *                 configured; run against a deployment with an empty ontapMgmtIp
+ *        industry the industry use cases: processing patterns, a started job, the job
+ *                 history and the agent creator's industry templates, in Japanese and
+ *                 English (written to their repo paths, like `replace`). The "started"
+ *                 shot calls StartExecution on the configured state machine, so it runs a
+ *                 real workflow each time; it is skipped unless --allow-start is given.
  *
  * Masking: placeholders are applied to the page text immediately before each capture
  * with one page.evaluate (not addInitScript, which accumulates, and not a
@@ -33,6 +40,7 @@ import { dirname, join, resolve } from "node:path";
 
 const DESKTOP = { width: 1512, height: 805 };
 const MOBILE = { width: 390, height: 844 };
+const TALL = { width: 1512, height: 1250 };
 const WELCOME_KEY = "portal-welcome-dismissed";
 const LOADING = /(読み込み中|Loading\.\.\.|로딩 중|加载中|載入中|Chargement\.\.\.|Laden\.\.\.|Cargando\.\.\.)/;
 /** Documentation address ranges (RFC 5737) and the loopback address are not leaks. */
@@ -69,6 +77,39 @@ const BLOG = [
 ];
 
 const SHOTS = "solutions/amplify-portal/docs/screenshots";
+// --- Industry use cases -----------------------------------------------------------
+// The prefix for the started job. OPS1 does not read files, so any prefix works.
+const JOB_PREFIX = "industry-demo/";
+const pickPattern = (pattern) => async (page) => {
+  await page.locator("#pattern").selectOption(pattern);
+  await page.waitForTimeout(300);
+};
+const startJob = (pattern) => async (page) => {
+  await pickPattern(pattern)(page);
+  await page.locator("#prefix").fill(JOB_PREFIX);
+  await page.locator(".job-submit-form button[type=submit]").click();
+  // A started job switches to the history view, which polls the execution. Wait for it to end.
+  await page.waitForSelector("text=/SUCCEEDED|FAILED|TIMED_OUT|ABORTED/", { timeout: 90000 });
+};
+const openTemplate = (templateId) => async (page) => {
+  await page.locator(".agent-dir-tab").first().click().catch(() => {});
+  await page.locator("button.btn-primary", { hasText: /新規作成|Create|New/ }).first().click();
+  await page.locator("#agent-template").selectOption(templateId);
+  await page.waitForTimeout(300);
+};
+const IND = "solutions/amplify-portal/docs/screenshots/industry";
+const INDUSTRY = [];
+for (const lang of ["ja", "en"]) {
+  INDUSTRY.push(
+    [`${IND}/process-patterns-${lang}.png`, { hash: "process", lang, act: pickPattern("UC10_CONSTRUCTION_BIM") }],
+    [`${IND}/agent-template-healthcare-${lang}.png`, { hash: "agentDir", lang, act: openTemplate("healthcare") }],
+    [`${IND}/agent-template-legal-${lang}.png`, { hash: "agentDir", lang, act: openTemplate("legal") }],
+  );
+}
+INDUSTRY.push(
+  [`${IND}/process-started-ja.png`, { hash: "process", act: startJob("OPS1_CAPACITY_RIGHTSIZING"), starts: true }],
+  [`${IND}/history-ja.png`, { hash: "history" }],
+);
 const DEMO = "docs/screenshots/portal-demo";
 const LANGS = { ja: "ja", en: "en", ko: "ko", de: "de", es: "es", fr: "fr", zhcn: "zh-CN", zhtw: "zh-TW" };
 const REPLACE = [];
@@ -120,6 +161,161 @@ REPLACE.push(
   [`${DEMO}/portal-lock-connected.png`, { hash: "lock" }],
   [`${DEMO}/portal-arp-status-connected.png`, { hash: "arp" }],
 );
+// Lock section tabs. The tab buttons carry the English product names in every language.
+const lockTab = (name) => async (page) => {
+  await page.getByRole("tab", { name }).first().click();
+  await page.waitForTimeout(800);
+};
+// Pick a volume in the SVM/volume selector of the lock and ARP sections.
+const pickVolume = (svm, volume) => async (page) => {
+  const selects = page.locator("select");
+  await selects.nth(0).selectOption({ label: svm });
+  await page.waitForTimeout(2500);
+  const value = await selects.nth(1).evaluate(
+    (el, v) => [...el.options].find((o) => o.text.startsWith(`${v} `) || o.text === v)?.value,
+    volume,
+  );
+  if (value === undefined) throw new Error(`volume ${volume} not in the selector`);
+  await selects.nth(1).selectOption(value);
+  await page.waitForTimeout(4000);
+};
+// Open the containment confirmation without running it: the confirm row is shown, "実行する" is never clicked.
+const containConfirm = async (page) => {
+  await pickVolume("fsxsvm01", "arpdemo01")(page);
+  await page.getByLabel("ドメイン", { exact: true }).fill("CORP");
+  await page.getByLabel("ユーザー名", { exact: true }).fill("testuser");
+  await page.getByLabel("クライアント IP", { exact: true }).fill("203.0.113.99");
+  await page.getByLabel("理由", { exact: true }).fill("ARP/AI が高確率のランサムウェアを検知");
+  await page.getByRole("button", { name: /脅威封じ込め/ }).click();
+  await page.waitForTimeout(500);
+  await page.getByText("どういうときに使うか").first().evaluate((el) => {
+    el.style.scrollMarginTop = "80px";
+    el.scrollIntoView({ block: "start" });
+  });
+  await page.waitForTimeout(300);
+};
+// Open the snapshot lock dialog on the first snapshot and stop there (nothing is confirmed).
+const snapshotLockDialog = async (page) => {
+  await page.locator("table button", { hasText: /^\s*ロック\s*$/ }).first().click();
+  await page.waitForTimeout(600);
+};
+// Confirm the lock on a volume whose snapshot locking is off. ONTAP refuses, so nothing is locked;
+// check the volume's Tamperproof tab shows "未有効化" before running this.
+const snapshotLockRefused = async (page) => {
+  await snapshotLockDialog(page);
+  await page.getByRole("button", { name: /^スナップショットをロック$/ }).click();
+  await page.getByText("上記の内容を確認しました").click();
+  await page.getByRole("button", { name: /^適用する$/ }).click();
+  await page.waitForSelector("text=/Snapshot locking is not enabled/", { timeout: 20000 });
+  await page.waitForTimeout(400);
+};
+const tamperproofAdmin = async (page) => {
+  await page.locator(".rm-card", { hasText: "スナップショット管理" }).first().click();
+  await page.waitForTimeout(800);
+  await page.getByRole("button", { name: /^Tamperproof$/ }).click();
+  await page.waitForTimeout(600);
+};
+// ONTAP not configured: deploy with an empty ontapMgmtIp, then these two screens show the
+// connection steps instead of data. Run them only against such a deployment.
+const NOT_CONFIGURED = [
+  [`${SHOTS}/portal-snaplock-status-fallback.png`, { hash: "lock" }],
+  [`${SHOTS}/portal-arp-status-fallback.png`, { hash: "arp" }],
+  [`${DEMO}/portal-snaplock-status-fallback.png`, { hash: "lock" }],
+  [`${DEMO}/portal-arp-status-fallback.png`, { hash: "arp" }],
+];
+// The AI agent screens need the portal's AI agent setting switched on (resource management > AI settings).
+// The chat input takes focus on load and scrolls the layout; return to the top before the shot.
+const scrollTop = async (page) => {
+  await page.evaluate(() => {
+    window.scrollTo(0, 0);
+    for (const el of document.querySelectorAll("*")) if (el.scrollTop) el.scrollTop = 0;
+  });
+  await page.waitForTimeout(300);
+};
+// Ask the first suggested prompt and wait for the answer. Needs files behind the portal's access point.
+const askAgent = async (page) => {
+  await page.getByText("フォルダを探索").first().click();
+  await page.waitForSelector("summary", { timeout: 60000 });
+  await page.waitForSelector("text=/amazon\\.nova|anthropic|us\\.|jp\\./", { timeout: 60000 }).catch(() => {});
+  await page.waitForTimeout(1500);
+  await scrollTop(page);
+};
+const askAgentWithTrace = async (page) => {
+  await askAgent(page);
+  const summary = page.locator("details summary", { hasText: /ツール実行/ }).first();
+  await summary.click();
+  await page.waitForTimeout(600);
+  if ((await page.locator("details[open] summary", { hasText: /ツール実行/ }).count()) === 0) {
+    await summary.click();
+    await page.waitForTimeout(600);
+  }
+  await scrollTop(page);
+};
+// Select the last file (its icon is the click target), ask the AI assistant a question, wait for the answer.
+const askAboutFile = async (page) => {
+  await page.locator(".file-preview-trigger button").last().click();
+  await page.waitForSelector("textarea[placeholder*='質問']", { timeout: 15000 });
+  await page.waitForTimeout(2500);
+  const box = page.locator("textarea[placeholder*='質問']");
+  await box.click();
+  await box.pressSequentially("この文書の要点を 2 行で教えてください");
+  await page.locator("button", { hasText: /^質問$/ }).click({ timeout: 8000 }).catch(() => box.press("Enter"));
+  await page.waitForTimeout(25000);
+};
+const openAgentCreator = async (page) => {
+  await page.getByRole("button", { name: /新規作成/ }).first().click();
+  await page.waitForTimeout(800);
+};
+REPLACE.push(
+  [`${SHOTS}/agent-chat-conversation.png`, { hash: "agent", act: askAgent }],
+  [`${SHOTS}/agent-chat-tool-trace.png`, { hash: "agent", act: askAgentWithTrace }],
+  [`${DEMO}/05-files-ai-panel.png`, { hash: "files", act: askAboutFile }],
+  [`${SHOTS}/agent-chat-welcome.png`, { hash: "agent", act: scrollTop }],
+  [`${SHOTS}/portal-agent-dark.png`, { hash: "agent", theme: "dark", act: scrollTop }],
+  [`docs/screenshots/agent-card-grid-welcome.png`, { hash: "agent", act: scrollTop }],
+  [`docs/screenshots/portal-agent-chat-card-grid.png`, { hash: "agent", act: scrollTop }],
+  [`docs/screenshots/portal-agent-creator-form.png`, { hash: "agentDir", act: openAgentCreator }],
+);
+// The agent directory and the team list need agents and teams to exist (they are stored records
+// the portal creates) and the AI agent setting switched on.
+const openTeamsTab = async (page) => {
+  await page.locator(".agent-dir-tab").nth(1).click();
+  await page.waitForTimeout(800);
+};
+REPLACE.push(
+  ["docs/screenshots/portal-agent-directory.png", { hash: "agentDir" }],
+  ["docs/screenshots/portal-agent-teams.png", { hash: "agentDir", act: openTeamsTab }],
+);
+REPLACE.push(
+  [`${SHOTS}/lock-dialog-error-enable.png`, { hash: "snapshots", act: snapshotLockRefused }],
+  [`${SHOTS}/lock-dialog-error-enable-tamperproof.png`, { hash: "snapshots", act: snapshotLockRefused }],
+  [`${SHOTS}/tamperproof-tab-3layer.png`, { hash: "resources", act: tamperproofAdmin }],
+  [`docs/screenshots/arp-containment-confirm.png`, { hash: "arp", viewport: "tall", act: containConfirm }],
+  [`docs/screenshots/08-arp-admin-panel-en.png`, { hash: "resources", lang: "en", act: clickCard("ARP/AI Protection") }],
+  [`docs/screenshots/snapshot-lock-confirm.png`, { hash: "snapshots", act: snapshotLockDialog }],
+  [`${SHOTS}/lock-dialog-open.png`, { hash: "snapshots", act: snapshotLockDialog }],
+  [`${SHOTS}/snapshots-lock-column-dash.png`, { hash: "snapshots" }],
+  [`${SHOTS}/snapshots-lock-column.png`, { hash: "snapshots", act: pickVolume("fsxsvm01", "arpdemo01") }],
+  [`${SHOTS}/portal-arp-status-detected.png`, { hash: "arp", act: pickVolume("fsxsvm01", "arpdemo01") }],
+  [`${SHOTS}/lock-panel-snaplock.png`, { hash: "lock" }],
+  [`${SHOTS}/lock-panel-tamperproof.png`, { hash: "lock", act: lockTab(/Tamperproof Snapshot/) }],
+  [`${SHOTS}/portal-lock-tamperproof.png`, { hash: "lock", act: lockTab(/Tamperproof Snapshot/) }],
+  [`${SHOTS}/lock-panel-s3objectlock.png`, { hash: "lock", act: lockTab(/S3 Object Lock/) }],
+  [`${SHOTS}/portal-lock-s3-objectlock.png`, { hash: "lock", act: lockTab(/S3 Object Lock/) }],
+  [
+    `${SHOTS}/lock-panel-s3objectlock-config.png`,
+    {
+      hash: "lock",
+      act: async (page) => {
+        await lockTab(/S3 Object Lock/)(page);
+        await page.getByRole("button", { name: /保持設定を変更/ }).click();
+        await page.waitForTimeout(800);
+      },
+    },
+  ],
+  [`${DEMO}/portal-lock-tamperproof.png`, { hash: "lock", act: lockTab(/Tamperproof Snapshot/) }],
+  [`${DEMO}/portal-lock-s3-objectlock.png`, { hash: "lock", act: lockTab(/S3 Object Lock/) }],
+);
 
 // --- Arguments ------------------------------------------------------------------
 const argv = process.argv.slice(2);
@@ -128,7 +324,7 @@ const opt = (name, fallback) => {
   return i >= 0 ? argv[i + 1] : fallback;
 };
 if (argv.includes("--list")) {
-  for (const [n, o] of [...BLOG, ...REPLACE]) console.log(n, JSON.stringify({ ...o, act: o.act ? "yes" : undefined }));
+  for (const [n, o] of [...BLOG, ...REPLACE, ...INDUSTRY]) console.log(n, JSON.stringify({ ...o, act: o.act ? "yes" : undefined }));
   process.exit(0);
 }
 const BASE = opt("base", "http://localhost:5173");
@@ -193,7 +389,10 @@ async function maskAndScan(page) {
 }
 
 // --- Run -------------------------------------------------------------------------
-const wanted = (SET === "blog" ? BLOG : SET === "replace" ? REPLACE : [...BLOG, ...REPLACE]).filter(
+const ALLOW_START = argv.includes("--allow-start");
+const wanted = (
+  SET === "blog" ? BLOG : SET === "replace" ? REPLACE : SET === "not-configured" ? NOT_CONFIGURED : SET === "industry" ? INDUSTRY.filter(([, o]) => ALLOW_START || !o.starts) : [...BLOG, ...REPLACE]
+).filter(
   ([name]) => ONLY.length === 0 || ONLY.some((o) => name.includes(o)),
 );
 if (wanted.length === 0) {
@@ -226,10 +425,10 @@ try {
   let page = null;
   let key = "";
   for (const [name, o] of ordered) {
-    const viewport = o.viewport === "mobile" ? MOBILE : DESKTOP;
+    const viewport = o.viewport === "mobile" ? MOBILE : o.viewport === "tall" ? TALL : DESKTOP;
     const lang = o.lang ?? "ja";
     const theme = o.theme ?? "light";
-    const k = `${viewport.width}/${lang}/${theme}`;
+    const k = `${viewport.width}x${viewport.height}/${lang}/${theme}`;
     if (k !== key) {
       if (ctx) await ctx.close();
       ctx = await browser.newContext({ viewport, storageState: state, isMobile: o.viewport === "mobile", hasTouch: o.viewport === "mobile" });

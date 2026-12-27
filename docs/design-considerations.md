@@ -128,7 +128,7 @@ s3://<ap-alias>/tenant-b/2026/07/22/invoice.csv
 | < 64 KB | メタデータ処理のオーバーヘッドが相対的に大きい | バッチ処理で集約が有利な場面がある |
 | 64 KB – 1 MB | 一般的なドキュメント / JSON サイズ | 多くのサーバーレスパターンで最適なレンジ |
 | > 1 MB | データ転送が支配的。大きいほど Amazon S3 との性能差が縮小する傾向 | Multipart Upload の利用を検討 |
-| 5-50 GB | 単一 PutObject の 5 GB 上限を超える | Multipart Upload 必須（ONTAP 9.16.1+） |
+| 5-50 GB | 単一 PutObject の 5 GB 上限を超える | Multipart Upload 必須（ONTAP 9.16.1 以降で対応。2026-11-14 時点の基準 9.17.1+ で満たされる） |
 | > 50 GB | S3 AP のオブジェクトサイズ上限（50 GB）を超える | 分割、または NFS/SMB 経由で配置 |
 
 ### スループット設計
@@ -213,11 +213,11 @@ FSx for ONTAP S3 AP は「S3 互換」だが「Amazon S3 と同一」ではな�
 | 機能 | S3 AP 対応 | 代替手段 | 備考 |
 |------|:----------:|---------|------|
 | GetObject / PutObject | ✅ | — | オブジェクト上限 50 GB（単一 PutObject は 5 GB） |
-| Multipart Upload | ✅ | — | ONTAP 9.16.1 以上 |
+| Multipart Upload | ✅ | — | ONTAP 9.16.1 以上で対応（2026-11-14 時点の基準 9.17.1+ で満たされる） |
 | ListObjectsV2 | ✅ | — | Prefix / Delimiter / MaxKeys 対応 |
 | HeadObject | ✅ | — | |
 | DeleteObject | ✅ | — | |
-| CopyObject | ✅ | — | 同一 AP 内のみ |
+| CopyObject | ✅ | — | バケットと AP、AP 同士（別のファイルシステムの AP を含む）でサーバー側コピー可。実測は 8 MiB のオブジェクトで、それより大きいオブジェクトとアカウント間は対象外。同一リージョンのみ。コピー先が FSx のボリュームなら `SSE-FSX` と `FSX_ONTAP` に限る（[What's New](https://aws.amazon.com/about-aws/whats-new/2026/11/s3-access-points-server-side-copy-fsx/)、2026-11-24 確認） |
 | Versioning | ❌ | ONTAP Snapshot（ボリューム単位） | バージョン管理は Snapshot + FlexClone で代替 |
 | 条件付き書き込み (If-None-Match) | ❌ | アプリケーションレベルのロック | 501 Not Implemented が返る |
 | S3 Event Notification | ❌ | EventBridge Scheduler ポーリング | **FPolicy は代替にならない**: AP 経由の操作は通知されず、`mandatory` 指定でも遮断されない（実測 2026-08-26 / ONTAP 9.18.1P3D1）。FPolicy で取れるのは NFS / SMB 経由の操作のみ |
@@ -226,7 +226,7 @@ FSx for ONTAP S3 AP は「S3 互換」だが「Amazon S3 と同一」ではな�
 | S3 Select | ❌ | Athena + Glue Data Catalog | 外部分析エンジンで処理 |
 | Server-Side Encryption (SSE-S3/KMS) | ❌ | NAE / NVE (ONTAP ボリューム暗号化) | at-rest は ONTAP 層で暗号化。in-transit は TLS |
 | Presigned URL | ✅ | — | 2026-09 の訂正で `Supported`。有効期限を短く設定する |
-| Cross-AP Copy | ❌ | DataSync / rsync | 異なる AP 間のコピーは不可 |
+| Cross-AP Copy | ✅ | — | `CopyObject` / `UploadPartCopy` で AP 間のサーバー側コピーが可能（上の `CopyObject` の行を参照） |
 
 **参考**: [Accessing data via S3 Access Points (AWS Docs)](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/accessing-data-via-s3-access-points.html)
 
@@ -362,7 +362,7 @@ FSx for ONTAP S3 AP を使用するサーバーレスパターンの PoC で確�
 
 - [ ] 条件付き書き込みへの依存有無を確認（Delta Lake / Iceberg 等）
 - [ ] S3 Event Notification への依存有無を確認（FPolicy 代替の要否）
-- [ ] Multipart Upload の要否を確認（ONTAP バージョン要件: 9.16.1+）
+- [ ] Multipart Upload の要否を確認（ONTAP バージョン要件: 9.16.1+。2026-11-14 時点の基準 9.17.1+ で満たされる）
 - [ ] Presigned URL の有効期限が要件に対して短く設定されているか確認
 
 ### セキュリティ

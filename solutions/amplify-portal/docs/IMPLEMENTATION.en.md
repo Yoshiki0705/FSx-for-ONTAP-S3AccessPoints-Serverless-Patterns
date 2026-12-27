@@ -128,6 +128,66 @@ Without this, `JSON.parse(object)` silently produces `{}` → Lambda receives em
 - **Intent**: An admin panel that only describes features but doesn't show current state is useless for operational monitoring. Users need to see "what is locked NOW" and "when does it expire."
 - **File**: `src/components/SnaplockStatus.tsx`
 
+### Trade-offs Accepted
+Recorded 2026-12-22 against `origin/main` (`a7d9fda0`), from the code. Where the entry says "as published", the
+reason comes from the file portal articles (2026-08-03), not from a measurement. The generic dispatch and the VPC
+split are described above; their trade-offs are the coarser per-action IAM scoping and the need for two kinds of Lambda.
+
+| Decision | Benefit | Trade-off | Where |
+|---|---|---|---|
+| Incident state kept in browser `localStorage`, one record per volume | Nothing to deploy | The record is not shared between browsers, and clearing browser data removes it. The hook's own comment lists DynamoDB persistence as future work | `src/hooks/useIncidentState.ts` |
+| Dashboard cards fetched with `Promise.allSettled` | One failed request does not blank the other cards | A card whose request was rejected keeps its initial value (0, and 1.0 for the efficiency ratio) | `src/components/admin/StorageDashboard.tsx` |
+| Retention presets written into the component | Usable without configuration | The preset list and the SOX/J-SOX, HIPAA and FISC labels change only by editing the component. The labels are a UI convenience, not a statement of what a regulation requires | `src/components/SnaplockStatus.tsx` |
+| Regulated-folder check by key name only | Cheap, and the browser and the Lambdas share one definition | File contents are not inspected, so regulated data outside the named folders is not detected. It guards against accidental submission and is not the enforcement boundary | `shared/portal_regulated_path.py` |
+
+### Confirm-Gated Deletes: One Contract in Three Places
+Destructive actions (SnapMirror break, resync and delete; Vscan and FPolicy deletes; peer deletes; FlexClone
+delete) are confirmed in two layers: an inline confirmation row in the UI, and a `confirm=true` parameter that the
+handler requires. A UI-only guard is a request, not a control, because a direct call to the dispatch endpoint skips it.
+
+The first version of the Vscan and FPolicy delete buttons sent no `confirm`, showed no confirmation row, and the
+handler did not check for it, while the documentation said confirmation was required. The button looked functional
+and the documentation looked correct. The test docstring records that this shipped once. The current contract is
+`TestConfirmGatedDeletesMatchUiPayloads` in `functions/resource-management/tests/test_handler.py`, which for each
+action asserts both that the handler refuses without `confirm` and that it succeeds with the parameters the UI sends.
+The second assertion is the one that catches a UI that omits `confirm`. When adding a confirm-gated action, add
+its UI payload to `UI_DELETE_PAYLOADS`.
+
+The published article describes this from the time it was found. The test and its docstring are the record that
+remains; no log of the original incident was kept.
+
+### Vscan Setup Guide Stays Reachable After Enabling
+The first version rendered the Vscan setup guide only while Vscan was disabled, so it disappeared at the moment
+the operator enabled it, when the scanner-side steps and the interoperability links are most needed. The current
+`VscanManager.tsx` shows the guide automatically when Vscan is off and on demand (`showGuide`) when it is on.
+This is observed from the published article and the component's comment; the first version's behaviour was not
+recorded anywhere else.
+
+### Line Icons Replacing Emoji
+Recorded 2026-12-23 against `origin/main` (`dca4a39c`), from the code, the commit messages of #520, #521 and #566,
+and Issue #518 (state as read on that date).
+
+- **Why.** An emoji is drawn by the operating system's font, so its shape and colour differ per platform and
+  cannot follow the light and dark themes. `src/components/Icon.tsx` draws inline SVG on a 24 x 24 grid with
+  `stroke="currentColor"` and a 1.75 stroke width, so an icon takes the colour of the text around it in both themes.
+- **Accessible name.** The SVG is `aria-hidden`. The name comes from the text next to the icon or from the
+  `aria-label` of the button that contains it. An icon-only button without an `aria-label` has no name.
+- **How the work was sized.** `tools/check-ui.mjs` (`emoji` rule) found 585 hits on 2026-11-10, excluding 5 inside
+  comments: 191 in the translation dictionaries (`src/i18n/locales/*.ts`, 24 of them in `ja.ts`) and 394 elsewhere.
+  The most frequent were the warning sign (31), the check mark (28), the lock (27), the cross mark (24), the robot (15) and the
+  closed lock with key (14), per Issue #518. The count is the detector's, taken before the change; it is not a count of screens.
+  The work was split into four parts (#520 navigation, #521 components, then admin screens and dictionaries); #566
+  finished the remaining glyph characters (refresh, chevrons, arrows, play).
+- **Stored data was not rewritten.** Agent records keep whatever the client saved in `icon`. Older records hold an emoji;
+  new ones hold an icon name, and `AgentIcon.tsx` draws both. The `agent-chat` backend still defaults `icon` to an emoji
+  (the robot) when a record is created without one. The legacy emoji in that mapping carry `check-ui-ignore` because they are data, not UI text.
+- **The detector.** `tools/check-ui.mjs` is derived from an Apache-2.0 tool (see `NOTICE`). The `emoji` rule skips
+  CSS, `console` and `logger` lines and text inside comments, and a line containing `check-ui-ignore` is exempt. A new
+  icon is added to `PATHS` in `Icon.tsx`; do not put an emoji in JSX text, a dictionary string or an `aria-label`.
+- **Accessibility findings fixed in #566.** axe-core reported the volume selector's selects and five AI settings
+  toggles as unnamed; they now have accessible names. This is the commit message's description; no record of the
+  axe-core run is in the repository.
+
 ## Adding a New Admin Action
 
 1. Add handler in `functions/resource-management/handler.py`:
@@ -209,6 +269,7 @@ guarded, is in the [UI contributor guide](CONTRIBUTING-UI.en.md).
 | 2026-07-28 | AD/OIDC auth config | Environment-driven OIDC/SAML in auth/resource.ts. authMode in portal-settings. socialProviders in Authenticator | auth/resource.ts, portal-settings.ts, main.tsx |
 | 2026-07-28 | Folder sharing design doc | ZIP generation architecture + AD/OIDC integration plan | docs/folder-sharing-and-auth-design.md |
 | 2026-08-12 | File-list thumbnails | Backend generation with an ETag-keyed cache. One batched call per page rather than a presigned URL per row. Pillow layer | functions/thumbnails/, useThumbnails.ts, FilePreview.tsx |
+| 2026-11-18 | Scope of the AI chat's file tools | list_files, read_file, search_files and get_volume_summary use the caller's path prefixes (GROUP_PATH_PREFIXES) and access point (GROUP_AP_MAPPING). A key outside the scope is refused before it is read and left out of listings. Before this only the PHI paths were refused, and files outside the scope could be read | functions/agent-chat/handler.py, backend.ts |
 
 ## AI Agent Architecture (Phase 1 + Phase 2)
 
@@ -277,6 +338,26 @@ All AI features are **disabled by default** and controlled via `PortalSettingsTa
 Admin toggles these from **Resource Management > AI Settings** panel.
 
 ---
+
+### Agent Chat: What the Implementation Does and Does Not Do
+Recorded 2026-12-23 against `origin/main` (`dca4a39c`), from the code. The earlier published description of this
+feature (the file portal AI agent article, 2026-08) said more than the code does; the points below are the ones
+that differ, so a reader of the older text can tell which statements to discard.
+
+| Question | What the code does | Where |
+|---|---|---|
+| How are tools called? | Bedrock Converse `tool_use` inside the `agent-chat` Lambda. The six tools are Python functions in the same handler. The portal does not call AgentCore Gateway or an MCP server from this path. The MCP route to the same data is a separate setup ([`docs/agentcore-mcp-tools.md`](../../../docs/agentcore-mcp-tools.md)) | `functions/agent-chat/handler.py` (`TOOLS_ALL`, `TOOL_HANDLERS`, `bedrock.converse`) |
+| Which tools exist? | `list_files`, `read_file`, `search_files`, `get_volume_summary`, `kb_search`, `request_action_approval`. A stored agent's tool list is intersected with these. None of them writes to FSx for ONTAP | `TOOLS_ALL`, `TOOLS_BY_MODE` |
+| How many tool rounds? | At most 8 per request (`MAX_TOOL_ITERATIONS`, set to `"8"` in `backend.ts`). One file read is capped at 50 KB, and one model response at 2,048 output tokens | `MAX_TOOL_ITERATIONS`, `MAX_FILE_READ_BYTES`, `maxTokens` |
+| What does approving an action do? | Nothing beyond closing the dialog and adding a system message. `request_action_approval` returns a JSON request and the loop stops. `handleApprove` and `handleReject` in the UI only clear the pending card and append a message, so no write is sent in either case. `block_user` and similar strings are example `action_type` values supplied by the model, not operations the portal implements | `handler.py` (`approval_required` branch of `run_agent_loop`), `src/components/AgentChat.tsx` (`handleApprove`, `handleReject`) |
+| How does search work? | `bedrock-agent-runtime` `Retrieve`, optionally filtered by `startsWith` on the source URI per the caller's allowed prefixes. It does not call `RetrieveAndGenerate`; the answer is generated by the Converse loop. The Knowledge Base is created outside the portal and referenced by `bedrockKbId` | `_tool_kb_search` (`bedrock_agent_runtime.retrieve`) |
+| What is a "team"? | One Converse conversation. The supervisor prompt lists the members and what each is for, and the tool set is the union of the members' tools. The agent labels shown on each tool call come from a fixed tool-to-label map (`file-explorer`, `knowledge-analyst`, `safety-controller`), not from separate agent processes. A member that cannot be reached is reported in `unavailableMembers` and the run continues | `_team_runtime` docstring, `TOOL_AGENT_MAP` |
+| Guardrails | The portal creates none. When `bedrockGuardrailId` is set in the portal configuration it is passed to Converse as `guardrailConfig` (version from `BEDROCK_GUARDRAIL_VERSION`, default `DRAFT`). What it checks is whatever the Guardrail you configure checks | `GUARDRAIL_ID`, `GUARDRAIL_VERSION`, `backend.ts` (`BEDROCK_GUARDRAIL_ID`) |
+| Fallback when Bedrock is unreachable | `AgentChat.tsx` has no keyword-search fallback; a Converse error is returned to the user as an error | `run_agent_loop` (`Bedrock converse error`) |
+
+Not found in the repository on this date, and therefore not stated as behaviour: chunking settings of the
+Knowledge Base (`scripts/create_bedrock_kb.py` sets none), per-conversation cost figures, and latency or
+monitoring thresholds. No log of the figures in the older article was kept.
 
 ## Modification Log
 
@@ -381,4 +462,5 @@ Lambda to a live ONTAP cluster is not covered.
 | [User Guide](../../../docs/en/portal-user-guide.md) | End-user documentation (8 languages) |
 | [Compliance Guide](../../../docs/en/portal-compliance-guide.md) | Auditor-facing verification procedures |
 | [AI Agent Demo Guide](./ai-agent-demo-guide.en.md) | E2E agent chat demonstration |
+| [Ratings of AI Chat Answers](./chat-feedback.en.md) | Fields stored, retention, how to review |
 | [Admin Demo Guide](../../../docs/en/admin-resource-management-demo.md) | Admin operations walkthrough |

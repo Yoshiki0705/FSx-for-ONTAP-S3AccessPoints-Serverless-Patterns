@@ -41,6 +41,7 @@ See also: [File Portal UI Selection Guide (Amplify / Nextcloud / Custom)](../../
 - **[Admin Capability Map](docs/admin-capability-map.en.md)** — interface coverage, implementation status for all 20 panels, mapping to System Manager capability areas, ONTAP REST endpoint mapping
 - **[Resource Management Demo Guide](docs/resource-management-demo-guide.en.md)** — steps for all 20 panels (including FlexCache / FlexClone / SnapMirror / Local users / Name mapping / Vscan / FPolicy / Cluster and SVM peering / Cluster information)
 - **[Admin Demo Guide](../../docs/en/admin-resource-management-demo.md)** — E2E demo scenarios for Resource Management + ARP/AI
+- **[Industry Use Cases](docs/industry-use-cases.en.md)** — the UC1 to UC28 processing patterns, one state machine per pattern, job history, and industry agent templates, with screenshots
 - **[AI Agent Demo Guide](docs/ai-agent-demo-guide.en.md)** — AI Agent Chat, Semantic Search, Guardrails, HITL
 - **[Architecture Diagram Index](../../docs/architecture-diagrams.en.md)** — all 13 figures (light theme / dark theme)
 
@@ -66,6 +67,7 @@ See also: [File Portal UI Selection Guide (Amplify / Nextcloud / Custom)](../../
 | **Multi-Agent Teams** | Team wizard with role assignment (Supervisor/Collaborator/Reviewer) |
 | **KB Smart Routing** | Group-based KB search scope filtering for multi-tenant access control |
 | **Admin Feature Gates** | AI features disabled by default, toggled per-feature from admin panel |
+| **Tools** | Translate / proofread / diagram (Mermaid) the selected file, web extraction, image generation saved into the folder (off by default; runs in us-west-2), and saved prompt templates. File reads take the same boundary as the AI Q&A ([guide](docs/file-tools.en.md)) |
 
 ## Architecture
 
@@ -153,7 +155,7 @@ sequenceDiagram
 
 ---
 
-## Portal UI — Sidebar Layout (18 Sections)
+## Portal UI — Sidebar Layout (19 Sections)
 
 ![Sidebar Layout](docs/screenshots/portal-sidebar-layout.png)
 *Left sidebar: grouped navigation. Center: active section content. Right: AI assistant (on file selection).*
@@ -171,6 +173,7 @@ sequenceDiagram
 | | Job History | Past executions (DynamoDB, owner-scoped) |
 | | Analytics | Athena SQL on Glue Data Catalog |
 | | Agent Directory | Stored agent definitions; run, edit or share one |
+| | Tools | Translate, proofread and diagram a file, extract a web page, generate an image into a folder (off by default), saved use cases |
 | **Data Protection** | Snapshots | ONTAP snapshot listing + FlexClone restore |
 | | Lock | SnapLock (WORM) + S3 Object Lock status |
 | | ARP/AI | Autonomous Ransomware Protection status |
@@ -506,6 +509,16 @@ amplify-fsxns3apamplifyportal-dev2-sandbox-9876543210   ← developer 2
 ```
 
 They share the same AWS account but don't interfere. Use `npx ampx sandbox --identifier custom-name` for explicit naming.
+
+### 12. Check That the Configured Access Point Still Exists
+When you take over an existing sandbox, the S3 Access Point that `s3ApAlias` (or `AMPLIFY_PORTAL_S3AP_ALIAS`) names may already have been deleted together with its volume. Neither the deploy nor `make portal-preflight` notices: preflight compares the config with the deployed stack, not with the access points that exist. S3 calls against a deleted access point fail with `AccessDenied` ("Could not access through this access point"), which reads like a permission problem. Check that the alias still exists before debugging permissions:
+```bash
+# Prints the access point's name and state. Nothing printed = the access point no longer exists.
+aws fsx describe-s3-access-point-attachments \
+  --query "S3AccessPointAttachments[?S3AccessPoint.Alias=='<s3ApAlias>'].[Name,Lifecycle]" \
+  --output text
+```
+To check against a throwaway access point, set `AMPLIFY_PORTAL_S3AP_ALIAS` for that one deploy (`./scripts/sandbox.sh --once`) instead of editing `portal-config.ts`, and run the deploy again without it afterwards to restore the sandbox. The deploy stops when values that git does not track (access point, ONTAP connection, VPC and others) would become empty; that guard is intended.
 
 ---
 

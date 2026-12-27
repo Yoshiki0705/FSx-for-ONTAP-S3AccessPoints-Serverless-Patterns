@@ -47,7 +47,7 @@ graph LR
 - 2 个 FSx for ONTAP 集群（区域 A 和区域 B）
 - 已建立 VPC Peering（允许 TCP 11104、11105、ICMP）
 - 每个集群的 fsxadmin 凭证已存储在 Secrets Manager 中
-- ONTAP 9.12.1 或更高版本（Origin 上支持 S3 NAS 存储桶）
+- ONTAP 9.17.1 或更高版本（Origin 上支持 S3 NAS 存储桶、截至 2026-11-14）
 - AWS CLI v2
 
 ## 部署
@@ -94,7 +94,7 @@ cat /mnt/fc_xregion_cache/test/cross-region.txt
 | FlexCache write-back (RTT) | RTT >200ms 时建议使用 write-around。Write-back XLD 处理会降低性能 |
 | VPC Peering 删除顺序 | 在 SVM Peer 删除完成前删除 VPC Peering 会导致孤立记录 (SM-VAL-011) |
 | SnapMirror Synchronous | 具有 S3 NAS 存储桶的卷不支持 |
-| SVM-DR | 包含 S3 NAS 存储桶的 SVM 不支持 |
+| SVM-DR（仅支持 Volume-level SnapMirror） | FSx for ONTAP 仅支持 Volume-level SnapMirror，不支持 SVM-DR（[AWS 用户指南](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/scheduled-replication.html)）。无论 SVM 是否包含 S3 NAS 存储桶均如此 |
 
 ## 清理（顺序至关重要 — SM-VAL-011）
 

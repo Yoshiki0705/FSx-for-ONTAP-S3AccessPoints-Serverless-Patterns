@@ -379,6 +379,9 @@ For each portal section, which group can call each feature and the AppSync autho
 | Snapshot policy management | storage-admin | `listSnapshotPolicies`/`createSnapshotPolicy` |
 | Enable tamperproof locking | storage-admin | `enableSnapshotLocking` |
 
+## The peering-admin Group (declared only)
+`peering-admin` allows only creating, changing and deleting cluster peers and SVM peers. It grants nothing about files, so grant it together with `viewer`, `contributor` or `storage-admin`. The group is declared and no operation names it yet; operations arrive in later per-screen changes (design: [authorization design for moving screens to the FSx API](portal-fsx-api-authz-design.md)). Grant it the same way as `storage-admin` in the next section, with `--group-name peering-admin`.
+
 ## How to Add a User to storage-admin
 
 ```bash

@@ -15,7 +15,9 @@ Key patterns:
 from __future__ import annotations
 
 import logging
-from typing import Iterator
+import time
+from typing import Callable, Iterator
+from urllib.parse import urlencode
 
 import boto3
 from botocore.config import Config as BotoConfig
@@ -51,7 +53,7 @@ logger = logging.getLogger(__name__)
 # docs/s3ap-authorization-model.md）。原因になるのは AP ポリシー側の明示的な拒否で、
 # その場合はエラー本文に with an explicit deny in a resource-based policy が入る。
 _ACCESS_DENIED_LAYERS = (
-    "AccessDenied has two possible layers here.\n"
+    "AccessDenied has three possible layers here.\n"
     "  1. AWS side — the IAM identity policy, or an explicit Deny in the Access Point "
     "policy. Note that the Resource ARN must be the Access Point form "
     "(arn:aws:s3:<region>:<account>:accesspoint/<name>[/object/*]); a bucket-style "
@@ -61,9 +63,16 @@ _ACCESS_DENIED_LAYERS = (
     "operation needs the SVM to reach its AD domain controllers. When they are "
     "unreachable, this call fails while IAM, the AP policy and the network are all "
     "correct.\n"
+    "  3. ONTAP file-system permissions — the Access Point acts as its file system "
+    "user (UNIX user or Windows user). That user needs the permission over the "
+    "file or directory itself: DeleteObject and PutObject need write access to the "
+    "parent directory, GetObject read access to the file. A non-root UNIX user "
+    "cannot delete a file in a root-owned directory with mode 755.\n"
     "To tell them apart, call HeadBucket on the same Access Point. HeadBucket only "
-    "checks the S3 metadata layer, so it succeeds in case 2 — a HeadBucket that "
-    "works alongside a failing data operation points at the file system, not IAM.\n"
+    "checks the S3 metadata layer, so it succeeds in cases 2 and 3 — a HeadBucket "
+    "that works alongside a failing data operation points at the file system, not "
+    "IAM. Then compare the owner and mode of the path with the Access Point's file "
+    "system user (case 3) before checking the domain controllers (case 2).\n"
     "For case 2, check DC reachability with shared.ad_health_check."
     "check_ad_dc_reachability(), or:\n"
     "  GET /api/protocols/cifs/domains?svm.name=<svm>&fields=discovered_servers\n"
@@ -88,6 +97,51 @@ def access_denied_message(operation: str, access_point: str, detail: str = "") -
     if detail:
         subject = f"{subject} ({detail})"
     return f"Access denied: {subject}.\n{_ACCESS_DENIED_LAYERS}"
+
+
+# --- Server-side copy with an explicit plan ---------------------------------------------
+#
+# `copy_between` hands the decision to s3transfer, which is right for a script and wrong for
+# a handler that has to refuse before it starts, cut a multipart copy short before its
+# Lambda is killed, and say which API it used. These are the numbers that decision needs.
+
+# One CopyObject reads at most this much from the source. Above it S3 answers
+# `InvalidRequest` (measured on FSx for ONTAP S3 Access Points, 6 GiB, both directions;
+# Playbook note "S3 Access Points のサーバー側コピー", 2026-11-24).
+COPY_OBJECT_MAX_BYTES = 5 * 1024**3
+# S3's own bounds for multipart: at most 10,000 parts, every part but the last at least
+# 5 MiB, and one UploadPartCopy reads at most 5 GiB.
+MAX_COPY_PARTS = 10_000
+MIN_COPY_PART_BYTES = 5 * 1024**2
+MAX_COPY_PART_BYTES = 5 * 1024**3
+# Part size used when the caller does not choose: 12 parts for a 6 GiB object, and a 50 GiB
+# object (the write limit of an Access Point) needs 100.
+DEFAULT_COPY_PART_BYTES = 512 * 1024**2
+
+
+def plan_copy_parts(size: int, part_size: int = DEFAULT_COPY_PART_BYTES) -> list[tuple[int, int]]:
+    """Split an object into the inclusive byte ranges of an UploadPartCopy.
+
+    Args:
+        size: Object size in bytes.
+        part_size: Bytes per part; the last part holds the remainder.
+
+    Returns:
+        ``(first_byte, last_byte)`` pairs, both inclusive, in part order. They cover
+        ``[0, size)`` exactly once.
+
+    Raises:
+        ValueError: If the size is not positive, the part size is outside S3's bounds, or
+            the plan would need more than 10,000 parts.
+    """
+    if size <= 0:
+        raise ValueError("size must be positive")
+    if not MIN_COPY_PART_BYTES <= part_size <= MAX_COPY_PART_BYTES:
+        raise ValueError(f"part_size must be between {MIN_COPY_PART_BYTES} and {MAX_COPY_PART_BYTES} bytes")
+    count = -(-size // part_size)
+    if count > MAX_COPY_PARTS:
+        raise ValueError(f"{count} parts needed, S3 allows {MAX_COPY_PARTS}")
+    return [(start, min(start + part_size, size) - 1) for start in range(0, size, part_size)]
 
 
 class S3ApHelper:
@@ -239,6 +293,62 @@ class S3ApHelper:
             ) from e
 
         return all_objects
+
+    def list_page(
+        self,
+        prefix: str = "",
+        delimiter: str = "/",
+        max_keys: int = 200,
+        continuation_token: str | None = None,
+    ) -> dict:
+        """One page of a folder-style listing: objects directly under ``prefix`` and its sub-folders.
+
+        Unlike :meth:`list_objects`, this does not follow the pagination: a caller that shows
+        a folder asks for one page and keeps the token for the next.
+
+        Args:
+            prefix: Folder to list, empty or ending in the delimiter.
+            delimiter: Separator that groups deeper keys into sub-folders.
+            max_keys: Most entries in the page (objects and sub-folders together).
+            continuation_token: ``next_token`` of the previous page.
+
+        Returns:
+            dict with ``objects`` (``Key``, ``Size``, ``LastModified`` as ISO text,
+            ``StorageClass``), ``prefixes`` (sub-folder keys, full) and ``next_token``
+            (None on the last page).
+
+        Raises:
+            S3ApHelperError: If the S3 call fails.
+        """
+        kwargs: dict = {"Bucket": self.bucket_param, "MaxKeys": max_keys, "Delimiter": delimiter}
+        if prefix:
+            kwargs["Prefix"] = prefix
+        if continuation_token:
+            kwargs["ContinuationToken"] = continuation_token
+        try:
+            response = self._s3_client.list_objects_v2(**kwargs)
+        except ClientError as e:
+            error_code = e.response.get("Error", {}).get("Code", "Unknown")
+            raise S3ApHelperError(
+                f"Failed to list '{prefix}' in '{self._access_point}': {e}",
+                error_code=error_code,
+            ) from e
+        objects = [
+            {
+                "Key": obj["Key"],
+                "Size": obj["Size"],
+                "LastModified": obj["LastModified"].isoformat()
+                if hasattr(obj["LastModified"], "isoformat")
+                else str(obj["LastModified"]),
+                "StorageClass": obj.get("StorageClass", "STANDARD"),
+            }
+            for obj in response.get("Contents", [])
+        ]
+        return {
+            "objects": objects,
+            "prefixes": [p["Prefix"] for p in response.get("CommonPrefixes", [])],
+            "next_token": response.get("NextContinuationToken") if response.get("IsTruncated") else None,
+        }
 
     def get_object(self, key: str) -> dict:
         """オブジェクト取得
@@ -489,6 +599,180 @@ class S3ApHelper:
                 f"Failed to delete object '{key}' from S3 Access Point '{self._access_point}': {e}",
                 error_code=error_code,
             ) from e
+
+    def copy_between(
+        self,
+        source_bucket: str,
+        source_key: str,
+        dest_bucket: str,
+        dest_key: str,
+        extra_args: dict | None = None,
+        multipart_threshold: int = 5 * 1024**3,
+        multipart_chunksize: int = 64 * 1024 * 1024,
+        max_concurrency: int = 10,
+    ) -> None:
+        """サーバー側コピー（5 GiB 超はマルチパートの ``UploadPartCopy``）
+
+        ``CopyObject`` は 5 GiB までなので、それを超えるファイルは s3transfer の
+        管理コピーを使う。コピー元とコピー先のどちらかが S3 Access Point
+        （Alias または ARN）でもよい。``extra_args`` には ``ChecksumAlgorithm``、
+        ``CopySourceIfMatch``、``StorageClass``、``Metadata`` などを渡せる
+        （マルチパート時は ``CopySourceIfMatch`` が各 ``UploadPartCopy`` に付く）。
+
+        Args:
+            source_bucket: コピー元のバケット名または Access Point の Alias/ARN
+            source_key: コピー元キー
+            dest_bucket: コピー先のバケット名または Access Point の Alias/ARN
+            dest_key: コピー先キー
+            extra_args: s3transfer の ExtraArgs
+            multipart_threshold: マルチパートに切り替える大きさ（バイト）
+            multipart_chunksize: パートの大きさ（バイト）
+            max_concurrency: 並列度
+
+        Raises:
+            S3ApHelperError: コピーに失敗した場合（前提条件の不一致を含む）
+        """
+        from boto3.s3.transfer import TransferConfig
+
+        config = TransferConfig(
+            multipart_threshold=multipart_threshold,
+            multipart_chunksize=multipart_chunksize,
+            max_concurrency=max_concurrency,
+        )
+        try:
+            self._s3_client.copy(
+                CopySource={"Bucket": source_bucket, "Key": source_key},
+                Bucket=dest_bucket,
+                Key=dest_key,
+                ExtraArgs=extra_args or {},
+                Config=config,
+            )
+        except ClientError as e:
+            error_code = e.response.get("Error", {}).get("Code", "Unknown")
+            raise S3ApHelperError(
+                f"Failed to copy '{source_key}' from '{source_bucket}' to '{dest_bucket}/{dest_key}': {e}",
+                error_code=error_code,
+            ) from e
+
+    def copy_server_side(
+        self,
+        source_bucket: str,
+        source_key: str,
+        dest_bucket: str,
+        dest_key: str,
+        *,
+        size: int,
+        part_size: int = DEFAULT_COPY_PART_BYTES,
+        remaining_seconds: Callable[[], float] | None = None,
+        safety_seconds: float = 60.0,
+    ) -> dict:
+        """Copy one object on the server, choosing the API from its size.
+
+        Up to 5 GiB this is one ``CopyObject``, which carries the source's metadata and
+        tags across by itself. Above it, a multipart copy: ``CreateMultipartUpload``, one
+        ``UploadPartCopy`` per range of ``plan_copy_parts``, ``CompleteMultipartUpload``.
+        A multipart copy starts a new object, so content type, user metadata and tags are
+        read from the source and set on the new upload.
+
+        The caller supplies ``size`` (from its own HeadObject) so that it can refuse by
+        size before any request that writes. Either side may be an Access Point alias or
+        ARN, or a bucket name.
+
+        The copy is abandoned, and the upload aborted, when ``remaining_seconds()`` falls
+        below ``safety_seconds`` plus the longest part so far. That is how a multipart copy
+        stays inside a Lambda's time limit: it stops with the destination absent rather
+        than being killed with an upload left open.
+
+        Args:
+            source_bucket: Source bucket name, or Access Point alias or ARN.
+            source_key: Source key.
+            dest_bucket: Destination bucket name, or Access Point alias or ARN.
+            dest_key: Destination key.
+            size: Source size in bytes, from HeadObject.
+            part_size: Bytes per part of a multipart copy.
+            remaining_seconds: Returns the time left to run; None for no limit.
+            safety_seconds: Time kept in reserve for completing or aborting.
+
+        Returns:
+            ``{"api": "CopyObject" | "UploadPartCopy", "parts": int, "size": int}``.
+
+        Raises:
+            S3ApHelperError: If a request fails or the time ran short. A multipart upload
+                that was started is aborted first.
+        """
+        copy_source = {"Bucket": source_bucket, "Key": source_key}
+        if size <= COPY_OBJECT_MAX_BYTES:
+            try:
+                self._s3_client.copy_object(CopySource=copy_source, Bucket=dest_bucket, Key=dest_key)
+            except ClientError as e:
+                raise self._copy_error(e, "CopyObject", source_key, dest_bucket, dest_key) from e
+            return {"api": "CopyObject", "parts": 1, "size": size}
+
+        ranges = plan_copy_parts(size, part_size)
+        try:
+            head = self._s3_client.head_object(Bucket=source_bucket, Key=source_key)
+            tags = self._s3_client.get_object_tagging(Bucket=source_bucket, Key=source_key).get("TagSet", [])
+            create_args: dict = {"Bucket": dest_bucket, "Key": dest_key}
+            if head.get("ContentType"):
+                create_args["ContentType"] = head["ContentType"]
+            if head.get("Metadata"):
+                create_args["Metadata"] = head["Metadata"]
+            if tags:
+                create_args["Tagging"] = urlencode([(tag["Key"], tag["Value"]) for tag in tags])
+            upload_id = self._s3_client.create_multipart_upload(**create_args)["UploadId"]
+        except ClientError as e:
+            raise self._copy_error(e, "CreateMultipartUpload", source_key, dest_bucket, dest_key) from e
+
+        parts: list[dict] = []
+        longest = 0.0
+        try:
+            for number, (first, last) in enumerate(ranges, start=1):
+                if remaining_seconds is not None and remaining_seconds() < safety_seconds + longest:
+                    raise S3ApHelperError(
+                        f"Stopped after {len(parts)} of {len(ranges)} parts: the time left is shorter "
+                        "than one more part plus the reserve",
+                        error_code="TimeBudgetExceeded",
+                    )
+                started = time.monotonic()
+                result = self._s3_client.upload_part_copy(
+                    CopySource=copy_source,
+                    Bucket=dest_bucket,
+                    Key=dest_key,
+                    UploadId=upload_id,
+                    PartNumber=number,
+                    CopySourceRange=f"bytes={first}-{last}",
+                )
+                longest = max(longest, time.monotonic() - started)
+                parts.append({"PartNumber": number, "ETag": result["CopyPartResult"]["ETag"]})
+            self._s3_client.complete_multipart_upload(
+                Bucket=dest_bucket,
+                Key=dest_key,
+                UploadId=upload_id,
+                MultipartUpload={"Parts": parts},
+            )
+        except Exception as e:
+            logger.error("Multipart copy of '%s' failed, aborting upload '%s': %s", source_key, upload_id, e)
+            try:
+                self._s3_client.abort_multipart_upload(Bucket=dest_bucket, Key=dest_key, UploadId=upload_id)
+            except Exception as abort_error:  # noqa: BLE001 - the original error is the one to report
+                logger.error("Abort of upload '%s' failed: %s", upload_id, abort_error)
+            if isinstance(e, S3ApHelperError):
+                raise
+            if isinstance(e, ClientError):
+                raise self._copy_error(e, "UploadPartCopy", source_key, dest_bucket, dest_key) from e
+            raise
+        return {"api": "UploadPartCopy", "parts": len(ranges), "size": size}
+
+    @staticmethod
+    def _copy_error(
+        error: ClientError, operation: str, source_key: str, dest_bucket: str, dest_key: str
+    ) -> S3ApHelperError:
+        """Wrap a ClientError from a copy request, keeping the S3 error code."""
+        code = error.response.get("Error", {}).get("Code", "Unknown")
+        return S3ApHelperError(
+            f"{operation} of '{source_key}' to '{dest_bucket}/{dest_key}' failed: {error}",
+            error_code=code,
+        )
 
     # ------------------------------------------------------------------ #
     # Phase 2: ストリーミングダウンロード / マルチパートアップロード

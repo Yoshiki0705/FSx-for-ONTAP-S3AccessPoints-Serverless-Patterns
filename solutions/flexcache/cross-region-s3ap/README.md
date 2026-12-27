@@ -49,7 +49,7 @@ graph LR
 - FSx for ONTAP × 2 クラスタ（リージョン A / リージョン B）
 - VPC Peering 確立済み（TCP 11104, 11105, ICMP 許可）
 - 各クラスタの fsxadmin 認証情報が Secrets Manager に格納済み
-- ONTAP 9.12.1 以上（Origin の S3 NAS bucket サポート）
+- ONTAP 9.17.1 以上（Origin の S3 NAS bucket サポート、2026-11-14 時点）
 - AWS CLI v2
 
 ## デプロイ
@@ -96,7 +96,7 @@ cat /mnt/fc_xregion_cache/test/cross-region.txt
 | FlexCache write-back (RTT) | RTT >200ms では write-around を推奨。write-back の XLD 処理がパフォーマンス低下 |
 | VPC Peering 削除順序 | SVM Peer 削除完了前に VPC Peering を削除するとオーファン化（SM-VAL-011）|
 | SnapMirror Synchronous | S3 NAS bucket ボリュームでは非サポート |
-| SVM-DR | S3 NAS bucket を含む SVM では使用不可 |
+| SVM-DR 非対応 | FSx for ONTAP は SVM-DR をサポートしない（[AWS のユーザーガイド](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/scheduled-replication.html)）。S3 NAS bucket の有無に関係なく、Volume-level SnapMirror を使う |
 
 ## クリーンアップ（順序厳守 — SM-VAL-011）
 

@@ -47,7 +47,7 @@ graph LR
 - 2 個 FSx for ONTAP 叢集（區域 A 和區域 B）
 - 已建立 VPC Peering（允許 TCP 11104、11105、ICMP）
 - 每個叢集的 fsxadmin 認證已儲存在 Secrets Manager 中
-- ONTAP 9.12.1 或更高版本（Origin 上支援 S3 NAS 儲存貯體）
+- ONTAP 9.17.1 或更高版本（Origin 上支援 S3 NAS 儲存貯體、截至 2026-11-14）
 - AWS CLI v2
 
 ## 部署
@@ -94,7 +94,7 @@ cat /mnt/fc_xregion_cache/test/cross-region.txt
 | FlexCache write-back (RTT) | RTT >200ms 時建議使用 write-around。Write-back XLD 處理會降低效能 |
 | VPC Peering 刪除順序 | 在 SVM Peer 刪除完成前刪除 VPC Peering 會導致孤立記錄 (SM-VAL-011) |
 | SnapMirror Synchronous | 具有 S3 NAS 儲存貯體的磁碟區不支援 |
-| SVM-DR | 包含 S3 NAS 儲存貯體的 SVM 不支援 |
+| SVM-DR（僅支援 Volume-level SnapMirror） | FSx for ONTAP 僅支援 Volume-level SnapMirror，不支援 SVM-DR（[AWS 使用者指南](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/scheduled-replication.html)）。無論 SVM 是否包含 S3 NAS 儲存貯體均如此 |
 
 ## 清理（順序至關重要 — SM-VAL-011）
 

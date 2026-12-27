@@ -65,6 +65,21 @@ describe("Backend Infrastructure Structure", () => {
       // Outside the VPC on purpose: it answers the AWS control plane, and its
       // value is that it still answers when the ONTAP path does not.
       "PlatformDiscoveryFunction",
+      // Read-only FSx API views (SnapMirror status, snapshot list). Outside the VPC, no ONTAP
+      // credential, and its role holds only fsx:DescribeSnapmirrorRelationships and
+      // fsx:DescribeSnapshots.
+      "FsxReadFunction",
+      // FSx API snapshot create and delete (screen 2). Its own role, outside the VPC, no ONTAP
+      // credential; delete and tag are tag-conditioned (see the describe block at the end).
+      "FsxSnapshotWriteFunction",
+      // FSx API clones with S3 Access Points (screen 3). Own role, outside the VPC, no ONTAP
+      // credential. It holds no clone IAM: it starts the template's Provision state machine
+      // (states:StartExecution on that one ARN) and reads its executions (see the describe block).
+      "FsxCloneFunction",
+      // FSx API cluster peers and SVM peers (screen 4). Own role, outside the VPC, no ONTAP
+      // credential, reachable only by peering-admin. It can create a Secrets Manager secret under
+      // one prefix with one KMS key and cannot read any secret value (see the describe block).
+      "FsxPeerWriteFunction",
       // Read-only AWS Backup recovery-point listing (#459). Also outside the VPC:
       // it reaches the AWS Backup control plane, not the ONTAP management LIF.
       "RecoveryPointsFunction",
@@ -72,6 +87,14 @@ describe("Backend Infrastructure Structure", () => {
       // reason as the reader: it reaches the AWS Backup control plane. A write
       // handler, so its role carries StartRestoreJob/PassRole the reader must not.
       "RestoreFunction",
+      // GenU-style tools (translate, proofread, diagram, web extraction, image, use
+      // cases). Outside the VPC: it needs internet egress for web extraction and calls
+      // Bedrock and the S3 Access Points, not the ONTAP management LIF.
+      "FileToolsFunction",
+      // Server-side S3 copy between Access Points and configured buckets (screen 5).
+      // Own role; outside the VPC; no ONTAP credential. It runs async (self-invoke)
+      // for objects over 5 GiB. See the describe block at the end for IAM.
+      "BucketCopyFunction",
     ];
 
     it("defines all expected Lambda functions", () => {
@@ -776,6 +799,23 @@ describe("Two-axis portal authorization", () => {
     expect(unguarded).toEqual([]);
   });
 
+  it("splits the tools' folder writes from their use-case writes", () => {
+    // toolsUseCaseMutation is open to viewers. If folder writes ever went through it,
+    // a viewer could write into the file system, so the two must stay separate.
+    const rule = (operation: string) => {
+      const body = dataSchemaSource.slice(dataSchemaSource.indexOf(`${operation}: a`));
+      return body.slice(0, body.indexOf(".handler("));
+    };
+    expect(rule("toolsMutation")).toContain("allow.groups(WRITE_ROLES)");
+    expect(rule("toolsUseCaseMutation")).toContain("allow.groups(USE_CASE_ROLES)");
+    expect(dataSchemaSource).toMatch(/const USE_CASE_ROLES = \[\.\.\.PORTAL_ROLES\]/);
+    const resolver = (file: string) =>
+      readFileSync(resolve(__dirname, "../../amplify/data/resolvers", file), "utf-8");
+    expect(resolver("tools-dispatch.js")).toMatch(/writeOperation: false, useCaseOperation: false \}/);
+    expect(resolver("tools-write-dispatch.js")).toMatch(/writeOperation: true, useCaseOperation: false \}/);
+    expect(resolver("tools-use-case-dispatch.js")).toMatch(/writeOperation: false, useCaseOperation: true \}/);
+  });
+
   it("limits writes to contributor and above", () => {
     const writeRoles = /const WRITE_ROLES = \[([^\]]+)\]/.exec(dataSchemaSource);
     expect(writeRoles).not.toBeNull();
@@ -831,6 +871,17 @@ describe("Two-axis portal authorization", () => {
     expect(exampleSource).toMatch(/aiEnabled: (false|process\.env\.\w+ === "true")/);
   });
 
+  it("stops the deploy when video generation is enabled without an output bucket, naming the key", () => {
+    // The bucket sits in the model's Region, which this stack cannot create, so enabling the tool
+    // without an existing bucket has to fail at synth rather than deploy a tool that cannot work.
+    expect(backendSource).toContain("tools.videoGeneration.outputBucket is required when video generation is enabled");
+    expect(backendSource).toContain("infrastructure/video-output-bucket.yaml");
+  });
+  it("keeps video generation off by default and scopes its permissions to the videos folder", () => {
+    expect(exampleSource).toMatch(/enabled: process\.env\.AMPLIFY_PORTAL_VIDEO_GENERATION_ENABLED === "true"/);
+    expect(backendSource).toContain("arn:aws:s3:::${toolsSettings.videoGenBucket}/videos/*");
+    expect(backendSource).not.toMatch(/arn:aws:s3:::\$\{toolsSettings\.videoGenBucket\}\/\*/);
+  });
   it("keeps MFA at the mode that shipped, and says what it means", () => {
     // Not raised to REQUIRED with the others. Requiring MFA changes what every user has
     // to carry to sign in, which is an organisation's decision rather than a default --
@@ -1035,5 +1086,326 @@ describe("Recovery points: Region and shared-vault scope (#461)", () => {
         '"backup:ListRecoveryPointsByBackupVault"',
       ].sort(),
     );
+  });
+});
+
+describe("FSx snapshot write function", () => {
+  const start = backendSource.indexOf('const fsxSnapshotWriteFunction = new lambda.Function');
+  const end = backendSource.indexOf('api.addLambdaDataSource("FsxSnapshotWriteLambdaDataSource"');
+  const block = backendSource.slice(start, end);
+  // Each addToRolePolicy statement, so one assertion cannot be satisfied by another's text.
+  const statements = block.split("fsxSnapshotWriteFunction.addToRolePolicy(").slice(1);
+  const actionsOf = (statement: string): string[] =>
+    [...statement.matchAll(/"(fsx:[A-Za-z]+)"/g)].map((m) => m[1]);
+  const statementFor = (action: string): string => {
+    const found = statements.find((st) => actionsOf(st).includes(action));
+    expect(found, `a statement granting ${action}`).toBeDefined();
+    return found as string;
+  };
+  it("is found in the backend source", () => {
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+  });
+  it("grants exactly create, tag, delete and the reads the checks need, and nothing else", () => {
+    const all = statements.flatMap(actionsOf).sort();
+    expect(all).toEqual([
+      "fsx:CreateSnapshot",
+      "fsx:DeleteSnapshot",
+      "fsx:DescribeSnapshots",
+      "fsx:DescribeVolumes",
+      "fsx:ListTagsForResource",
+      "fsx:TagResource",
+    ]);
+    // No other service: no secrets, buckets or tables.
+    expect(block).not.toMatch(/"(secretsmanager|s3|dynamodb|kms|iam|ec2):/);
+  });
+  it("allows tagging only for requests that carry ManagedBy=portal", () => {
+    const st = statementFor("fsx:TagResource");
+    expect(st).toContain('"aws:RequestTag/ManagedBy": "portal"');
+    expect(st).not.toContain('"*"');
+  });
+  it("allows deleting only resources tagged ManagedBy=portal", () => {
+    const st = statementFor("fsx:DeleteSnapshot");
+    expect(st).toContain('"aws:ResourceTag/ManagedBy": "portal"');
+    expect(st).not.toContain('"*"');
+  });
+  it("scopes creation to the configured file system's volumes", () => {
+    const st = statementFor("fsx:CreateSnapshot");
+    expect(st).toContain("fsxFileSystemArns");
+    expect(st).not.toContain('"*"');
+  });
+  it("leaves only the describe actions on the wildcard resource", () => {
+    const st = statementFor("fsx:DescribeSnapshots");
+    expect(actionsOf(st)).toEqual(["fsx:DescribeSnapshots", "fsx:DescribeVolumes"]);
+    expect(st).toContain('resources: ["*"]');
+  });
+  it("reads tags on snapshot ARNs only, not on '*'", () => {
+    // DescribeSnapshots omitted the Tags of FSx for ONTAP snapshots (measured), so
+    // ownership is read with ListTagsForResource.
+    const st = statementFor("fsx:ListTagsForResource");
+    expect(actionsOf(st)).toEqual(["fsx:ListTagsForResource"]);
+    expect(st).toContain("fsxAnySnapshotArns");
+    expect(st).not.toContain('"*"');
+  });
+  it("stops synth when the file system ID is unset instead of widening to '*'", () => {
+    expect(backendSource).toMatch(/if \(!fsxFileSystemId\) \{\s+throw new Error/);
+  });
+  it("runs outside the VPC with no ONTAP credential", () => {
+    const fn = block.slice(0, block.indexOf("fsxSnapshotWriteFunction.addToRolePolicy("));
+    expect(fn).not.toMatch(/vpc|securityGroups|ONTAP_SECRET|SECRET/i);
+  });
+  it("lets only storage-admin reach it through its own endpoint", () => {
+    const resource = readFileSync(resolve(HERE, "../../amplify/data/resource.ts"), "utf-8");
+    const endpoint = resource.slice(resource.indexOf("fsxSnapshotMutation: a"));
+    const body = endpoint.slice(0, endpoint.indexOf("\n    ),") + 8);
+    expect(body).toContain('allow.groups(["storage-admin"])');
+    expect(body).toContain("FsxSnapshotWriteLambdaDataSource");
+    expect(body).toContain("fsx-snapshot-dispatch.js");
+  });
+});
+
+describe("FSx clone function", () => {
+  const start = backendSource.indexOf('const fsxCloneFunction = new lambda.Function');
+  const end = backendSource.indexOf('api.addLambdaDataSource("FsxCloneLambdaDataSource"');
+  const block = backendSource.slice(start, end);
+  const statements = block.split("fsxCloneFunction.addToRolePolicy(").slice(1);
+  const actionsOf = (statement: string): string[] =>
+    [...statement.matchAll(/"((?:fsx|states):[A-Za-z0-9]+)"/g)].map((m) => m[1]);
+  const statementFor = (action: string): string => {
+    const found = statements.find((st) => actionsOf(st).includes(action));
+    expect(found, `a statement granting ${action}`).toBeDefined();
+    return found as string;
+  };
+  it("is found in the backend source", () => {
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+  });
+  it("grants exactly start, describe execution and three FSx reads, and nothing else", () => {
+    expect(statements.flatMap(actionsOf).sort()).toEqual([
+      "fsx:DescribeS3AccessPointAttachments",
+      "fsx:DescribeSnapshots",
+      "fsx:DescribeVolumes",
+      "states:DescribeExecution",
+      "states:StartExecution",
+    ]);
+  });
+  it("has no FSx write and no S3, secrets, IAM or key action", () => {
+    // The clone IAM lives in the template's state machine role, not here.
+    expect(block).not.toMatch(/fsx:(Create|Delete|Update|Tag|Attach|Detach|Untag|Copy|Restore)/);
+    expect(block).not.toMatch(/"(s3|secretsmanager|dynamodb|kms|iam|ec2|lambda|logs):/);
+    expect(block).not.toMatch(/states:(Stop|Delete|Send|Create|Update|Tag)/);
+  });
+  it("starts exactly the configured state machine", () => {
+    const st = statementFor("states:StartExecution");
+    expect(actionsOf(st)).toEqual(["states:StartExecution"]);
+    expect(st).toContain("resources: [fsxCloneStateMachineArn]");
+    expect(st).not.toContain('"*"');
+  });
+  it("describes only executions of that state machine, derived from its ARN", () => {
+    const st = statementFor("states:DescribeExecution");
+    expect(actionsOf(st)).toEqual(["states:DescribeExecution"]);
+    expect(st).toContain("stateMachineExecutionArns(fsxCloneStateMachineArn)");
+    expect(st).not.toContain('"*"');
+  });
+  it("leaves only the three FSx reads on the wildcard resource", () => {
+    const st = statementFor("fsx:DescribeVolumes");
+    expect(actionsOf(st).sort()).toEqual([
+      "fsx:DescribeS3AccessPointAttachments",
+      "fsx:DescribeSnapshots",
+      "fsx:DescribeVolumes",
+    ]);
+    expect(st).toContain('resources: ["*"]');
+  });
+  it("adds no permission when the state machine is unset", () => {
+    // Every statement sits inside the `if (fsxCloneStateMachineArn)` block.
+    const guard = block.indexOf("if (fsxCloneStateMachineArn) {");
+    expect(guard).toBeGreaterThan(-1);
+    expect(block.slice(0, guard)).not.toContain("addToRolePolicy");
+  });
+  it("stops synth on a root or malformed clone configuration", () => {
+    expect(backendSource).toMatch(/if \(fsxCloneIssue\) \{\s+throw new Error/);
+  });
+  it("runs outside the VPC with no ONTAP credential", () => {
+    const fn = block.slice(0, block.indexOf("if (fsxCloneStateMachineArn)"));
+    expect(fn).not.toMatch(/vpc|securityGroups|ONTAP_SECRET|SECRET/i);
+  });
+  it("lets only storage-admin reach it, through its own endpoints", () => {
+    const resource = readFileSync(resolve(HERE, "../../amplify/data/resource.ts"), "utf-8");
+    for (const [name, resolver] of [
+      ["fsxCloneQuery: a", "fsx-clone-read-dispatch.js"],
+      ["fsxCloneMutation: a", "fsx-clone-dispatch.js"],
+    ]) {
+      const endpoint = resource.slice(resource.indexOf(name));
+      const body = endpoint.slice(0, endpoint.indexOf("\n    ),") + 8);
+      expect(body).toContain('allow.groups(["storage-admin"])');
+      expect(body).toContain("FsxCloneLambdaDataSource");
+      expect(body).toContain(resolver);
+    }
+  });
+});
+
+describe("FSx peer write function", () => {
+  const start = backendSource.indexOf('const fsxPeerWriteFunction = new lambda.Function');
+  const end = backendSource.indexOf('api.addLambdaDataSource("FsxPeerWriteLambdaDataSource"');
+  const block = backendSource.slice(start, end);
+  const statements = block.split("fsxPeerWriteFunction.addToRolePolicy(").slice(1);
+  // Without comments: they say "no GetSecretValue", which is the very text the checks forbid.
+  const code = block.replace(/\/\/.*$/gm, "");
+  // `kms:ViaService` is a condition key, not an action.
+  const actionsOf = (statement: string): string[] =>
+    [...statement.matchAll(/"((?:fsx|secretsmanager|kms):[A-Za-z0-9]+)"/g)]
+      .map((m) => m[1])
+      .filter((name) => name !== "kms:ViaService");
+  const statementFor = (action: string): string => {
+    const found = statements.find((st) => actionsOf(st).includes(action));
+    expect(found, `a statement granting ${action}`).toBeDefined();
+    return found as string;
+  };
+  it("is found in the backend source", () => {
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+  });
+  it("grants exactly these actions, and nothing else", () => {
+    expect(statements.flatMap(actionsOf).sort()).toEqual([
+      "fsx:CreateClusterPeer",
+      "fsx:CreateStorageVirtualMachinePeer",
+      "fsx:DeleteClusterPeer",
+      "fsx:DeleteStorageVirtualMachinePeer",
+      "fsx:DescribeClusterPeers",
+      "fsx:DescribeStorageVirtualMachinePeers",
+      "fsx:DescribeStorageVirtualMachines",
+      "fsx:ListTagsForResource",
+      "fsx:TagResource",
+      "fsx:UpdateStorageVirtualMachinePeer",
+      "kms:Decrypt",
+      "kms:DescribeKey",
+      "kms:Encrypt",
+      "kms:GenerateDataKey",
+      "secretsmanager:CreateSecret",
+      "secretsmanager:DeleteSecret",
+      "secretsmanager:TagResource",
+    ]);
+  });
+  it("cannot read a secret value, and has no S3, table, IAM or EC2 action", () => {
+    expect(code).not.toMatch(/GetSecretValue|secretsmanager:Get|secretsmanager:Put|secretsmanager:Update|secretsmanager:Restore/);
+    expect(code).not.toMatch(/"(s3|dynamodb|iam|ec2|lambda|states):/);
+    // A wildcard action would include GetSecretValue.
+    expect(code).not.toMatch(/"(secretsmanager|kms|fsx):\*"/);
+  });
+  it("limits the secret actions to the fixed name prefix and the tag", () => {
+    const create = statementFor("secretsmanager:CreateSecret");
+    expect(actionsOf(create).sort()).toEqual(["secretsmanager:CreateSecret", "secretsmanager:TagResource"]);
+    expect(create).toContain("fsxPeerPassphraseSecretArns(DEPLOYMENT)");
+    expect(create).toContain('"aws:RequestTag/ManagedBy": "portal"');
+    expect(create).not.toContain('"*"');
+    const del = statementFor("secretsmanager:DeleteSecret");
+    expect(actionsOf(del)).toEqual(["secretsmanager:DeleteSecret"]);
+    expect(del).toContain("fsxPeerPassphraseSecretArns(DEPLOYMENT)");
+    expect(del).not.toContain('"*"');
+  });
+  it("uses the configured key and only through Secrets Manager", () => {
+    const st = statementFor("kms:GenerateDataKey");
+    expect(actionsOf(st).sort()).toEqual(["kms:Decrypt", "kms:DescribeKey", "kms:Encrypt", "kms:GenerateDataKey"]);
+    expect(st).toContain("resources: [fsxPeerKmsKeyArn]");
+    expect(st).toContain("kms:ViaService");
+    expect(st).toContain("secretsmanager.${Aws.REGION}.amazonaws.com");
+    expect(st).not.toContain('"*"');
+  });
+  it("adds every create permission only when the allow list and the key are both set", () => {
+    const guard = block.indexOf("if (fsxPeerCreateEnabled) {");
+    expect(guard).toBeGreaterThan(-1);
+    const guarded = block.slice(guard, block.indexOf("fsxPeerWriteFunction.addToRolePolicy(\n  new iam.PolicyStatement({\n    effect: iam.Effect.ALLOW,\n    actions: [\"fsx:DeleteClusterPeer\"]"));
+    for (const action of [
+      "fsx:CreateClusterPeer",
+      "fsx:CreateStorageVirtualMachinePeer",
+      "fsx:TagResource",
+      "secretsmanager:CreateSecret",
+      "secretsmanager:DeleteSecret",
+      "kms:GenerateDataKey",
+    ]) {
+      expect(guarded, action).toContain(`"${action}"`);
+    }
+    // And nothing before the guard.
+    expect(block.slice(0, guard)).not.toContain("addToRolePolicy");
+    expect(backendSource).toContain("const fsxPeerCreateEnabled = fsxPeerAllowedCidrs.length > 0 && fsxPeerKmsKeyArn !== \"\";");
+  });
+  it("allows tagging only for requests that carry ManagedBy=portal, on peer ARNs", () => {
+    const st = statementFor("fsx:TagResource");
+    expect(st).toContain('"aws:RequestTag/ManagedBy": "portal"');
+    expect(st).toContain("fsxPeerClusterPeerArns");
+    expect(st).toContain("fsxPeerSvmPeerArns");
+    expect(st).not.toContain('"*"');
+  });
+  it("allows delete and update only on peers tagged ManagedBy=portal", () => {
+    const cluster = statementFor("fsx:DeleteClusterPeer");
+    expect(actionsOf(cluster)).toEqual(["fsx:DeleteClusterPeer"]);
+    expect(cluster).toContain('"aws:ResourceTag/ManagedBy": "portal"');
+    expect(cluster).toContain("resources: fsxPeerClusterPeerArns");
+    const svm = statementFor("fsx:DeleteStorageVirtualMachinePeer");
+    expect(actionsOf(svm).sort()).toEqual(["fsx:DeleteStorageVirtualMachinePeer", "fsx:UpdateStorageVirtualMachinePeer"]);
+    expect(svm).toContain('"aws:ResourceTag/ManagedBy": "portal"');
+    expect(svm).toContain("resources: fsxPeerSvmPeerArns");
+  });
+  it("scopes create to the file system's own ARNs", () => {
+    const cluster = statementFor("fsx:CreateClusterPeer");
+    expect(cluster).toContain("fsxPeerFileSystemArn");
+    expect(cluster).toContain("fsxPeerClusterPeerArns");
+    expect(cluster).not.toContain('"*"');
+    const svm = statementFor("fsx:CreateStorageVirtualMachinePeer");
+    expect(svm).toContain("fsxStorageVirtualMachineArns(fsxFileSystemId, DEPLOYMENT)");
+    expect(svm).toContain("fsxPeerSvmPeerArns");
+    expect(svm).not.toContain('"*"');
+  });
+  it("reads tags on peer ARNs only, and leaves only the describe actions on the wildcard", () => {
+    const tags = statementFor("fsx:ListTagsForResource");
+    expect(actionsOf(tags)).toEqual(["fsx:ListTagsForResource"]);
+    expect(tags).not.toContain('"*"');
+    const describe = statementFor("fsx:DescribeClusterPeers");
+    expect(actionsOf(describe).sort()).toEqual([
+      "fsx:DescribeClusterPeers",
+      "fsx:DescribeStorageVirtualMachinePeers",
+      "fsx:DescribeStorageVirtualMachines",
+    ]);
+    expect(describe).toContain('resources: ["*"]');
+  });
+  it("runs outside the VPC with no ONTAP credential", () => {
+    const fn = block.slice(0, block.indexOf("const fsxPeerFileSystemArn"));
+    expect(fn).not.toMatch(/vpc|securityGroups|ONTAP_SECRET/i);
+  });
+  it("lets only peering-admin reach it, through its own endpoint, and not storage-admin", () => {
+    const resource = readFileSync(resolve(HERE, "../../amplify/data/resource.ts"), "utf-8");
+    const endpoint = resource.slice(resource.indexOf("fsxPeerMutation: a"));
+    const body = endpoint.slice(0, endpoint.indexOf("\n    ),") + 8);
+    expect(body).toContain('allow.groups(["peering-admin"])');
+    expect(body).not.toContain("storage-admin");
+    expect(body).toContain("FsxPeerWriteLambdaDataSource");
+    expect(body).toContain("fsx-peer-dispatch.js");
+  });
+  it("lets storage-admin and peering-admin list, through the read endpoint", () => {
+    const resource = readFileSync(resolve(HERE, "../../amplify/data/resource.ts"), "utf-8");
+    const endpoint = resource.slice(resource.indexOf("fsxReadQuery: a"));
+    expect(endpoint.slice(0, endpoint.indexOf("\n    ),") + 8)).toContain('allow.groups(["storage-admin", "peering-admin"])');
+  });
+  it("stops synth on a /0 network, an unparseable CIDR or a key alias, and not on unset values", () => {
+    expect(backendSource).toMatch(/if \(fsxPeerIssue\) \{\s+throw new Error/);
+    expect(backendSource).toContain("fsxPeerConfigProblem({");
+  });
+});
+
+describe("Bucket copy failure record", () => {
+  const start = backendSource.indexOf('const bucketCopyStatusTable = new dynamodb.Table');
+  const end = backendSource.indexOf('api.addLambdaDataSource("BucketCopyLambdaDataSource"');
+  const block = backendSource.slice(start, end).replace(/\/\/.*$/gm, "");
+  it("keeps the record for a day only: a time-to-live column and no retained removal policy", () => {
+    expect(block).toContain('timeToLiveAttribute: "ttl"');
+    expect(block).not.toContain("RETAIN");
+  });
+  it("lets the function read and write that one table and nothing else in DynamoDB", () => {
+    expect(block).toContain('actions: ["dynamodb:PutItem", "dynamodb:GetItem"]');
+    expect(block).toContain("resources: [bucketCopyStatusTable.tableArn]");
+    expect(block.match(/dynamodb:[A-Za-z]+/g)).toEqual(["dynamodb:PutItem", "dynamodb:GetItem"]);
+  });
+  it("hands the table name to the function", () => {
+    expect(block).toContain("BUCKET_COPY_STATUS_TABLE: bucketCopyStatusTable.tableName");
   });
 });

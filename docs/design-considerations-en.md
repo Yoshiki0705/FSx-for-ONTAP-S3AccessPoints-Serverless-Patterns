@@ -128,7 +128,7 @@ Satisfies both tenant isolation and time-series access patterns in multi-tenant 
 | < 64 KB | Metadata processing overhead is relatively larger | Batching/aggregation can be advantageous |
 | 64 KB – 1 MB | Typical document / JSON size range | Optimal for most serverless patterns |
 | > 1 MB | Data transfer dominates. Performance gap with Amazon S3 narrows for larger objects | Consider Multipart Upload |
-| 5-50 GB | Exceeds the 5 GB single PutObject limit | Multipart Upload required (ONTAP 9.16.1+) |
+| 5-50 GB | Exceeds the 5 GB single PutObject limit | Multipart Upload required (supported from ONTAP 9.16.1; met by the 9.17.1+ baseline as of 2026-11-14) |
 | > 50 GB | Exceeds the S3 AP object size limit (50 GB) | Split the file, or place it via NFS/SMB |
 
 ### Throughput Design
@@ -213,11 +213,11 @@ FSx for ONTAP S3 AP is "S3 compatible" but NOT "identical to Amazon S3." Conside
 | Feature | S3 AP Support | Alternative | Notes |
 |---------|:------------:|-------------|-------|
 | GetObject / PutObject | ✅ | — | 50 GB object limit (single PutObject 5 GB) |
-| Multipart Upload | ✅ | — | ONTAP 9.16.1+ |
+| Multipart Upload | ✅ | — | Supported from ONTAP 9.16.1 (met by the 9.17.1+ baseline as of 2026-11-14) |
 | ListObjectsV2 | ✅ | — | Prefix / Delimiter / MaxKeys supported |
 | HeadObject | ✅ | — | |
 | DeleteObject | ✅ | — | |
-| CopyObject | ✅ | — | Same AP only |
+| CopyObject | ✅ | — | Server-side copy between buckets and access points, and between access points (including those on different file systems). Measured on 8 MiB objects; larger objects and cross-account copies were outside the measurement. Same Region only. An FSx volume destination is limited to `SSE-FSX` and `FSX_ONTAP` ([What's New](https://aws.amazon.com/about-aws/whats-new/2026/11/s3-access-points-server-side-copy-fsx/), confirmed 2026-11-24) |
 | Versioning | ❌ | ONTAP Snapshot (volume-level) | Version management via Snapshot + FlexClone |
 | Conditional writes (If-None-Match) | ❌ | Application-level locking | Returns 501 Not Implemented |
 | S3 Event Notification | ❌ | EventBridge Scheduler polling | **FPolicy is not a substitute**: operations through the access point raise no notification and are not blocked even by a `mandatory` policy (measured 2026-08-26, ONTAP 9.18.1P3D1). What FPolicy captures is NFS / SMB operations only |
@@ -226,7 +226,7 @@ FSx for ONTAP S3 AP is "S3 compatible" but NOT "identical to Amazon S3." Conside
 | S3 Select | ❌ | Athena + Glue Data Catalog | Process with external analytics engines |
 | Server-Side Encryption (SSE-S3/KMS) | ❌ | NAE / NVE (ONTAP volume encryption) | At-rest via ONTAP layer. In-transit via TLS |
 | Presigned URL | ✅ | — | `Supported` since the 2026-09 correction. Keep expiry short |
-| Cross-AP Copy | ❌ | DataSync / rsync | Cannot copy between different APs |
+| Cross-AP Copy | ✅ | — | Server-side copy between access points with `CopyObject` / `UploadPartCopy` (see the `CopyObject` row above) |
 
 **Reference**: [Accessing data via S3 Access Points (AWS Docs)](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/accessing-data-via-s3-access-points.html)
 
@@ -363,7 +363,7 @@ Items to verify in a PoC for serverless patterns using FSx for ONTAP S3 AP:
 
 - [ ] Confirm dependency on conditional writes (Delta Lake / Iceberg, etc.)
 - [ ] Confirm dependency on S3 Event Notification (need for FPolicy alternative)
-- [ ] Confirm Multipart Upload needs (ONTAP version requirement: 9.16.1+)
+- [ ] Confirm Multipart Upload needs (ONTAP version requirement: 9.16.1+, met by the 9.17.1+ baseline as of 2026-11-14)
 - [ ] Confirm presigned URL expiry is short enough for the requirement
 
 ### Security

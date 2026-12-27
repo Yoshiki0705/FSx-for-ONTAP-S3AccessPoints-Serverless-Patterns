@@ -136,6 +136,58 @@ REASONS: list[tuple[str, str]] = [
         "cross-account `sts:AssumeRole` beside them names `discoveryAccounts` exactly.",
     ),
     (
+        "data/FsxReadFunction",
+        "`fsx:DescribeSnapmirrorRelationships`, `fsx:DescribeSnapshots` and "
+        "`fsx:DescribeVolumes` define no resource type, so they cannot be scoped below `*`. "
+        "The handler sends one filter that keeps the read to the file system (or checks the "
+        "volume's file system first) and unit tests fail without it. "
+        "`fsx:ListTagsForResource` is on `snapshot/*/*`: snapshot ARNs carry the volume ID, "
+        "not the file system ID, and DescribeSnapshots omitted the tags (measured). "
+        "`fsx:DescribeClusterPeers` and `fsx:DescribeStorageVirtualMachinePeers` define no "
+        "resource type either (Service Authorization Reference, read 2026-12-01): the handler "
+        "sends one `file-system-id` filter and drops rows of other file systems, and unit "
+        "tests fail without that. The peer ARNs for ListTagsForResource end in `/*` and `/*/*` "
+        "(the peer IDs), inside the configured file system's ID.",
+    ),
+    (
+        "data/FsxSnapshotWriteFunction",
+        "`fsx:DescribeSnapshots` defines no resource type, so it stays `*`; the handler "
+        "reads with a `file-system-id` filter and a unit test fails without it. The "
+        "snapshot ARN is `snapshot/<volume id>/<snapshot id>` and carries no file system "
+        "ID, so `snapshot/*/*` is the narrowest resource for create, tag and delete: tag "
+        "and delete are bound by `aws:RequestTag/ManagedBy` and `aws:ResourceTag/ManagedBy`, "
+        "and create is bound by the volume resource `volume/<file system id>/*`. The "
+        "AppSync data source's `<function ARN>:*` is the version/alias suffix of the one "
+        "function it invokes.",
+    ),
+    (
+        "data/FsxCloneFunction",
+        "`fsx:DescribeVolumes`, `fsx:DescribeSnapshots` and "
+        "`fsx:DescribeS3AccessPointAttachments` define no resource type, so they stay `*`; "
+        "the handler reads the parent volume and checks its file system, and lists "
+        "attachments by name prefix and by the volume's file system, and unit tests fail "
+        "without those checks. `states:DescribeExecution` is on "
+        "`execution:<configured state machine>:*`: an execution ARN ends with the "
+        "execution name, which cannot be known in advance, and the state machine name before "
+        "it is fixed. `states:StartExecution` names the one configured state machine. The "
+        "AppSync data source's `<function ARN>:*` is the version/alias suffix of the one "
+        "function it invokes.",
+    ),
+    (
+        "data/FsxPeerWriteFunction",
+        "`fsx:DescribeClusterPeers`, `fsx:DescribeStorageVirtualMachinePeers` and "
+        "`fsx:DescribeStorageVirtualMachines` define no resource type, so they stay `*`; "
+        "the handler reads a peer or an SVM by ID and compares its file system, and unit "
+        "tests fail without that. The ARNs ending in `/*` are the peer IDs and the SVM IDs of "
+        "the one configured file system (`cluster-peer/<fs>/*`, `svm-peer/<fs>/*/*`, "
+        "`storage-virtual-machine/<fs>/*`), which cannot be known in advance; delete and "
+        "update are bound by `aws:ResourceTag/ManagedBy` and tagging by "
+        "`aws:RequestTag/ManagedBy`. `secret:fsx-peer-passphrase/*` is the fixed prefix of the "
+        "secrets this function creates, each with a random name of its own; the role has no "
+        "`GetSecretValue`. The AppSync data source's `<function ARN>:*` is the version/alias "
+        "suffix of the one function it invokes.",
+    ),
+    (
         "data/AgentChatLambdaRole",
         "Bedrock model and knowledge-base ARNs, left wildcarded deliberately: the usable "
         "form depends on whether the deployment calls a foundation model, an inference "

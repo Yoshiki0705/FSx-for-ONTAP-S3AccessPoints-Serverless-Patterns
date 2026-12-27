@@ -49,7 +49,18 @@ describe("capabilitiesFromGroups, with the role rules on", () => {
     expect(caps.canWrite).toBe(false);
     expect(caps.canAudit).toBe(false);
     expect(caps.hasNoRole).toBe(true);
+    expect(caps.canSaveUseCases).toBe(false);
     expect(caps.roles).toEqual([]);
+  });
+
+  it("lets every portal role save use cases, a viewer included", async () => {
+    // A use case is the caller's own template and writes nothing to the file system,
+    // so it does not follow `canWrite`. Mirrors USE_CASE_ROLES in data/resource.ts.
+    const { capabilitiesFromGroups } = await withOutputs(ENFORCED);
+    for (const role of ["viewer", "contributor", "storage-admin", "auditor"]) {
+      expect(capabilitiesFromGroups([role]).canSaveUseCases, role).toBe(true);
+    }
+    expect(capabilitiesFromGroups(["viewer"]).canWrite).toBe(false);
   });
 
   it("separates a viewer from an account with no role at all", async () => {
@@ -229,5 +240,28 @@ describe("the role lists match the schema", () => {
 
   it("audit is the roles the schema names", () => {
     expect(schemaRoles("AUDIT_ROLES").sort()).toEqual(["AUDITOR", "STORAGE_ADMIN"]);
+  });
+});
+
+describe("canManagePeers", () => {
+  // `fsxPeerMutation` names `peering-admin` and nothing else. A storage-admin who also
+  // holds the group is the normal case; a storage-admin alone must not see the forms.
+  it("is true only for the peering-admin group, whatever the other roles", async () => {
+    const { capabilitiesFromGroups } = await withOutputs(ENFORCED);
+    expect(capabilitiesFromGroups(["peering-admin"]).canManagePeers).toBe(true);
+    expect(capabilitiesFromGroups(["storage-admin", "peering-admin"]).canManagePeers).toBe(true);
+    expect(capabilitiesFromGroups(["storage-admin"]).canManagePeers).toBe(false);
+    expect(capabilitiesFromGroups(["viewer", "contributor", "auditor"]).canManagePeers).toBe(false);
+    expect(capabilitiesFromGroups([]).canManagePeers).toBe(false);
+  });
+  it("does not change with enforceRoles", async () => {
+    const { capabilitiesFromGroups } = await withOutputs({ ...ENFORCED, enforceRoles: false });
+    expect(capabilitiesFromGroups(["peering-admin"]).canManagePeers).toBe(true);
+    expect(capabilitiesFromGroups(["storage-admin"]).canManagePeers).toBe(false);
+  });
+  it("is declared by the same group name AppSync checks", () => {
+    const schema = readFileSync(SCHEMA, "utf-8");
+    const endpoint = schema.slice(schema.indexOf("fsxPeerMutation: a"));
+    expect(endpoint.slice(0, endpoint.indexOf("\n    ),") + 8)).toContain('allow.groups(["peering-admin"])');
   });
 });

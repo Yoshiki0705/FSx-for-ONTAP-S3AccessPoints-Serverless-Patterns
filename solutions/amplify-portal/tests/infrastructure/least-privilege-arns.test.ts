@@ -20,6 +20,20 @@ import {
   bucketAndObjects,
   glueAnyDatabaseArns,
   dynamoTableArn,
+  fsxFileSystemArn,
+  fsxCloneConfigProblem,
+  fsxFileSystemIdProblem,
+  fsxClusterPeerArns,
+  FSX_PEER_SECRET_PREFIX,
+  fsxPeerArns,
+  fsxPeerConfigProblem,
+  fsxPeerPassphraseSecretArns,
+  fsxSvmPeerArns,
+  stateMachineExecutionArns,
+  fsxSnapmirrorRelationshipArns,
+  fsxSnapshotArns,
+  fsxStorageVirtualMachineArns,
+  fsxVolumeArns,
   glueReadArns,
   ontapSecretArn,
   s3UriBucketArns,
@@ -184,4 +198,150 @@ describe("a bucket and its objects", () => {
     expect(bucket.endsWith("/*")).toBe(false);
     expect(objects).toBe(`${bucket}/*`);
   });
+});
+
+describe("the FSx ARNs the FSx API screens will be scoped to", () => {
+  const FS = "fs-0123456789abcdef0";
+  const P = "arn:aws:fsx:ap-northeast-1:123456789012";
+  it("puts the file system ID in the volume, SVM, SnapMirror and peer ARNs", () => {
+    expect(fsxFileSystemArn(FS, HERE)).toBe(`${P}:file-system/${FS}`);
+    expect(fsxVolumeArns(FS, HERE)).toEqual([`${P}:volume/${FS}/*`]);
+    expect(fsxStorageVirtualMachineArns(FS, HERE)).toEqual([
+      `${P}:storage-virtual-machine/${FS}/*`,
+    ]);
+    expect(fsxSnapmirrorRelationshipArns(FS, HERE)).toEqual([
+      `${P}:snapmirror-relationship/${FS}/*/*`,
+    ]);
+    expect(fsxPeerArns(FS, HERE)).toEqual([
+      `${P}:file-system/${FS}`,
+      `${P}:cluster-peer/${FS}/*`,
+      `${P}:svm-peer/${FS}/*/*`,
+    ]);
+  });
+  it("keys a snapshot ARN by the volume ID, which is the one ARN without the file system ID", () => {
+    const arns = fsxSnapshotArns("fsvol-0123456789abcdef0", HERE);
+    expect(arns).toEqual([`${P}:snapshot/fsvol-0123456789abcdef0/*`]);
+    expect(arns[0]).not.toContain("fs-0123");
+  });
+  it("follows the deployment's partition, Region and account", () => {
+    const other: Deployment = { partition: "aws-us-gov", region: "us-gov-west-1", account: "210987654321" };
+    expect(fsxVolumeArns(FS, other)[0]).toBe(`arn:aws-us-gov:fsx:us-gov-west-1:210987654321:volume/${FS}/*`);
+  });
+});
+describe("the configured file system ID", () => {
+  it("accepts fs- and 8 or more hex digits", () => {
+    expect(fsxFileSystemIdProblem("fs-0123456789abcdef0")).toBeUndefined();
+    expect(fsxFileSystemIdProblem("fs-01234567")).toBeUndefined();
+  });
+  it("treats unset as allowed until a screen needs it", () => {
+    expect(fsxFileSystemIdProblem("")).toBeUndefined();
+    expect(fsxFileSystemIdProblem("  ")).toBeUndefined();
+  });
+  it("rejects a volume ID, a short ID and upper case", () => {
+    for (const bad of ["fsvol-0123456789abcdef0", "fs-0123456", "fs-0123456789ABCDEF0", "0123456789"]) {
+      expect(fsxFileSystemIdProblem(bad)).toContain("is not a file system ID");
+    }
+  });
+});
+
+describe("the executions of the clone Provision state machine", () => {
+  const SM = "arn:aws:states:ap-northeast-1:123456789012:stateMachine:clones-provision";
+  it("derives the execution pattern from the state machine ARN", () => {
+    expect(stateMachineExecutionArns(SM)).toEqual([
+      "arn:aws:states:ap-northeast-1:123456789012:execution:clones-provision:*",
+    ]);
+  });
+  it("keeps the partition, region, account and name of the state machine", () => {
+    const gov = "arn:aws-us-gov:states:us-gov-west-1:210987654321:stateMachine:x_y-z";
+    expect(stateMachineExecutionArns(gov)).toEqual([
+      "arn:aws-us-gov:states:us-gov-west-1:210987654321:execution:x_y-z:*",
+    ]);
+  });
+  it("does not match another state machine whose name starts the same way", () => {
+    const [pattern] = stateMachineExecutionArns(SM);
+    const regex = new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace("*", ".*")}$`);
+    expect(regex.test("arn:aws:states:ap-northeast-1:123456789012:execution:clones-provision:run1")).toBe(true);
+    expect(regex.test("arn:aws:states:ap-northeast-1:123456789012:execution:clones-provision2:run1")).toBe(false);
+  });
+});
+
+describe("the clone screen's configuration", () => {
+  const ok = {
+    stateMachineArn: "arn:aws:states:ap-northeast-1:123456789012:stateMachine:clones-provision",
+    fileSystemUser: "portal-clone",
+    accessPointPrefix: "devclone-",
+  };
+  it("accepts a complete configuration", () => {
+    expect(fsxCloneConfigProblem(ok)).toBeUndefined();
+  });
+  it("accepts an unset state machine, with or without a user", () => {
+    expect(fsxCloneConfigProblem({ ...ok, stateMachineArn: "", fileSystemUser: "" })).toBeUndefined();
+    expect(fsxCloneConfigProblem({ ...ok, stateMachineArn: "" })).toBeUndefined();
+  });
+  it("refuses root, in any case, once the state machine is set", () => {
+    for (const user of ["root", "ROOT", " Root "]) {
+      expect(fsxCloneConfigProblem({ ...ok, fileSystemUser: user })).toContain("must not be");
+    }
+  });
+  it("requires a user once the state machine is set", () => {
+    expect(fsxCloneConfigProblem({ ...ok, fileSystemUser: " " })).toContain("is required");
+  });
+  it("refuses a value that is not a state machine ARN", () => {
+    for (const bad of [
+      "clones-provision",
+      "arn:aws:states:ap-northeast-1:123456789012:execution:clones-provision:x",
+      "arn:aws:states:ap-northeast-1:12345:stateMachine:x",
+      "arn:aws:lambda:ap-northeast-1:123456789012:function:x",
+      "arn:aws:states:ap-northeast-1:123456789012:stateMachine:x:1",
+    ]) {
+      expect(fsxCloneConfigProblem({ ...ok, stateMachineArn: bad })).toContain("not a Step Functions state machine ARN");
+    }
+  });
+  it("refuses a prefix the template would refuse", () => {
+    for (const bad of ["", "-x", "A-", "a", "has_underscore", "x".repeat(22)]) {
+      expect(fsxCloneConfigProblem({ ...ok, accessPointPrefix: bad })).toContain("fsxCloneAccessPointPrefix");
+    }
+    expect(fsxCloneConfigProblem({ ...ok, accessPointPrefix: "x".repeat(21) })).toBeUndefined();
+  });
+});
+
+describe("the peering screen's ARNs and configuration", () => {
+  const FS = "fs-0123456789abcdef0";
+  const P = "arn:aws:fsx:ap-northeast-1:123456789012";
+  it("splits the peer ARNs without changing the combined list", () => {
+    expect(fsxClusterPeerArns(FS, HERE)).toEqual([`${P}:cluster-peer/${FS}/*`]);
+    expect(fsxSvmPeerArns(FS, HERE)).toEqual([`${P}:svm-peer/${FS}/*/*`]);
+    expect(fsxPeerArns(FS, HERE)).toEqual([`${P}:file-system/${FS}`, ...fsxClusterPeerArns(FS, HERE), ...fsxSvmPeerArns(FS, HERE)]);
+  });
+  it("names the passphrase secrets by the fixed prefix and nothing wider", () => {
+    expect(FSX_PEER_SECRET_PREFIX).toBe("fsx-peer-passphrase/");
+    expect(fsxPeerPassphraseSecretArns(HERE)).toEqual([
+      "arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:fsx-peer-passphrase/*",
+    ]);
+  });
+  const KEY = "arn:aws:kms:ap-northeast-1:123456789012:key/00000000-0000-0000-0000-000000000000";
+  it("accepts an unset configuration, so the other screens keep working", () => {
+    expect(fsxPeerConfigProblem({ allowedCidrs: [], passphraseKmsKeyArn: "" })).toBeUndefined();
+    expect(fsxPeerConfigProblem({ allowedCidrs: ["198.51.100.0/24"], passphraseKmsKeyArn: "" })).toBeUndefined();
+  });
+  it("accepts IPv4 and IPv6 ranges and a key ARN", () => {
+    expect(fsxPeerConfigProblem({ allowedCidrs: ["198.51.100.0/24", "2001:db8::/32", "192.0.2.7/32"], passphraseKmsKeyArn: KEY })).toBeUndefined();
+    expect(fsxPeerConfigProblem({ allowedCidrs: [], passphraseKmsKeyArn: "arn:aws:kms:us-east-1:123456789012:key/mrk-0123456789abcdef0123456789abcdef" })).toBeUndefined();
+  });
+  it("refuses a range that allows every address", () => {
+    expect(fsxPeerConfigProblem({ allowedCidrs: ["0.0.0.0/0"], passphraseKmsKeyArn: KEY })).toMatch(/every address/);
+    expect(fsxPeerConfigProblem({ allowedCidrs: ["::/0"], passphraseKmsKeyArn: KEY })).toMatch(/every address/);
+  });
+  it.each(["198.51.100.0", "198.51.100.0/33", "198.51.100.999/24", "not-a-cidr", "198.51.100.0/24/1", "2001:db8::/129", "fe80::1%eth0/64", "198.51.100.0/"])(
+    "refuses %s",
+    (cidr) => {
+      expect(fsxPeerConfigProblem({ allowedCidrs: [cidr], passphraseKmsKeyArn: KEY })).toMatch(/not a CIDR/);
+    }
+  );
+  it.each(["alias/peer", "arn:aws:kms:ap-northeast-1:123456789012:alias/peer", "00000000-0000-0000-0000-000000000000", "arn:aws:kms:ap-northeast-1:123456789012:key/short"])(
+    "refuses the key %s",
+    (key) => {
+      expect(fsxPeerConfigProblem({ allowedCidrs: ["198.51.100.0/24"], passphraseKmsKeyArn: key })).toMatch(/KMS key ARN/);
+    }
+  );
 });

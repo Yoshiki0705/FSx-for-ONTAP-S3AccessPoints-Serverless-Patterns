@@ -41,6 +41,7 @@ AWS 提供了建構模組（S3 API、Cognito、AppSync），但沒有提供整�
 | **Multi-Agent Teams** | 角色指派（Supervisor/Collaborator/Reviewer）團隊精靈 |
 | **KB Smart Routing** | 多租戶存取控制的基於群組的 KB 搜尋範圍篩選 |
 | **Admin Feature Gates** | AI 功能預設停用，從管理面板按功能切換 |
+| **工具** | 對選取檔案翻譯、校對、產生圖表（Mermaid），網頁擷取，產生圖片並儲存到資料夾（預設關閉，在 us-west-2 處理），已儲存的提示範本 |
 
 ## 架構
 
@@ -128,7 +129,7 @@ sequenceDiagram
 
 ---
 
-## 入口 UI — 側邊欄佈局（18 個部分）
+## 入口 UI — 側邊欄佈局（19 個部分）
 
 ![Sidebar Layout](docs/screenshots/portal-sidebar-layout.png)
 *左側邊欄：分組導覽。中央：活動部分內容。右側：AI 助手（檔案選取時）。*
@@ -146,6 +147,7 @@ sequenceDiagram
 | | Job History | 歷史執行記錄（DynamoDB，擁有者範圍） |
 | | Analytics | 基於 Glue Data Catalog 的 Athena SQL |
 | | Agent Directory | 執行、編輯或共用已儲存的代理程式定義 |
+| | 工具 | 對選取檔案進行翻譯、校對、產生圖表，網頁擷取，產生圖片到資料夾（預設關閉），已儲存的使用案例 |
 | **Data Protection** | Snapshots | ONTAP 快照列表 + FlexClone 還原 |
 | | Lock | SnapLock (WORM) + S3 Object Lock 狀態 |
 | | ARP/AI | Autonomous Ransomware Protection 狀態 |
@@ -481,6 +483,16 @@ amplify-fsxns3apamplifyportal-dev2-sandbox-9876543210   ← 開發者 2
 ```
 
 它們共享同一 AWS 帳戶但互不干擾。使用 `npx ampx sandbox --identifier custom-name` 指定明確名稱。
+
+### 12. 確認所設定的存取點仍然存在
+接手現有的沙盒時，`s3ApAlias`（或 `AMPLIFY_PORTAL_S3AP_ALIAS`）指向的 S3 Access Point 可能已經連同磁碟區一起被刪除。部署和 `make portal-preflight` 都不會發現這一點：preflight 比較的是設定與已部署的堆疊，而不是實際存在的存取點。對已刪除存取點的 S3 呼叫會以 `AccessDenied`（"Could not access through this access point"）失敗，看起來像權限問題。在排查權限之前，請先確認該別名是否存在：
+```bash
+# 顯示存取點的名稱和狀態。若沒有任何輸出，表示存取點已不存在
+aws fsx describe-s3-access-point-attachments \
+  --query "S3AccessPointAttachments[?S3AccessPoint.Alias=='<s3ApAlias>'].[Name,Lifecycle]" \
+  --output text
+```
+要用臨時存取點進行確認時，不要修改 `portal-config.ts`，只在那一次部署（`./scripts/sandbox.sh --once`）中設定 `AMPLIFY_PORTAL_S3AP_ALIAS`。確認後不帶該變數再部署一次，讓沙盒恢復原狀。如果部署會使 git 不管理的值（存取點、ONTAP 連線、VPC 等）變為空，部署會被停止。這是刻意設計的保護。
 
 ---
 

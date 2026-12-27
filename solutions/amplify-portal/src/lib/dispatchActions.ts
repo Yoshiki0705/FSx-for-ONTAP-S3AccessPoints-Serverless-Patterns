@@ -1051,11 +1051,16 @@ export interface AgentChatActionParams {
   deleteTeam: {
     teamId: string;
   };
+  /** No parameters. */
+  feedbackConfig: Record<string, never>;
   getAgent: {
     agentId: string;
   };
   /** No parameters. */
   listAgents: Record<string, never>;
+  listFeedback: {
+    date?: string;
+  };
   listSessions: {
     limit?: number;
   };
@@ -1069,6 +1074,14 @@ export interface AgentChatActionParams {
     messages?: Array<{ role: string; content: string; timestamp: number }>;
     sessionId?: string;
     title?: string;
+  };
+  submitFeedback: {
+    comment?: string;
+    modelId?: string;
+    query?: string;
+    rating?: "positive" | "negative";
+    responseId?: string;
+    sourceDocIds?: string[];
   };
   updateAgent: {
     agentId: string;
@@ -1096,6 +1109,121 @@ export interface PlatformDiscoveryActionParams {
   listDataPlatforms: Record<string, never>;
 }
 
+/** Actions of functions/fsx-read, reached by `fsxReadQuery`. */
+export interface FsxReadActionParams {
+  /** No parameters. */
+  listClusterPeers: Record<string, never>;
+  /** No parameters. */
+  listSnapmirrorRelationships: Record<string, never>;
+  listSnapshots: {
+    volumeId?: string;
+  };
+  /** No parameters. */
+  listSvmPeers: Record<string, never>;
+}
+
+/** Actions of functions/fsx-snapshot-write, reached by `fsxSnapshotMutation`. */
+export interface FsxSnapshotWriteActionParams {
+  createSnapshot: {
+    name: string;
+    volumeId: string;
+  };
+  deleteSnapshot: {
+    confirm: boolean;
+    snapshotId: SnapshotId;
+  };
+}
+
+/** Actions of functions/fsx-clone, reached by `fsxCloneMutation`, `fsxCloneQuery`. */
+export interface FsxCloneActionParams {
+  getCloneStatus: {
+    executionArn: string;
+  };
+  /** No parameters. */
+  listClones: Record<string, never>;
+  startClone: {
+    cloneName: string;
+    parentVolumeId: string;
+    requestId?: string;
+    snapshotId?: SnapshotId;
+    ttlHours?: number;
+  };
+}
+
+/** Actions of functions/fsx-peer-write, reached by `fsxPeerMutation`. */
+export interface FsxPeerWriteActionParams {
+  createClusterPeer: {
+    allowedSvmMode: string;
+    peerAddresses: string[];
+    allowedSvmIds?: string[];
+    peerClusterName?: string;
+    requestId?: string;
+  };
+  createSvmPeer: {
+    applications: string[];
+    peerSvmName: string;
+    svmId: string;
+    peerClusterName?: string;
+    requestId?: string;
+  };
+  deleteClusterPeer: {
+    clusterPeerId: string;
+    confirm?: boolean;
+  };
+  deleteSvmPeer: {
+    svmPeerId: string;
+    confirm?: boolean;
+  };
+  updateSvmPeer: {
+    applications: string[];
+    svmPeerId: string;
+  };
+}
+
+/** Actions of functions/bucket-copy, reached by `bucketCopyMutation`. */
+export interface BucketCopyActionParams {
+  copyFromBucket: {
+    copyId?: string;
+    destinationKey?: string;
+    overwrite?: true;
+    sourceKey?: string;
+    targetIndex?: number;
+  };
+  copyStatus: {
+    copyId?: string;
+    destinationKey?: string;
+    direction?: string;
+    expectedSize?: number;
+    overwrite?: true;
+    sourceKey?: string;
+    startedAt?: number;
+    targetIndex?: number;
+  };
+  copyToBucket: {
+    copyId?: string;
+    destinationKey?: string;
+    overwrite?: true;
+    sourceKey?: string;
+    targetIndex?: number;
+  };
+  listBucketObjects: {
+    continuationToken?: string;
+    copyId?: string;
+    destinationKey?: string;
+    overwrite?: true;
+    prefix?: string;
+    sourceKey?: string;
+    targetIndex?: number;
+  };
+  listTargets: {
+    copyId?: string;
+    destinationKey?: string;
+    overwrite?: true;
+    sourceKey?: string;
+    targetIndex?: number;
+  };
+}
+
 /**
  * Which action map each endpoint uses.
  *
@@ -1109,8 +1237,14 @@ export type DispatchParams = {
   agentQuery: AgentChatActionParams;
   arpMutation: DataProtectionActionParams;
   arpQuery: DataProtectionActionParams;
+  bucketCopyMutation: BucketCopyActionParams;
   fileMutation: ListFilesActionParams;
   fileQuery: ListFilesActionParams;
+  fsxCloneMutation: FsxCloneActionParams;
+  fsxCloneQuery: FsxCloneActionParams;
+  fsxPeerMutation: FsxPeerWriteActionParams;
+  fsxReadQuery: FsxReadActionParams;
+  fsxSnapshotMutation: FsxSnapshotWriteActionParams;
   platformQuery: PlatformDiscoveryActionParams;
   protectionMutation: SnapshotsActionParams;
   protectionQuery: SnapshotsActionParams;

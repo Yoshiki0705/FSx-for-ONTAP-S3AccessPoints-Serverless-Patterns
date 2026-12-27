@@ -41,7 +41,7 @@ graph LR
 
 ## 前提条件
 
-- FSx for ONTAP 文件系统（ONTAP 9.12.1 或更高版本）
+- FSx for ONTAP 文件系统（ONTAP 9.17.1 或更高版本、截至 2026-11-14）
 - 2 个 SVM（Origin 用 / Cache 用。可使用同一 SVM，但建议分离）
 - fsxadmin 凭证已存储在 Secrets Manager 中
 - AWS CLI v2 + `fsx` 子命令可用
@@ -96,7 +96,7 @@ cat /mnt/fc_cache/test/sample.txt
 | FlexCache Cache Volume 的 S3 AP 挂载 | 需要 ONTAP 9.18.1 以上。9.17.1 及以下仅 Origin Volume 支持 S3 AP |
 | FlexCache 写入模式 | 支持 write-around（同步，默认）和 write-back（异步，ONTAP 9.15.1+）。非只读 |
 | S3 AP + write-back 同一文件冲突 | S3 AP 写入与 FlexCache write-back 更新同一文件时，Cache 脏数据被丢弃（XLD revoke） |
-| SVM-DR 不支持 | 包含 S3 NAS bucket 的 SVM 无法使用 SVM-DR。仅支持 Volume-level SnapMirror |
+| SVM-DR（仅支持 Volume-level SnapMirror） | FSx for ONTAP 仅支持 Volume-level SnapMirror，不支持 SVM-DR（[AWS 用户指南](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/scheduled-replication.html)）。无论 SVM 是否包含 S3 NAS bucket 均如此 |
 
 ## 清理
 

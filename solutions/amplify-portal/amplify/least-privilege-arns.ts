@@ -35,6 +35,8 @@
  *   `s3:ListAllMyBuckets` is an account-level operation.
  */
 
+import { isIP } from "node:net";
+
 /** The deployment an ARN is built for. Pass the CDK pseudo-parameters. */
 export interface Deployment {
   partition: string;
@@ -73,6 +75,188 @@ export function ontapSecretArn(secretName: string, deployment: Deployment): stri
   return name ? `${prefix}${name}-*` : `${prefix}*`;
 }
 
+/**
+ * Whether a configured file system ID has the shape the FSx API accepts.
+ *
+ * Returns the reason when it does not, and `undefined` when it does or when it is unset.
+ * Whether an unset ID is acceptable is the caller's decision: the read function degrades to
+ * `configured: false`, and the write function in `backend.ts` stops synth.
+ *
+ * @param fileSystemId The configured `fsxFileSystemId`.
+ */
+export function fsxFileSystemIdProblem(fileSystemId: string): string | undefined {
+  const id = fileSystemId.trim();
+  if (!id) return undefined;
+  return /^fs-[0-9a-f]{8,}$/.test(id)
+    ? undefined
+    : `fsxFileSystemId "${id}" is not a file system ID (fs- followed by 8 or more hex digits)`;
+}
+/** The configuration of the S3 Access Points clone screen (screen 3). All three may be empty. */
+export interface FsxCloneConfig {
+  stateMachineArn: string;
+  fileSystemUser: string;
+  accessPointPrefix: string;
+}
+const STATE_MACHINE_ARN = /^arn:aws[a-z-]*:states:[a-z0-9-]+:\d{12}:stateMachine:[A-Za-z0-9_-]+$/;
+/**
+ * Whether the clone screen's configuration has a shape the template and the handler accept.
+ *
+ * An unset state machine ARN is not a problem: the screen then reports "not configured" and
+ * the function's role gets no `states:` permission. Once the ARN is set, the file system user
+ * is required and must not be root, so an access point cannot be created as the superuser by
+ * a configuration oversight. The prefix must match the template's `AccessPointNamePrefix`
+ * pattern, and the template's IAM for access point actions is scoped to it.
+ *
+ * @param config The configured `fsxClone*` values (empty string when unset).
+ * @returns The reason, or `undefined` when the configuration is acceptable.
+ */
+export function fsxCloneConfigProblem(config: FsxCloneConfig): string | undefined {
+  const arn = config.stateMachineArn.trim();
+  const user = config.fileSystemUser.trim();
+  const prefix = config.accessPointPrefix.trim();
+  if (!/^[a-z0-9][a-z0-9-]{1,20}$/.test(prefix)) {
+    return `fsxCloneAccessPointPrefix "${prefix}" must match ^[a-z0-9][a-z0-9-]{1,20}$ (the template's AccessPointNamePrefix)`;
+  }
+  if (!arn) return undefined;
+  if (!STATE_MACHINE_ARN.test(arn)) {
+    return `fsxCloneProvisionStateMachineArn "${arn}" is not a Step Functions state machine ARN`;
+  }
+  if (!user) {
+    return "fsxCloneFileSystemUser is required when fsxCloneProvisionStateMachineArn is set: name the one non-root UNIX user every access point acts as";
+  }
+  if (user.toLowerCase() === "root") {
+    return 'fsxCloneFileSystemUser must not be "root": an access point would read and write as the superuser';
+  }
+  return undefined;
+}
+/**
+ * The executions of one state machine, for `states:DescribeExecution`.
+ *
+ * An execution ARN is the state machine ARN with `stateMachine` replaced by `execution`
+ * and the execution name appended, so the pattern is derived rather than configured twice.
+ * The wildcard is the execution name, which the caller of `startClone` chooses within the
+ * function; the state machine name before it is fixed.
+ *
+ * @param stateMachineArn A validated state machine ARN.
+ */
+export function stateMachineExecutionArns(stateMachineArn: string): string[] {
+  return [`${stateMachineArn.replace(":stateMachine:", ":execution:")}:*`];
+}
+const fsxArnPrefix = (deployment: Deployment): string =>
+  `arn:${deployment.partition}:fsx:${deployment.region}:${deployment.account}`;
+/**
+ * The FSx ARNs an operation on one file system's resources names.
+ *
+ * Shapes are from the Service Authorization Reference for Amazon FSx. Two things the shapes
+ * make easy to get wrong, and the tests pin: the file system ID sits in the `volume`,
+ * `storage-virtual-machine`, `snapmirror-relationship`, `cluster-peer` and `svm-peer`
+ * ARNs but NOT in the `snapshot` ARN, which carries the volume ID instead; and the
+ * `Describe*` actions define no resource type, so they stay `*` and are not produced here.
+ *
+ * @param fileSystemId The configured, validated `fsxFileSystemId`.
+ * @param deployment The deployment's partition, region and account.
+ */
+export function fsxFileSystemArn(fileSystemId: string, deployment: Deployment): string {
+  return `${fsxArnPrefix(deployment)}:file-system/${fileSystemId}`;
+}
+/** Every volume of the file system. */
+export function fsxVolumeArns(fileSystemId: string, deployment: Deployment): string[] {
+  return [`${fsxArnPrefix(deployment)}:volume/${fileSystemId}/*`];
+}
+/**
+ * The snapshots of one volume. Not scoped by file system: the ARN has no place for it, so a
+ * grant over every volume's snapshots needs a tag condition to stay inside the file system.
+ */
+export function fsxSnapshotArns(volumeId: string, deployment: Deployment): string[] {
+  return [`${fsxArnPrefix(deployment)}:snapshot/${volumeId}/*`];
+}
+/** Every SVM of the file system. */
+export function fsxStorageVirtualMachineArns(
+  fileSystemId: string,
+  deployment: Deployment
+): string[] {
+  return [`${fsxArnPrefix(deployment)}:storage-virtual-machine/${fileSystemId}/*`];
+}
+/** SnapMirror relationships whose destination volume is on the file system. */
+export function fsxSnapmirrorRelationshipArns(
+  fileSystemId: string,
+  deployment: Deployment
+): string[] {
+  return [`${fsxArnPrefix(deployment)}:snapmirror-relationship/${fileSystemId}/*/*`];
+}
+/** Cluster peers of the file system. */
+export function fsxClusterPeerArns(fileSystemId: string, deployment: Deployment): string[] {
+  return [`${fsxArnPrefix(deployment)}:cluster-peer/${fileSystemId}/*`];
+}
+/** SVM peers of the file system (the ARN carries the local SVM and the peer ID). */
+export function fsxSvmPeerArns(fileSystemId: string, deployment: Deployment): string[] {
+  return [`${fsxArnPrefix(deployment)}:svm-peer/${fileSystemId}/*/*`];
+}
+/** Cluster peers and SVM peers of the file system, with the file system's own ARN. */
+export function fsxPeerArns(fileSystemId: string, deployment: Deployment): string[] {
+  return [
+    fsxFileSystemArn(fileSystemId, deployment),
+    ...fsxClusterPeerArns(fileSystemId, deployment),
+    ...fsxSvmPeerArns(fileSystemId, deployment),
+  ];
+}
+/** The prefix every passphrase secret the portal creates starts with. Mirrored in `functions/fsx-peer-write`. */
+export const FSX_PEER_SECRET_PREFIX = "fsx-peer-passphrase/";
+/**
+ * The passphrase secrets the portal may create and delete: the fixed name prefix and nothing else.
+ *
+ * Secrets Manager appends six characters to the name, but the portal's names end in a
+ * random part of their own, so the wildcard after the prefix covers both.
+ */
+export function fsxPeerPassphraseSecretArns(deployment: Deployment): string[] {
+  const { partition, region, account } = deployment;
+  return [`arn:${partition}:secretsmanager:${region}:${account}:secret:${FSX_PEER_SECRET_PREFIX}*`];
+}
+/** The configuration of the peering screen (screen 4). Both may be empty. */
+export interface FsxPeerConfig {
+  allowedCidrs: string[];
+  passphraseKmsKeyArn: string;
+}
+const KMS_KEY_ARN =
+  /^arn:aws[a-z-]*:kms:[a-z0-9-]+:\d{12}:key\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})$/;
+/**
+ * Whether the peering screen's configuration has a shape the handler accepts.
+ *
+ * Unset is not a problem: with an empty allow list or no key the screen reports "not
+ * configured", the function refuses every create, and the role gets no create permission, so
+ * the other FSx screens keep working. What is refused is a value that would widen the
+ * allow list or point at the wrong kind of key: a `/0` network, a CIDR that does not parse,
+ * or a key given as an alias or an ID (an IAM `Resource` cannot name an alias).
+ *
+ * @param config The configured `fsxPeer*` values.
+ * @returns The reason, or `undefined` when the configuration is acceptable.
+ */
+export function fsxPeerConfigProblem(config: FsxPeerConfig): string | undefined {
+  for (const raw of config.allowedCidrs) {
+    const cidr = raw.trim();
+    const [address, length, ...rest] = cidr.split("/");
+    const family = isIP(address ?? "");
+    const max = family === 4 ? 32 : 128;
+    const bits = Number(length);
+    if (
+      family === 0 ||
+      rest.length > 0 ||
+      !/^\d{1,3}$/.test(length ?? "") ||
+      bits > max ||
+      (address ?? "").includes("%")
+    ) {
+      return `fsxPeerAllowedCidrs entry "${cidr}" is not a CIDR such as 198.51.100.0/24`;
+    }
+    if (bits === 0) {
+      return `fsxPeerAllowedCidrs entry "${cidr}" allows every address; name the peer cluster's intercluster LIF range`;
+    }
+  }
+  const key = config.passphraseKmsKeyArn.trim();
+  if (key && !KMS_KEY_ARN.test(key)) {
+    return `fsxPeerPassphraseKmsKeyArn "${key}" is not a KMS key ARN (arn:aws:kms:<region>:<account>:key/<id>); an alias cannot be used`;
+  }
+  return undefined;
+}
 /**
  * The Athena workgroup this deployment queries through.
  *
@@ -201,4 +385,87 @@ export function s3UriBucketArns(
  */
 export function bucketAndObjects(bucketArn: string): string[] {
   return [bucketArn, `${bucketArn}/*`];
+}
+
+/** One bucket the file portal may copy to and from (screen 5). */
+export interface BucketCopyTarget {
+  bucket: string;
+  /** Key prefix the copy is confined to. Empty or absent: the whole bucket. */
+  prefix?: string;
+  label: string;
+}
+
+/** Most targets the function's policy lists. Each adds object and bucket ARNs to one policy. */
+export const MAX_BUCKET_COPY_TARGETS = 10;
+
+const BUCKET_NAME = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/;
+
+/** A configured prefix as the function uses it: no leading slash, one trailing slash, or empty. */
+export function normalizeBucketCopyPrefix(prefix: string | undefined): string {
+  const cleaned = (prefix ?? "").trim().replace(/^\/+/, "");
+  return cleaned === "" ? "" : `${cleaned.replace(/\/+$/, "")}/`;
+}
+
+/**
+ * Whether the configured copy targets have a shape the policy and the handler accept.
+ *
+ * Refused here rather than discovered at deploy: a `*` or `?` in a prefix would be read by IAM
+ * as a wildcard and widen the grant, and a `..` segment or an empty segment names no object the
+ * handler would accept.
+ *
+ * @param targets The configured `bucketCopyTargets`.
+ * @returns The reason, or `undefined` when the list is acceptable (an empty list is).
+ */
+export function bucketCopyTargetsProblem(targets: BucketCopyTarget[]): string | undefined {
+  if (targets.length > MAX_BUCKET_COPY_TARGETS) {
+    return `bucketCopyTargets has ${targets.length} entries; at most ${MAX_BUCKET_COPY_TARGETS} are allowed`;
+  }
+  const seen = new Set<string>();
+  for (const [index, target] of targets.entries()) {
+    const where = `bucketCopyTargets[${index}]`;
+    if (!BUCKET_NAME.test(target.bucket ?? "")) {
+      return `${where}.bucket "${target.bucket}" is not a bucket name (3-63 lowercase letters, digits, dots, hyphens)`;
+    }
+    if (!(target.label ?? "").trim() || target.label.length > 40) {
+      return `${where}.label must be 1-40 characters`;
+    }
+    const prefix = normalizeBucketCopyPrefix(target.prefix);
+    if (/[*?]/.test(prefix) || prefix.includes("//") || prefix.split("/").includes("..") || prefix.length > 512) {
+      return `${where}.prefix "${target.prefix}" must not contain * or ?, an empty segment or "..", and is at most 512 characters`;
+    }
+    const identity = `${target.bucket}/${prefix}`;
+    if (seen.has(identity)) return `${where} repeats ${identity}`;
+    seen.add(identity);
+  }
+  return undefined;
+}
+
+/** What the copy function's role may touch in one configured bucket. */
+export interface BucketCopyGrant {
+  bucketArn: string;
+  /** Objects: `bucketAndObjects`' object entry for a whole bucket, `<bucket>/<prefix>*` otherwise. */
+  objectArn: string;
+  /** `<prefix>*` for the `s3:prefix` condition, or `undefined` for a whole bucket. */
+  listPrefix?: string;
+}
+
+/**
+ * The ARNs the bucket side of the copy function needs, one grant per configured target.
+ *
+ * A target without a prefix covers `bucketAndObjects`. A target with one gets the bucket ARN
+ * (for the existence check) and only the objects under the prefix, so the role cannot read or
+ * write the rest of the bucket. One grant per target, so a whole-bucket target does not widen
+ * the condition of another bucket's prefixed target.
+ *
+ * @param targets The configured, already validated, `bucketCopyTargets`.
+ * @param partition The deployment's partition.
+ */
+export function bucketCopyGrants(targets: BucketCopyTarget[], partition: string): BucketCopyGrant[] {
+  return targets.map((target) => {
+    const bucketArn = `arn:${partition}:s3:::${target.bucket}`;
+    const prefix = normalizeBucketCopyPrefix(target.prefix);
+    return prefix === ""
+      ? { bucketArn, objectArn: bucketAndObjects(bucketArn)[1] }
+      : { bucketArn, objectArn: `${bucketArn}/${prefix}*`, listPrefix: `${prefix}*` };
+  });
 }

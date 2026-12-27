@@ -41,6 +41,7 @@ Voir aussi : [Guide de sélection d'UI du portail de fichiers (Amplify / Nextclo
 | **Multi-Agent Teams** | Assistant d'équipe avec attribution de rôles (Supervisor/Collaborator/Reviewer) |
 | **KB Smart Routing** | Filtrage de portée de recherche KB basé sur les groupes pour le contrôle d'accès multi-tenant |
 | **Admin Feature Gates** | Fonctionnalités AI désactivées par défaut, basculées par fonctionnalité depuis le panneau admin |
+| **Outils** | Traduction, relecture et diagramme (Mermaid) du fichier sélectionné, extraction web, génération d'image enregistrée dans le dossier (désactivée par défaut ; traitée dans us-west-2), modèles de prompt enregistrés |
 
 ## Architecture
 
@@ -128,7 +129,7 @@ sequenceDiagram
 
 ---
 
-## Interface du portail — Disposition de la barre latérale (18 sections)
+## Interface du portail — Disposition de la barre latérale (19 sections)
 
 ![Sidebar Layout](docs/screenshots/portal-sidebar-layout.png)
 *Barre latérale gauche : navigation groupée. Centre : contenu de la section active. Droite : assistant AI (lors de la sélection de fichier).*
@@ -146,6 +147,7 @@ sequenceDiagram
 | | Job History | Exécutions passées (DynamoDB, portée propriétaire) |
 | | Analytics | SQL Athena sur Glue Data Catalog |
 | | Agent Directory | Exécuter, modifier ou partager une définition d'agent enregistrée |
+| | Outils | Traduire, relire et mettre en diagramme un fichier, extraire une page web, générer une image dans un dossier (désactivé par défaut), cas d'usage enregistrés |
 | **Data Protection** | Snapshots | Liste des snapshots ONTAP + restauration FlexClone |
 | | Lock | SnapLock (WORM) + statut S3 Object Lock |
 | | ARP/AI | Statut Autonomous Ransomware Protection |
@@ -481,6 +483,16 @@ amplify-fsxns3apamplifyportal-dev2-sandbox-9876543210   ← développeur 2
 ```
 
 Ils partagent le même compte AWS mais n'interfèrent pas. Utilisez `npx ampx sandbox --identifier nom-personnalisé` pour un nommage explicite.
+
+### 12. Vérifier que le point d'accès configuré existe encore
+Lorsque vous reprenez un sandbox existant, le S3 Access Point désigné par `s3ApAlias` (ou `AMPLIFY_PORTAL_S3AP_ALIAS`) peut déjà avoir été supprimé avec son volume. Ni le déploiement ni `make portal-preflight` ne s'en aperçoivent : preflight compare la configuration à la pile déployée, pas aux points d'accès qui existent. Les appels S3 vers un point d'accès supprimé échouent avec `AccessDenied` ("Could not access through this access point"), ce qui ressemble à un problème de droits. Vérifiez que l'alias existe avant d'enquêter sur les droits :
+```bash
+# Affiche le nom et l'état du point d'accès. Aucune sortie = le point d'accès n'existe plus.
+aws fsx describe-s3-access-point-attachments \
+  --query "S3AccessPointAttachments[?S3AccessPoint.Alias=='<s3ApAlias>'].[Name,Lifecycle]" \
+  --output text
+```
+Pour vérifier avec un point d'accès jetable, définissez `AMPLIFY_PORTAL_S3AP_ALIAS` pour ce seul déploiement (`./scripts/sandbox.sh --once`) au lieu de modifier `portal-config.ts`, puis redéployez sans cette variable pour remettre le sandbox en état. Le déploiement s'arrête si des valeurs que git ne suit pas (point d'accès, connexion ONTAP, VPC, etc.) deviennent vides ; cette protection est voulue.
 
 ---
 

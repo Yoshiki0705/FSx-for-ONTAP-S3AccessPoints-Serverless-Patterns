@@ -117,7 +117,7 @@ aws s3api get-object \
 | 限制 | 詳情 |
 |------|------|
 | 僅 SnapMirror Asynchronous | S3 NAS bucket 卷不支援 Synchronous 模式 |
-| 不支援 SVM-DR | 包含 S3 NAS bucket 的 SVM 會阻止 SVM-DR。僅支援卷級 SnapMirror |
+| SVM-DR（僅支援卷級 SnapMirror） | FSx for ONTAP 僅支援卷級 SnapMirror，不支援 SVM-DR（[AWS 使用者指南](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/scheduled-replication.html)）。無論 SVM 是否包含 S3 NAS bucket 均如此 |
 | DP 卷 FSx API 傳播 | SM-VAL-009: 透過 ONTAP REST API 建立的卷需 ~30 分鐘傳播至 FSx 控制平面。如需即時附加 S3 AP，使用 `aws fsx create-volume` |
 | S3 AP 不隨複寫傳輸 | SM-002: S3 AP 是 AWS 層資源。目標需建立新 AP |
 | 用戶端應用程式更新 | 新 AP 具有不同的 ARN/alias。應用程式必須切換端點 |

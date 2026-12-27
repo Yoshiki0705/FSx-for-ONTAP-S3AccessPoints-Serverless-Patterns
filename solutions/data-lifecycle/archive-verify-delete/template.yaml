@@ -1,0 +1,2369 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >-
+  data-lifecycle: archive-verify-delete. Moves rarely accessed files from an Amazon FSx for
+  NetApp ONTAP volume to S3 Glacier storage classes using S3 API calls only. Each file is
+  copied, verified against a checksum computed from the source, approved by a person, and
+  only then deleted from the S3 Access Point. A DynamoDB ledger records every step so
+  files can be found and restored. S3 Object Lock, Vault Lock and SnapLock are not used.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: {default: "1. Required: the Access Point to archive from and who is notified"}
+        Parameters: [AccessPointAlias, AccessPointArn, ArchiveBucketName, NotificationEmail]
+      - Label: {default: "2. Archive bucket and second copy (defaults are usable)"}
+        Parameters: [ArchivePrefix, EnableArchiveVersioning, ArchiveBucketKmsKeyArn, SecondCopyBucketName]
+      - Label: {default: "3. Which files are selected (defaults are usable; review the exclusions)"}
+        Parameters: [MinFileSizeBytes, ExcludePatterns, ExcludePrefixes, LargeFileThresholdBytes]
+      - Label: {default: "4. Approval and separation of duties (defaults are usable)"}
+        Parameters: [RequireSeparateApprover, ApprovalSigning, AuditPrincipalArn, ApprovalTimeoutHours, ApprovalValidityHours, ApprovalAlarmHours]
+      - Label: {default: "5. Parallelism and restore waiting (defaults are usable)"}
+        Parameters: [MapConcurrency, RestorePollMinutes, RestoreMaxWaitHours]
+      - Label: {default: "6. Logs and data classification (defaults are usable)"}
+        Parameters: [DataClassification, LogRetentionInDays, StateMachineLogLevel]
+      - Label: {default: "7. Optional: ingest direction (S3 bucket to volume)"}
+        Parameters: [IngestSourceBucketName]
+      - Label: {default: "8. Optional: network shared by the ONTAP REST function and the Fargate task"}
+        Parameters: [VpcId, SubnetIds]
+      - Label: {default: "9. Optional: ONTAP REST API (selection=ATIME and file attributes)"}
+        Parameters: [OntapSecretArn, OntapManagementIp, VolumeUuid, OntapPathPrefix, OntapVerifySsl]
+      - Label: {default: "10. Optional: Fargate for files above LargeFileThresholdBytes"}
+        Parameters: [FargateImageUri, FargateAssignPublicIp, FargateCpu, FargateMemory, FargateTimeoutSeconds]
+    ParameterLabels:
+      AccessPointAlias: {default: "(Required) FSx for ONTAP S3 Access Point alias"}
+      AccessPointArn: {default: "(Required) ARN of the same S3 Access Point"}
+      ArchiveBucketName: {default: "(Required) Name of the new archive bucket"}
+      NotificationEmail: {default: "(Required) Email address for approval requests and run summaries"}
+      SecondCopyBucketName: {default: "(Optional) Existing bucket for a second copy"}
+      ArchiveBucketKmsKeyArn: {default: "(Optional) KMS key ARN for the archive bucket"}
+      AuditPrincipalArn: {default: "(Optional) IAM role or user that may verify approval signatures"}
+      IngestSourceBucketName: {default: "(Optional) Source bucket for the ingest direction"}
+      VpcId: {default: "(Optional) VPC of the ONTAP REST function and the Fargate task"}
+      SubnetIds: {default: "(Optional) Subnets of the ONTAP REST function and the Fargate task"}
+      OntapSecretArn: {default: "(Optional; set with OntapManagementIp and VolumeUuid) Secret with the ONTAP user name and password"}
+      OntapManagementIp: {default: "(Optional; set with OntapSecretArn and VolumeUuid) Management endpoint address"}
+      VolumeUuid: {default: "(Optional; set with OntapSecretArn and OntapManagementIp) ONTAP volume UUID"}
+      FargateImageUri: {default: "(Optional) Image for the Fargate task"}
+
+# =====================================================================
+# Parameters
+# =====================================================================
+Parameters:
+  AccessPointAlias:
+    Type: String
+    ConstraintDescription: >-
+      Must be the alias of an FSx for ONTAP S3 Access Point: lowercase letters, digits and hyphens,
+      ending in -ext-s3alias (<name>-<random>-ext-s3alias).
+    Description: Alias of the FSx for ONTAP S3 Access Point (the volume to archive from)
+    AllowedPattern: "^[a-z0-9-]+-ext-s3alias$"
+  AccessPointArn:
+    Type: String
+    ConstraintDescription: >-
+      Must be the ARN of the same S3 Access Point, in the form
+      arn:aws:s3:<region>:<12-digit account id>:accesspoint/<name>.
+    Description: >-
+      ARN of the same S3 Access Point (arn:aws:s3:<region>:<account>:accesspoint/<name>).
+      Both forms are needed in IAM; an alias-only policy passes validation and is denied at runtime.
+    AllowedPattern: "^arn:aws[a-z-]*:s3:[a-z0-9-]+:[0-9]{12}:accesspoint/[a-z0-9-]+$"
+  ArchiveBucketName:
+    Type: String
+    ConstraintDescription: >-
+      3 to 63 characters: lowercase letters, digits, dots and hyphens, starting and ending with a letter or digit.
+      The stack creates this bucket, so the name must not exist yet.
+    Description: Name of the archive bucket this stack creates (same Region as the Access Point)
+    AllowedPattern: "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+  ArchiveBucketKmsKeyArn:
+    Type: String
+    AllowedPattern: '^$|^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/(mrk-[0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$'
+    ConstraintDescription: >-
+      Empty, or the ARN of a KMS key (key/<id>), not an alias ARN. IAM statements in this template
+      name the key by ARN.
+    Default: ""
+    Description: Optional KMS key ARN for the archive bucket. Empty uses SSE-S3.
+  EnableArchiveVersioning:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Versioning on the archive bucket. This is not Object Lock; no retention is set.
+  ArchivePrefix:
+    Type: String
+    AllowedPattern: '^([A-Za-z0-9_-][A-Za-z0-9._-]*/)+$'
+    ConstraintDescription: >-
+      One or more path segments, each ending with a slash (for example data/ or archive/2026/). A segment uses
+      letters, digits, ".", "_" and "-" and does not start with ".". It cannot be empty: IAM grants access to
+      <prefix>*, and an empty prefix would cover the whole bucket. "*", "?" and "$" are not allowed because
+      IAM reads them as wildcards or policy variables.
+    Default: "data/"
+    Description: >-
+      Key prefix under which archived files are stored in the archive bucket. An update is rejected when the
+      current value no longer matches the pattern, for example a prefix without a trailing slash, one with a
+      space or a non-ASCII character, or one that contains "*", "?" or "$".
+  SecondCopyBucketName:
+    Type: String
+    AllowedPattern: '^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$'
+    ConstraintDescription: Empty, or the name of an existing bucket in the same Region (3 to 63 characters).
+    Default: ""
+    Description: >-
+      Optional existing bucket in the same Region for a second copy, written from the Access Point
+      and verified the same way. A different Region is not supported by this pattern. It must be a different
+      bucket from ArchiveBucketName (the Rules section checks it). This template grants KMS permissions only
+      for ArchiveBucketKmsKeyArn, so the bucket's default encryption is SSE-S3 or that same key.
+  NotificationEmail:
+    Type: String
+    MaxLength: 254
+    AllowedPattern: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+    ConstraintDescription: Must be one email address. Confirm the SNS subscription after the deploy.
+    Description: >-
+      One address that receives approval requests and run summaries. Use a distribution list, or add
+      subscriptions to the notification topic after the deploy (output NotificationTopicArn).
+  LogRetentionInDays:
+    Type: Number
+    Description: Retention, in days, of every CloudWatch Logs log group this stack creates.
+    ConstraintDescription: Must be one of the retention periods that Amazon CloudWatch Logs accepts.
+    Default: 90
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653]
+  ApprovalTimeoutHours:
+    Type: Number
+    ConstraintDescription: Whole hours from 1 to 720.
+    Default: 72
+    MinValue: 1
+    MaxValue: 720
+    Description: How long an execution waits for a person to approve or reject
+  ApprovalValidityHours:
+    Type: Number
+    ConstraintDescription: Whole hours from 1 to 720.
+    Default: 24
+    MinValue: 1
+    MaxValue: 720
+    Description: >-
+      How long after an approval the delete step still accepts it. The delete step also requires that the
+      approval was recorded by the same execution. A longer window leaves approved files exposed for longer
+      if an execution is stopped after the approval; a window shorter than the delete of the whole list
+      leaves files undeleted (reconcile returns them to VERIFIED). For the ingest direction the window
+      also has to cover the wait for the S3 Glacier restore, because the approval is checked again when the
+      restore finishes: a file whose restore takes longer than this value is not copied (outcome
+      NOT_APPROVED, reason APPROVAL_EXPIRED, listed under approvalExpired in the result). The Bulk tier of
+      S3 Glacier Deep Archive typically finishes within 48 hours (Standard typically within 12 hours; AWS
+      documentation, checked 2026-12-08, typical times and not an upper bound) and the ingest tier defaults
+      to Bulk, so the default of 24 is too short for Deep Archive objects restored with Bulk. Set this value
+      above 48 or start the ingest with tier Standard. The value is shared with the archive delete, so
+      raising it also keeps an approved item valid for longer.
+  LargeFileThresholdBytes:
+    Type: Number
+    ConstraintDescription: Bytes, from 1048576 (1 MiB) to 5368709120 (5 GiB, the single-request CopyObject limit).
+    Default: 5368709120
+    MinValue: 1048576
+    MaxValue: 5368709120
+    Description: >-
+      Files above this size are hashed and copied by a Fargate task (multipart copy). Lambda hashes
+      the rest. 5 GiB is the single-request CopyObject limit. Lambda's 15 minute limit may require a
+      lower value; the time to read a file through the Access Point is not measured here.
+  MapConcurrency:
+    Type: Number
+    ConstraintDescription: Whole number from 1 to 1000.
+    Default: 1
+    MinValue: 1
+    MaxValue: 1000
+    Description: >-
+      Files processed in parallel, for the archive and the restore. Every file is read twice from the
+      volume (the hash, then the server-side copy). One read stream of a large file ran at about
+      76 MB/s in one measurement (5.3 GB in 69.8 s, Lambda through the Access Point), which is about
+      60% of a 128 MBps file system. Two streams would be 152 MB/s, above that capacity, and the same
+      volume serves your users, so the default is 1. Parallel reads were not measured. Raise it only
+      after watching the file system's DataReadBytes and client latency during a run. The Distributed
+      Map accepts up to 1000.
+  MinFileSizeBytes:
+    Type: Number
+    Default: 131072
+    MinValue: 0
+    Description: >-
+      Files smaller than this are left out. 131072 (128 KiB) because S3 Standard-IA, One Zone-IA and
+      Glacier Instant Retrieval bill at least 128 KB per object, and Glacier Flexible Retrieval and Deep
+      Archive add 40 KB of metadata per object (Amazon S3 User Guide, "Comparing the Amazon S3 storage
+      classes"). A start input can lower it with minSizeBytes.
+  ExcludePatterns:
+    Type: CommaDelimitedList
+    Default: "*.vmdk,*.vhd,*.vhdx,*.vdi,*.qcow2,*.mdf,*.ndf,*.ldf,*.ibd,*.dbf,_delta_log/*,*/_delta_log/*,.hoodie/*,*/.hoodie/*,metadata/*,*/metadata/*"
+    Description: >-
+      Shell-glob patterns matched, case-sensitively, against the whole key. Always applied; a start input can
+      add patterns but not remove these. A value given for this parameter REPLACES the default list; it does
+      not add to it. To keep the default protection and add your own pattern, write the whole default list
+      followed by yours, or pass excludePatterns in the start input (which only adds). The default is a
+      starting point, not a complete list: VM disk
+      images (vmdk, vhd, vhdx, vdi, qcow2), database data and log files (SQL Server mdf, ndf, ldf; MySQL
+      InnoDB ibd; Oracle dbf), and the metadata directories of table formats (Delta _delta_log, Hudi .hoodie,
+      Iceberg metadata). The pattern moves files one by one and knows nothing about the VM, the database or
+      the table that holds them open. A directory named metadata that is not an Iceberg table is excluded
+      as well. Add your own, for example "*.parquet" for table data files. Set the parameter to an empty
+      value only if nothing of this kind is on the volume: an empty value removes every default pattern.
+  ExcludePrefixes:
+    Type: CommaDelimitedList
+    Default: ""
+    Description: >-
+      Key prefixes that are never selected (for example a legal-hold folder). Always applied; a start
+      input can add prefixes but not remove these.
+  RequireSeparateApprover:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      true: a run with dryRun=false needs requestedBy (the principal that starts it) in the start input,
+      and an approval whose approver is the same principal is refused. Both values are declared by the
+      callers; CloudTrail has the real ones. false removes the check.
+  ApprovalSigning:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      true: the approval step signs each accepted approval with a KMS key (ECC_NIST_P256, ECDSA_SHA_256),
+      stores manifests/<runId>-approval-signed.json, chains it to the previous signature, and the delete
+      step verifies it before every delete. The ledger and the manifests are plain data; a changed approver,
+      checksum or approval time then fails the check and nothing is deleted. false: no key is created and
+      the approval and delete steps behave as before. Cost: one asymmetric KMS key plus Sign and Verify
+      requests; see the README.
+  AuditPrincipalArn:
+    Type: String
+    AllowedPattern: '^$|^arn:aws[a-z-]*:iam::[0-9]{12}:(role|user)/[A-Za-z0-9+=,.@_/-]+$'
+    ConstraintDescription: Empty, or the ARN of an IAM role or user (not an assumed-role session ARN).
+    Default: ""
+    Description: >-
+      Optional IAM role or user ARN that may call kms:Verify and kms:GetPublicKey on the signing key, for
+      tools/verify_approval_chain.py. Empty: only the delete function's role can. Ignored when
+      ApprovalSigning is false. Never gets kms:Sign. An update is rejected when the current value is the
+      account root, an assumed-role session ARN, or any ARN that is not a role or user.
+  FargateTimeoutSeconds:
+    Type: Number
+    ConstraintDescription: Seconds, from 300 to 86400.
+    Default: 7200
+    MinValue: 300
+    MaxValue: 86400
+    Description: Longest a Fargate task (hash and copy, or restore and verify, of one large file) may run
+  DataClassification:
+    Type: String
+    Default: RESTRICTED
+    AllowedValues: [INTERNAL, RESTRICTED, HIGHLY_RESTRICTED, CUI, CONFIDENTIAL]
+    Description: >-
+      Label written to manifests, results and the approval record (data_classification, see
+      shared/data_classification.py). The ledger and manifests hold file paths, and a path can contain a
+      person's name or a case identifier, so the default is RESTRICTED. Use the classification of the
+      data itself when it is stricter.
+  StateMachineLogLevel:
+    Type: String
+    Default: ERROR
+    AllowedValues: [ALL, ERROR, FATAL, "OFF"]
+    Description: Step Functions execution logging. Execution data (which holds file keys) is not logged.
+  ApprovalAlarmHours:
+    Type: Number
+    MaxValue: 720
+    ConstraintDescription: Whole hours from 1 to 720.
+    Default: 24
+    MinValue: 1
+    Description: >-
+      An approval request that has waited longer than this raises an alarm. Set it below ApprovalTimeoutHours:
+      the wait cannot exceed the timeout, so a larger value never raises the alarm. The watchdog measures every
+      15 minutes.
+  RestorePollMinutes:
+    Type: Number
+    ConstraintDescription: Whole minutes from 1 to 720.
+    Default: 30
+    MinValue: 1
+    MaxValue: 720
+    Description: How often a restore execution checks whether the restore request has completed
+  RestoreMaxWaitHours:
+    Type: Number
+    ConstraintDescription: Whole hours from 1 to 168.
+    Default: 72
+    MinValue: 1
+    MaxValue: 168
+    Description: A restore that has not completed after this long is reported as RESTORE_TIMEOUT
+  IngestSourceBucketName:
+    Type: String
+    ConstraintDescription: Empty (do not deploy ingest), or the name of one existing general purpose bucket in the same Region.
+    Default: ""
+    AllowedPattern: "^$|^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+    Description: >-
+      Optional. The one general purpose bucket the ingest state machine may read from. Empty (the default) does not
+      deploy the ingest direction. The roles are limited to this bucket; an SSE-KMS source bucket also needs
+      kms:Decrypt for these roles, which this template does not add.
+  # --- Optional: ONTAP REST API (selection=ATIME, attribute capture) ---
+  VpcId:
+    Type: String
+    AllowedPattern: '^$|^vpc-[0-9a-f]{8,}$'
+    ConstraintDescription: Empty, or a VPC ID (vpc-...).
+    Default: ""
+    Description: >-
+      VPC for the ONTAP REST function and the Fargate task. Empty disables both. The Access Point is
+      Internet-origin, so the Fargate subnets need a NAT gateway or a public IP.
+  SubnetIds:
+    Type: CommaDelimitedList
+    AllowedPattern: '^$|^subnet-[0-9a-f]{8,}$'
+    ConstraintDescription: Empty, or a comma-separated list of subnet IDs (subnet-...) in VpcId.
+    Default: ""
+    Description: >-
+      Subnets in VpcId, shared by the ONTAP REST function (a Lambda function) and the Fargate task. A Lambda
+      function connected to a public subnet gets no Internet access (AWS Lambda Developer Guide, "Enable internet
+      access for VPC-connected Lambda functions"), so the ONTAP REST function needs a route to Secrets Manager and
+      S3 through a NAT gateway or VPC endpoints. With FargateAssignPublicIp DISABLED, subnets that route
+      through a NAT gateway serve both.
+  OntapSecretArn:
+    Type: String
+    AllowedPattern: '^$|^arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+$'
+    ConstraintDescription: >-
+      Empty, or the full ARN of a Secrets Manager secret (including the random suffix) whose value is JSON with
+      username and password keys.
+    Default: ""
+    Description: >-
+      Full ARN (with the random suffix) of a Secrets Manager secret whose value is JSON with "username" and
+      "password" keys, for the ONTAP REST API. Set it together with OntapManagementIp and VolumeUuid.
+  OntapManagementIp:
+    Type: String
+    AllowedPattern: '^$|^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'
+    ConstraintDescription: Empty, or the IPv4 address or DNS name of the file system management endpoint.
+    Default: ""
+    Description: >-
+      IPv4 address or DNS name of the file system management endpoint (not an SVM endpoint). Set it together
+      with OntapSecretArn and VolumeUuid. The security group of the file system must allow TCP 443 from the
+      security group in output OntapRestSecurityGroupId.
+  VolumeUuid:
+    Type: String
+    AllowedPattern: '^$|^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+    ConstraintDescription: Empty, or the ONTAP volume UUID (8-4-4-4-12 hexadecimal digits), not the fsvol- ID.
+    Default: ""
+    Description: >-
+      ONTAP UUID of the volume behind the Access Point (8-4-4-4-12 hexadecimal digits, not the fsvol- ID). Set it
+      together with OntapSecretArn and OntapManagementIp.
+  OntapVerifySsl:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Verify the TLS certificate of the ONTAP management endpoint. The certificate that FSx for ONTAP
+      presents is not signed by a public CA, so verification fails unless it is set to "false" (the
+      default here). With "false" the function sends the ONTAP credentials over a connection whose
+      peer is not authenticated; the path is inside the VPC. This template has no parameter that supplies a
+      CA certificate for the function to trust.
+  OntapPathPrefix:
+    Type: String
+    Default: ""
+    Description: Path inside the volume that the Access Point root corresponds to (empty for the volume root)
+  # --- Optional: Fargate for files above the threshold ---
+  FargateImageUri:
+    Type: String
+    AllowedPattern: '^$|^[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9._/-]+(:[A-Za-z0-9._-]+(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$'
+    ConstraintDescription: >-
+      Empty, or an image reference with an explicit tag or @sha256 digest:
+      <registry>/<repository>:<tag> or <registry>/<repository>@sha256:<64 hexadecimal digits>.
+    Default: ""
+    Description: >-
+      Image built from fargate/Dockerfile and pushed to a repository you own. Empty disables the
+      Fargate path; files above the threshold are then left out of the selection and counted as skipped.
+      The task writes the checksums that the delete step relies on for files above LargeFileThresholdBytes, so
+      prefer a digest (<repository>@sha256:<digest>) in a repository whose tags are immutable: a tag can be
+      pointed at a different image, a digest cannot. An update is rejected when the current value has
+      neither a tag nor a digest (for example <repository> alone).
+  FargateAssignPublicIp:
+    Type: String
+    Description: >-
+      ENABLED gives each Fargate task a public IP address and needs public subnets. DISABLED needs a NAT gateway,
+      or VPC endpoints for the AWS services the task calls, so the task can pull the image and reach them.
+    Default: "DISABLED"
+    AllowedValues: ["ENABLED", "DISABLED"]
+  FargateCpu:
+    Type: String
+    Description: Task vCPU in CPU units (1024 = 1 vCPU). FargateMemory must be a valid pair; the Rules section checks it.
+    Default: "2048"
+    AllowedValues: ["1024", "2048", "4096", "8192", "16384"]
+  FargateMemory:
+    Type: String
+    AllowedPattern: '^[0-9]{4,6}$'
+    ConstraintDescription: MiB as a whole number. The Rules section checks that it is valid for FargateCpu.
+    Default: "8192"
+    Description: MiB. Must be a valid pair with FargateCpu.
+
+# =====================================================================
+# Conditions
+# =====================================================================
+Conditions:
+  HasVpc: !Not [!Equals [!Ref VpcId, ""]]
+  UseOntap: !And
+    - !Condition HasVpc
+    - !Not [!Equals [!Ref OntapSecretArn, ""]]
+    - !Not [!Equals [!Ref OntapManagementIp, ""]]
+    - !Not [!Equals [!Ref VolumeUuid, ""]]
+  UseFargate: !And
+    - !Condition HasVpc
+    - !Not [!Equals [!Ref FargateImageUri, ""]]
+  IngestOn: !Not [!Equals [!Ref IngestSourceBucketName, ""]]
+  HasSecondCopy: !Not [!Equals [!Ref SecondCopyBucketName, ""]]
+  UseKms: !Not [!Equals [!Ref ArchiveBucketKmsKeyArn, ""]]
+  VersioningOn: !Equals [!Ref EnableArchiveVersioning, "true"]
+  SigningOn: !Equals [!Ref ApprovalSigning, "true"]
+  HasAuditPrincipal: !And
+    - !Condition SigningOn
+    - !Not [!Equals [!Ref AuditPrincipalArn, ""]]
+  HasIngestAndSigning: !And
+    - !Condition IngestOn
+    - !Condition SigningOn
+
+# =====================================================================
+# Rules
+# =====================================================================
+# Parameter checks that a single parameter's constraints cannot express. They run before any resource is created,
+# so a combination that would otherwise deploy and leave a feature out (or fail at run time) is refused up front.
+# Rule functions cannot compare numbers, so ApprovalAlarmHours below ApprovalTimeoutHours is stated in the
+# parameter descriptions instead.
+Rules:
+  VpcWhenOntapOrFargateIsUsed:
+    RuleCondition: !Or
+      - !Not [!Equals [!Ref OntapSecretArn, ""]]
+      - !Not [!Equals [!Ref OntapManagementIp, ""]]
+      - !Not [!Equals [!Ref VolumeUuid, ""]]
+      - !Not [!Equals [!Ref FargateImageUri, ""]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref VpcId, ""]]
+        AssertDescription: VpcId is required when any ONTAP REST parameter or FargateImageUri is set. Without it both features are silently left out. Set SubnetIds together with VpcId.
+  OntapParametersTogether:
+    RuleCondition: !Or
+      - !Not [!Equals [!Ref OntapSecretArn, ""]]
+      - !Not [!Equals [!Ref OntapManagementIp, ""]]
+      - !Not [!Equals [!Ref VolumeUuid, ""]]
+    Assertions:
+      - Assert: !And
+          - !Not [!Equals [!Ref OntapSecretArn, ""]]
+          - !Not [!Equals [!Ref OntapManagementIp, ""]]
+          - !Not [!Equals [!Ref VolumeUuid, ""]]
+        AssertDescription: OntapSecretArn, OntapManagementIp and VolumeUuid must be set together. With only some of them the ONTAP REST function is not created and selection=ATIME fails at run time.
+  SecondCopyBucketIsNotTheArchiveBucket:
+    RuleCondition: !Not [!Equals [!Ref SecondCopyBucketName, ""]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref SecondCopyBucketName, !Ref ArchiveBucketName]]
+        AssertDescription: SecondCopyBucketName must be a different bucket from ArchiveBucketName.
+  IngestSourceIsNotTheArchiveBucket:
+    RuleCondition: !Not [!Equals [!Ref IngestSourceBucketName, ""]]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref IngestSourceBucketName, !Ref ArchiveBucketName]]
+        AssertDescription: IngestSourceBucketName must not be the archive bucket.
+  ArchivePrefixIsNotManifests:
+    Assertions:
+      - Assert: !Not [!Equals [!Ref ArchivePrefix, "manifests/"]]
+        AssertDescription: ArchivePrefix must not be manifests/, which holds the run manifests.
+  # A short RestorePollMinutes with a long RestoreMaxWaitHours would add more events than one execution history
+  # holds (25,000), and the restore refuses it at its first run. Rule functions cannot compare numbers, so each
+  # interval below 8 minutes lists the waits it refuses. From 8 minutes up, every wait up to 168 hours fits.
+  # The lists are the same refusal as check_restore_poll_budget in shared/archive_verify/plan.py;
+  # tests/test_limits_and_wiring.py compares them for every pair.
+  RestorePollMinutes1FitsRestoreMaxWaitHours:
+    RuleCondition: !Equals [!Ref RestorePollMinutes, "1"]
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+            - ["24", "25", "26", "27", "28", "29", "30", "31", "32", "33", "34", "35", "36", "37",
+              "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51",
+              "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64", "65",
+              "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79",
+              "80", "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93",
+              "94", "95", "96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106",
+              "107", "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118",
+              "119", "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130",
+              "131", "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142",
+              "143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "154",
+              "155", "156", "157", "158", "159", "160", "161", "162", "163", "164", "165", "166",
+              "167", "168"]
+            - !Ref RestoreMaxWaitHours
+        AssertDescription: "RestorePollMinutes=1 is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to 23 or less, or raise RestorePollMinutes."
+
+  RestorePollMinutes2FitsRestoreMaxWaitHours:
+    RuleCondition: !Equals [!Ref RestorePollMinutes, "2"]
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+            - ["48", "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61",
+              "62", "63", "64", "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75",
+              "76", "77", "78", "79", "80", "81", "82", "83", "84", "85", "86", "87", "88", "89",
+              "90", "91", "92", "93", "94", "95", "96", "97", "98", "99", "100", "101", "102",
+              "103", "104", "105", "106", "107", "108", "109", "110", "111", "112", "113", "114",
+              "115", "116", "117", "118", "119", "120", "121", "122", "123", "124", "125", "126",
+              "127", "128", "129", "130", "131", "132", "133", "134", "135", "136", "137", "138",
+              "139", "140", "141", "142", "143", "144", "145", "146", "147", "148", "149", "150",
+              "151", "152", "153", "154", "155", "156", "157", "158", "159", "160", "161", "162",
+              "163", "164", "165", "166", "167", "168"]
+            - !Ref RestoreMaxWaitHours
+        AssertDescription: "RestorePollMinutes=2 is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to 47 or less, or raise RestorePollMinutes."
+
+  RestorePollMinutes3FitsRestoreMaxWaitHours:
+    RuleCondition: !Equals [!Ref RestorePollMinutes, "3"]
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+            - ["72", "73", "74", "75", "76", "77", "78", "79", "80", "81", "82", "83", "84", "85",
+              "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96", "97", "98", "99",
+              "100", "101", "102", "103", "104", "105", "106", "107", "108", "109", "110", "111",
+              "112", "113", "114", "115", "116", "117", "118", "119", "120", "121", "122", "123",
+              "124", "125", "126", "127", "128", "129", "130", "131", "132", "133", "134", "135",
+              "136", "137", "138", "139", "140", "141", "142", "143", "144", "145", "146", "147",
+              "148", "149", "150", "151", "152", "153", "154", "155", "156", "157", "158", "159",
+              "160", "161", "162", "163", "164", "165", "166", "167", "168"]
+            - !Ref RestoreMaxWaitHours
+        AssertDescription: "RestorePollMinutes=3 is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to 71 or less, or raise RestorePollMinutes."
+
+  RestorePollMinutes4FitsRestoreMaxWaitHours:
+    RuleCondition: !Equals [!Ref RestorePollMinutes, "4"]
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+            - ["96", "97", "98", "99", "100", "101", "102", "103", "104", "105", "106", "107",
+              "108", "109", "110", "111", "112", "113", "114", "115", "116", "117", "118", "119",
+              "120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131",
+              "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143",
+              "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "154", "155",
+              "156", "157", "158", "159", "160", "161", "162", "163", "164", "165", "166", "167",
+              "168"]
+            - !Ref RestoreMaxWaitHours
+        AssertDescription: "RestorePollMinutes=4 is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to 95 or less, or raise RestorePollMinutes."
+
+  RestorePollMinutes5FitsRestoreMaxWaitHours:
+    RuleCondition: !Equals [!Ref RestorePollMinutes, "5"]
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+            - ["120", "121", "122", "123", "124", "125", "126", "127", "128", "129", "130", "131",
+              "132", "133", "134", "135", "136", "137", "138", "139", "140", "141", "142", "143",
+              "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "154", "155",
+              "156", "157", "158", "159", "160", "161", "162", "163", "164", "165", "166", "167",
+              "168"]
+            - !Ref RestoreMaxWaitHours
+        AssertDescription: "RestorePollMinutes=5 is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to 119 or less, or raise RestorePollMinutes."
+
+  RestorePollMinutes6FitsRestoreMaxWaitHours:
+    RuleCondition: !Equals [!Ref RestorePollMinutes, "6"]
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+            - ["143", "144", "145", "146", "147", "148", "149", "150", "151", "152", "153", "154",
+              "155", "156", "157", "158", "159", "160", "161", "162", "163", "164", "165", "166",
+              "167", "168"]
+            - !Ref RestoreMaxWaitHours
+        AssertDescription: "RestorePollMinutes=6 is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to 142 or less, or raise RestorePollMinutes."
+
+  RestorePollMinutes7FitsRestoreMaxWaitHours:
+    RuleCondition: !Equals [!Ref RestorePollMinutes, "7"]
+    Assertions:
+      - Assert: !Not
+          - Fn::Contains:
+            - ["167", "168"]
+            - !Ref RestoreMaxWaitHours
+        AssertDescription: "RestorePollMinutes=7 is too short for this RestoreMaxWaitHours (the wait would overrun the 25,000-event execution history). Lower RestoreMaxWaitHours to 166 or less, or raise RestorePollMinutes."
+  FargateMemoryFitsCpu1024:
+    RuleCondition: !Equals [!Ref FargateCpu, "1024"]
+    Assertions:
+      - Assert:
+          Fn::Contains:
+            - ["2048", "3072", "4096", "5120", "6144", "7168", "8192"]
+            - !Ref FargateMemory
+        AssertDescription: "For FargateCpu 1024, FargateMemory must be one of: 2048, 3072, 4096, 5120, 6144, 7168, 8192 (MiB)."
+  FargateMemoryFitsCpu2048:
+    RuleCondition: !Equals [!Ref FargateCpu, "2048"]
+    Assertions:
+      - Assert:
+          Fn::Contains:
+            - ["4096", "5120", "6144", "7168", "8192", "9216", "10240", "11264", "12288", "13312", "14336", "15360", "16384"]
+            - !Ref FargateMemory
+        AssertDescription: "For FargateCpu 2048, FargateMemory must be one of: 4096, 5120, 6144, 7168, 8192, 9216, 10240, 11264, 12288, 13312, 14336, 15360, 16384 (MiB)."
+  FargateMemoryFitsCpu4096:
+    RuleCondition: !Equals [!Ref FargateCpu, "4096"]
+    Assertions:
+      - Assert:
+          Fn::Contains:
+            - ["8192", "9216", "10240", "11264", "12288", "13312", "14336", "15360", "16384", "17408", "18432", "19456", "20480", "21504", "22528", "23552", "24576", "25600", "26624", "27648", "28672", "29696", "30720"]
+            - !Ref FargateMemory
+        AssertDescription: "For FargateCpu 4096, FargateMemory must be one of: 8192, 9216, 10240, 11264, 12288, 13312, 14336, 15360, 16384, 17408, 18432, 19456, 20480, 21504, 22528, 23552, 24576, 25600, 26624, 27648, 28672, 29696, 30720 (MiB)."
+  FargateMemoryFitsCpu8192:
+    RuleCondition: !Equals [!Ref FargateCpu, "8192"]
+    Assertions:
+      - Assert:
+          Fn::Contains:
+            - ["16384", "20480", "24576", "28672", "32768", "36864", "40960", "45056", "49152", "53248", "57344", "61440"]
+            - !Ref FargateMemory
+        AssertDescription: "For FargateCpu 8192, FargateMemory must be one of: 16384, 20480, 24576, 28672, 32768, 36864, 40960, 45056, 49152, 53248, 57344, 61440 (MiB)."
+  FargateMemoryFitsCpu16384:
+    RuleCondition: !Equals [!Ref FargateCpu, "16384"]
+    Assertions:
+      - Assert:
+          Fn::Contains:
+            - ["32768", "40960", "49152", "57344", "65536", "73728", "81920", "90112", "98304", "106496", "114688", "122880"]
+            - !Ref FargateMemory
+        AssertDescription: "For FargateCpu 16384, FargateMemory must be one of: 32768, 40960, 49152, 57344, 65536, 73728, 81920, 90112, 98304, 106496, 114688, 122880 (MiB)."
+
+# =====================================================================
+# Globals
+# =====================================================================
+Globals:
+  Function:
+    Runtime: python3.13
+    Architectures: [arm64]
+    Handler: handler.handler
+    MemorySize: 1024
+    Timeout: 900
+    Tracing: Active
+    Layers:
+      - !Ref SharedLayer
+    Environment:
+      Variables:
+        ACCESS_POINT: !Ref AccessPointAlias
+        ARCHIVE_BUCKET: !Ref ArchiveBucketName
+        ARCHIVE_PREFIX: !Ref ArchivePrefix
+        SECOND_COPY_BUCKET: !Ref SecondCopyBucketName
+        LEDGER_TABLE: !Ref LedgerTable
+        LARGE_FILE_THRESHOLD_BYTES: !Ref LargeFileThresholdBytes
+        FARGATE_ENABLED: !If [UseFargate, "true", "false"]
+        ONTAP_ENABLED: !If [UseOntap, "true", "false"]
+        APPROVAL_TIMEOUT_HOURS: !Ref ApprovalTimeoutHours
+        APPROVAL_VALIDITY_HOURS: !Ref ApprovalValidityHours
+        APPROVAL_TOKEN_KEY_ID: !GetAtt ApprovalTokenKey.Arn
+        SNS_TOPIC_ARN: !Ref NotificationTopic
+        STACK_NAME: !Ref AWS::StackName
+        FARGATE_SUBNETS: !Join [",", !Ref SubnetIds]
+        FARGATE_SECURITY_GROUPS: !If [UseFargate, !Ref FargateSecurityGroup, ""]
+        FARGATE_ASSIGN_PUBLIC_IP: !Ref FargateAssignPublicIp
+        MAP_CONCURRENCY: !Ref MapConcurrency
+        RESTORE_POLL_MINUTES: !Ref RestorePollMinutes
+        RESTORE_MAX_WAIT_HOURS: !Ref RestoreMaxWaitHours
+        MIN_FILE_BYTES: !Ref MinFileSizeBytes
+        EXCLUDE_PATTERNS: !Join [",", !Ref ExcludePatterns]
+        EXCLUDE_PREFIXES: !Join [",", !Ref ExcludePrefixes]
+        REQUIRE_SEPARATE_APPROVER: !Ref RequireSeparateApprover
+        FARGATE_TIMEOUT_SECONDS: !Ref FargateTimeoutSeconds
+        DATA_CLASSIFICATION: !Ref DataClassification
+        INGEST_SOURCE_BUCKET: !Ref IngestSourceBucketName
+        ENVIRONMENT: !Ref AWS::StackName
+    Tags:
+      UseCase: archive-verify-delete
+      Phase: data-lifecycle
+
+Resources:
+  SharedLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: !Sub "${AWS::StackName}-shared"
+      Description: Shared Python modules (s3ap_helper, archive_verify, ontap_client, observability)
+      ContentUri: ../../../
+      CompatibleRuntimes: [python3.13]
+      CompatibleArchitectures: [arm64]
+    Metadata:
+      BuildMethod: makefile
+      BuildArchitecture: arm64
+
+  # ---------------------------------------------------------------
+  # Storage
+  # ---------------------------------------------------------------
+  ArchiveBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref ArchiveBucketName
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: !If [UseKms, true, !Ref AWS::NoValue]
+            ServerSideEncryptionByDefault:
+              SSEAlgorithm: !If [UseKms, "aws:kms", "AES256"]
+              KMSMasterKeyID: !If [UseKms, !Ref ArchiveBucketKmsKeyArn, !Ref AWS::NoValue]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: !If [VersioningOn, Enabled, Suspended]
+      NotificationConfiguration:
+        EventBridgeConfiguration:
+          EventBridgeEnabled: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: AbortIncompleteMultipartUploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+
+  ArchiveBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref ArchiveBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt ArchiveBucket.Arn
+              - !Sub "${ArchiveBucket.Arn}/*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+
+  LedgerTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      TableName: !Sub "${AWS::StackName}-ledger"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: runId
+          AttributeType: S
+        - AttributeName: key
+          AttributeType: S
+      KeySchema:
+        - AttributeName: runId
+          KeyType: HASH
+        - AttributeName: key
+          KeyType: RANGE
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      # Reversible: turn it off with UpdateTable before deleting the table. The ledger is the record of
+      # what was deleted from the volume and where its copy is, so it is protected against an accidental
+      # DeleteTable as well as kept by DeletionPolicy: Retain.
+      DeletionProtectionEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+
+  # SNS encryption with a customer managed key. The AWS managed key alias/aws/sns has a key policy
+  # that cannot be edited, so EventBridge and CloudWatch alarms could not publish to a topic that uses
+  # it (Amazon SNS Developer Guide, "Enable compatibility between event sources from AWS services and
+  # encrypted topics": use a customer managed key and allow the service principal
+  # kms:GenerateDataKey* and kms:Decrypt). The docs say aws:SourceAccount and aws:SourceArn are not
+  # supported in the key policy for EventBridge to encrypted topics, so the EventBridge statement has
+  # no condition; the CloudWatch statement carries aws:SourceAccount.
+  # Encrypts the task tokens in Parameter Store. The key policy delegates to IAM and names no service,
+  # so reading a token takes ssm:GetParameter on the parameter AND kms:Decrypt on this key.
+  ApprovalTokenKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub "Encrypts the ${AWS::StackName} approval task tokens in Parameter Store"
+      EnableKeyRotation: true
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountAdministration
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action: "kms:*"
+            Resource: "*"
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+  # Signs the approval records. A key policy, not IAM, decides who can sign: the account root statement lists
+  # administrative actions only (no kms:Sign), so an IAM policy cannot grant signing to anyone else. Only the
+  # approval function's role can sign; the delete function's role, the ingest function's role (when ingest is
+  # deployed) and the optional audit principal can verify.
+  # The role-side permissions are in ApprovalSigningApprovalPolicy, ApprovalSigningDeletePolicy and
+  # ApprovalSigningIngestPolicy, separate resources, because a role policy that names this key and a key policy
+  # that names the role would otherwise be a circular dependency. Asymmetric keys cannot rotate automatically, so
+  # there is no EnableKeyRotation.
+  # Retained when the stack is deleted: the signed records stay in the archive bucket (also retained), and a
+  # deleted key cannot verify them. The key keeps costing its monthly storage charge until it is scheduled for
+  # deletion by hand (aws kms schedule-key-deletion), and the alias below is removed with the stack, so keep the
+  # key ID (output ApprovalSigningKeyArn).
+  ApprovalSigningKey:
+    Type: AWS::KMS::Key
+    Condition: SigningOn
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: !Sub "Signs the ${AWS::StackName} approval records (ECDSA P-256)"
+      KeySpec: ECC_NIST_P256
+      KeyUsage: SIGN_VERIFY
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountAdministrationWithoutSigning
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action:
+              # Not kms:Create*: that includes kms:CreateGrant, and a grant can give Sign to another principal.
+              - "kms:CreateAlias"
+              - "kms:Describe*"
+              - "kms:Enable*"
+              - "kms:List*"
+              - "kms:Put*"
+              - "kms:Update*"
+              - "kms:Revoke*"
+              - "kms:Disable*"
+              - "kms:Get*"
+              - "kms:Delete*"
+              - "kms:TagResource"
+              - "kms:UntagResource"
+              - "kms:ScheduleKeyDeletion"
+              - "kms:CancelKeyDeletion"
+            Resource: "*"
+          - Sid: ApprovalFunctionSigns
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt ApprovalFunctionRole.Arn
+            Action: "kms:Sign"
+            Resource: "*"
+          - Sid: DeleteFunctionVerifies
+            Effect: Allow
+            Principal:
+              AWS: !GetAtt DeleteFunctionRole.Arn
+            Action: ["kms:Verify", "kms:GetPublicKey"]
+            Resource: "*"
+          # The ingest function checks the signed approval before it copies a file to the volume.
+          - !If
+            - HasIngestAndSigning
+            - Sid: IngestFunctionVerifies
+              Effect: Allow
+              Principal:
+                AWS: !GetAtt IngestFunctionRole.Arn
+              Action: ["kms:Verify", "kms:GetPublicKey"]
+              Resource: "*"
+            - !Ref AWS::NoValue
+          - !If
+            - HasAuditPrincipal
+            - Sid: AuditPrincipalVerifies
+              Effect: Allow
+              Principal:
+                AWS: !Ref AuditPrincipalArn
+              Action: ["kms:Verify", "kms:GetPublicKey"]
+              Resource: "*"
+            - !Ref AWS::NoValue
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+  ApprovalSigningKeyAlias:
+    Type: AWS::KMS::Alias
+    Condition: SigningOn
+    Properties:
+      AliasName: !Sub "alias/${AWS::StackName}-approval-signing"
+      TargetKeyId: !Ref ApprovalSigningKey
+  ApprovalSigningApprovalPolicy:
+    Type: AWS::IAM::Policy
+    Condition: SigningOn
+    Properties:
+      PolicyName: !Sub "${AWS::StackName}-approval-signing"
+      Roles: [!Ref ApprovalFunctionRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: ["kms:Sign"]
+            Resource: !GetAtt ApprovalSigningKey.Arn
+  ApprovalSigningDeletePolicy:
+    Type: AWS::IAM::Policy
+    Condition: SigningOn
+    Properties:
+      PolicyName: !Sub "${AWS::StackName}-approval-verify"
+      Roles: [!Ref DeleteFunctionRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: ["kms:Verify", "kms:GetPublicKey"]
+            Resource: !GetAtt ApprovalSigningKey.Arn
+  ApprovalSigningIngestPolicy:
+    Type: AWS::IAM::Policy
+    Condition: HasIngestAndSigning
+    Properties:
+      PolicyName: !Sub "${AWS::StackName}-approval-verify-ingest"
+      Roles: [!Ref IngestFunctionRole]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action: ["kms:Verify", "kms:GetPublicKey"]
+            Resource: !GetAtt ApprovalSigningKey.Arn
+  NotificationKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: !Sub "Encrypts the ${AWS::StackName} notification topic"
+      EnableKeyRotation: true
+      # Deleting the stack schedules the key for deletion; 7 days is the shortest waiting period and the
+      # deletion can be cancelled during it.
+      PendingWindowInDays: 7
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AccountAdministration
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:root"
+            Action: "kms:*"
+            Resource: "*"
+          - Sid: AllowEventBridgeToPublish
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: ["kms:GenerateDataKey*", "kms:Decrypt"]
+            Resource: "*"
+          - Sid: AllowCloudWatchAlarmsToPublish
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: ["kms:GenerateDataKey*", "kms:Decrypt"]
+            Resource: "*"
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref AWS::AccountId
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub "${AWS::StackName}-notifications"
+      KmsMasterKeyId: !Ref NotificationKey
+      Subscription:
+        - Protocol: email
+          Endpoint: !Ref NotificationEmail
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+
+  # ---------------------------------------------------------------
+  # Log groups
+  # ---------------------------------------------------------------
+  SelectLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-select"
+      RetentionInDays: !Ref LogRetentionInDays
+  RecordLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-record"
+      RetentionInDays: !Ref LogRetentionInDays
+  LedgerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-ledger"
+      RetentionInDays: !Ref LogRetentionInDays
+  ApprovalLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-approval"
+      RetentionInDays: !Ref LogRetentionInDays
+  DeleteLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-delete"
+      RetentionInDays: !Ref LogRetentionInDays
+  SummarizeLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-summarize"
+      RetentionInDays: !Ref LogRetentionInDays
+  RestoreLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-restore"
+      RetentionInDays: !Ref LogRetentionInDays
+  WatchdogLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-watchdog"
+      RetentionInDays: !Ref LogRetentionInDays
+  ArchiveStateMachineLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/vendedlogs/states/${AWS::StackName}-archive"
+      RetentionInDays: !Ref LogRetentionInDays
+  RestoreStateMachineLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/vendedlogs/states/${AWS::StackName}-restore"
+      RetentionInDays: !Ref LogRetentionInDays
+  IngestLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: IngestOn
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-ingest"
+      RetentionInDays: !Ref LogRetentionInDays
+  IngestStateMachineLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: IngestOn
+    Properties:
+      LogGroupName: !Sub "/aws/vendedlogs/states/${AWS::StackName}-ingest"
+      RetentionInDays: !Ref LogRetentionInDays
+  OntapRestLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: UseOntap
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-ontap-rest"
+      RetentionInDays: !Ref LogRetentionInDays
+  FargateLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: UseFargate
+    Properties:
+      LogGroupName: !Sub "/ecs/${AWS::StackName}-archive-task"
+      RetentionInDays: !Ref LogRetentionInDays
+
+  # ---------------------------------------------------------------
+  # Lambda functions. Only DeleteFunction holds s3:DeleteObject.
+  # ---------------------------------------------------------------
+  SelectFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-select"
+      CodeUri: functions/select/
+      Description: Validate the start input and select the files to archive
+      LoggingConfig:
+        LogGroup: !Ref SelectLogGroup
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ["s3:ListBucket"]
+              Resource:
+                - !Ref AccessPointArn
+                - !Sub "arn:aws:s3:::${AccessPointAlias}"
+            - Effect: Allow
+              Action: ["s3:GetObject"]
+              Resource:
+                - !Sub "${AccessPointArn}/object/*"
+                - !Sub "arn:aws:s3:::${AccessPointAlias}/*"
+            - Effect: Allow
+              Action: ["s3:GetObject", "s3:PutObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+            - Effect: Allow
+              Action: ["dynamodb:Query", "dynamodb:PutItem"]
+              Resource: !GetAtt LedgerTable.Arn
+            - !If
+              - UseKms
+              - Effect: Allow
+                Action: ["kms:GenerateDataKey", "kms:Decrypt"]
+                Resource: !Ref ArchiveBucketKmsKeyArn
+              - !Ref AWS::NoValue
+
+  RecordFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-record"
+      CodeUri: functions/record/
+      Description: Hash one file through the Access Point and write it to the ledger
+      MemorySize: 2048
+      LoggingConfig:
+        LogGroup: !Ref RecordLogGroup
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ["s3:GetObject"]
+              Resource:
+                - !Sub "${AccessPointArn}/object/*"
+                - !Sub "arn:aws:s3:::${AccessPointAlias}/*"
+            - Effect: Allow
+              Action: ["dynamodb:PutItem"]
+              Resource: !GetAtt LedgerTable.Arn
+
+  LedgerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-ledger"
+      CodeUri: functions/ledger/
+      Description: Compare archived checksums with the ledger and record failures
+      Timeout: 60
+      LoggingConfig:
+        LogGroup: !Ref LedgerLogGroup
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+              Resource: !GetAtt LedgerTable.Arn
+
+  ApprovalFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-approval"
+      CodeUri: functions/approval/
+      Description: Write the approval manifest, store the task token, notify, record the approval (APPROVED)
+      Timeout: 300
+      Environment:
+        Variables:
+          APPROVAL_SIGNING: !If [SigningOn, "true", "false"]
+          APPROVAL_SIGNING_KEY_ID: !If [SigningOn, !Ref ApprovalSigningKey, ""]
+      LoggingConfig:
+        LogGroup: !Ref ApprovalLogGroup
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ["dynamodb:Query", "dynamodb:GetItem", "dynamodb:UpdateItem"]
+              Resource: !GetAtt LedgerTable.Arn
+            # Reading the signed record of a run that has none yet answers 403 without s3:ListBucket (see the
+            # note on DeleteFunction); the approval step reads it to make a retry idempotent.
+            - !If
+              - SigningOn
+              - Effect: Allow
+                Action: ["s3:ListBucket"]
+                Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}"
+                Condition:
+                  StringLike:
+                    "s3:prefix": ["manifests/*"]
+              - !Ref AWS::NoValue
+            - Effect: Allow
+              Action: ["s3:GetObject", "s3:PutObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+            - Effect: Allow
+              Action: ["ssm:PutParameter", "ssm:DeleteParameter"]
+              Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/approvals/*"
+            - Effect: Allow
+              Action: ["kms:Encrypt", "kms:GenerateDataKey", "kms:Decrypt"]
+              Resource: !GetAtt ApprovalTokenKey.Arn
+            - Effect: Allow
+              Action: ["sns:Publish"]
+              Resource: !Ref NotificationTopic
+            - Effect: Allow
+              Action: ["kms:GenerateDataKey", "kms:Decrypt"]
+              Resource: !GetAtt NotificationKey.Arn
+            - !If
+              - UseKms
+              - Effect: Allow
+                Action: ["kms:GenerateDataKey", "kms:Decrypt"]
+                Resource: !Ref ArchiveBucketKmsKeyArn
+              - !Ref AWS::NoValue
+
+  DeleteFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-delete"
+      CodeUri: functions/delete/
+      Description: Delete one APPROVED file from the Access Point if it is unchanged; reconcile interrupted items
+      Timeout: 900
+      Environment:
+        Variables:
+          APPROVAL_SIGNING: !If [SigningOn, "true", "false"]
+          APPROVAL_SIGNING_KEY_ID: !If [SigningOn, !Ref ApprovalSigningKey, ""]
+      LoggingConfig:
+        LogGroup: !Ref DeleteLogGroup
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ["s3:GetObject", "s3:DeleteObject"]
+              Resource:
+                - !Sub "${AccessPointArn}/object/*"
+                - !Sub "arn:aws:s3:::${AccessPointAlias}/*"
+            # Without s3:ListBucket, S3 answers HeadObject for a key that does not exist with 403, not 404.
+            # The delete function reads 404 as "the file is gone", so it needs this to tell gone from denied.
+            - Effect: Allow
+              Action: ["s3:ListBucket"]
+              Resource:
+                - !Ref AccessPointArn
+                - !Sub "arn:aws:s3:::${AccessPointAlias}"
+            - Effect: Allow
+              Action: ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:Query"]
+              Resource: !GetAtt LedgerTable.Arn
+            - Effect: Allow
+              Action: ["states:DescribeExecution"]
+              Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${AWS::StackName}-archive:*"
+            # The signed approval record it verifies before a delete. Read only.
+            - !If
+              - SigningOn
+              - Effect: Allow
+                Action: ["s3:GetObject"]
+                Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+              - !Ref AWS::NoValue
+            # Immediately before a delete the function reads the archive copy back (HeadObject with checksums) and
+            # refuses to delete when the copy is missing or does not match the ledger. HeadObject needs
+            # s3:GetObject. s3:ListBucket is what makes a missing key answer 404 instead of 403; whether the
+            # s3:prefix condition applies to a HeadObject request was not measured, and a 403 refuses the delete
+            # just the same (only the reason text differs). The second copy, when one is required, is read the
+            # same way.
+            - Effect: Allow
+              Action: ["s3:GetObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/${ArchivePrefix}*"
+            - Effect: Allow
+              Action: ["s3:ListBucket"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}"
+              Condition:
+                StringLike:
+                  "s3:prefix": [!Sub "${ArchivePrefix}*"]
+            - !If
+              - HasSecondCopy
+              - Effect: Allow
+                Action: ["s3:GetObject"]
+                Resource: !Sub "arn:aws:s3:::${SecondCopyBucketName}/${ArchivePrefix}*"
+              - !Ref AWS::NoValue
+            - !If
+              - HasSecondCopy
+              - Effect: Allow
+                Action: ["s3:ListBucket"]
+                Resource: !Sub "arn:aws:s3:::${SecondCopyBucketName}"
+                Condition:
+                  StringLike:
+                    "s3:prefix": [!Sub "${ArchivePrefix}*"]
+              - !Ref AWS::NoValue
+            # HeadObject with ChecksumMode=ENABLED on an SSE-KMS object needs kms:Decrypt (Amazon S3 API Reference,
+            # HeadObject). It also covers reading the signed record from the same bucket.
+            - !If
+              - UseKms
+              - Effect: Allow
+                Action: ["kms:Decrypt"]
+                Resource: !Ref ArchiveBucketKmsKeyArn
+              - !Ref AWS::NoValue
+
+  SummarizeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-summarize"
+      CodeUri: functions/summarize/
+      Description: Write the run summary, emit metrics, notify
+      Timeout: 300
+      LoggingConfig:
+        LogGroup: !Ref SummarizeLogGroup
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ["dynamodb:Query"]
+              Resource: !GetAtt LedgerTable.Arn
+            - Effect: Allow
+              Action: ["s3:PutObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+            - Effect: Allow
+              Action: ["ssm:DeleteParameter"]
+              Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/approvals/*"
+            - Effect: Allow
+              Action: ["sns:Publish"]
+              Resource: !Ref NotificationTopic
+            - Effect: Allow
+              Action: ["kms:GenerateDataKey", "kms:Decrypt"]
+              Resource: !GetAtt NotificationKey.Arn
+            - !If
+              - UseKms
+              - Effect: Allow
+                Action: ["kms:GenerateDataKey"]
+                Resource: !Ref ArchiveBucketKmsKeyArn
+              - !Ref AWS::NoValue
+
+  RestoreFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-restore"
+      CodeUri: functions/restore/
+      Description: Restore helpers - select, prepare, check, finalize, verify, reapply manifest
+      Timeout: 300
+      LoggingConfig:
+        LogGroup: !Ref RestoreLogGroup
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ["dynamodb:Query", "dynamodb:GetItem", "dynamodb:UpdateItem"]
+              Resource: !GetAtt LedgerTable.Arn
+            - Effect: Allow
+              Action: ["s3:GetObject"]
+              Resource:
+                - !Sub "${AccessPointArn}/object/*"
+                - !Sub "arn:aws:s3:::${AccessPointAlias}/*"
+            # See DeleteFunction: HeadObject on a missing key needs s3:ListBucket to answer 404.
+            - Effect: Allow
+              Action: ["s3:ListBucket"]
+              Resource:
+                - !Ref AccessPointArn
+                - !Sub "arn:aws:s3:::${AccessPointAlias}"
+            - Effect: Allow
+              Action: ["s3:PutObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+            - Effect: Allow
+              Action: ["s3:GetObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/${ArchivePrefix}*"
+            - !If
+              - UseKms
+              - Effect: Allow
+                Action: ["kms:GenerateDataKey", "kms:Decrypt"]
+                Resource: !Ref ArchiveBucketKmsKeyArn
+              - !Ref AWS::NoValue
+
+  IngestFunction:
+    Type: AWS::Serverless::Function
+    Condition: IngestOn
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-ingest"
+      CodeUri: functions/ingest/
+      Description: Ingest helpers - select from the source bucket, prepare, check, hash, verify, summarize
+      MemorySize: 2048
+      Timeout: 900
+      Environment:
+        Variables:
+          APPROVAL_SIGNING: !If [SigningOn, "true", "false"]
+          APPROVAL_SIGNING_KEY_ID: !If [SigningOn, !Ref ApprovalSigningKey, ""]
+      LoggingConfig:
+        LogGroup: !Ref IngestLogGroup
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ["dynamodb:Query", "dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
+              Resource: !GetAtt LedgerTable.Arn
+            # Read the source bucket: list, head and hash. Nothing is written to or deleted from it.
+            - Effect: Allow
+              Action: ["s3:GetObject"]
+              Resource: !Sub "arn:aws:s3:::${IngestSourceBucketName}/*"
+            - Effect: Allow
+              Action: ["s3:ListBucket"]
+              Resource: !Sub "arn:aws:s3:::${IngestSourceBucketName}"
+            # Read the copy back through the Access Point; ListBucket makes a missing key a 404 (see DeleteFunction).
+            - Effect: Allow
+              Action: ["s3:GetObject"]
+              Resource:
+                - !Sub "${AccessPointArn}/object/*"
+                - !Sub "arn:aws:s3:::${AccessPointAlias}/*"
+            - Effect: Allow
+              Action: ["s3:ListBucket"]
+              Resource:
+                - !Ref AccessPointArn
+                - !Sub "arn:aws:s3:::${AccessPointAlias}"
+            - Effect: Allow
+              Action: ["s3:PutObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+            # The signed approval record, read to check an ingest approval before the copy (the check the delete
+            # function makes). ListBucket makes a record that does not exist answer 404 (see DeleteFunction).
+            - !If
+              - SigningOn
+              - Effect: Allow
+                Action: ["s3:GetObject"]
+                Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+              - !Ref AWS::NoValue
+            - !If
+              - SigningOn
+              - Effect: Allow
+                Action: ["s3:ListBucket"]
+                Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}"
+                Condition:
+                  StringLike:
+                    "s3:prefix": ["manifests/*"]
+              - !Ref AWS::NoValue
+            - Effect: Allow
+              Action: ["ssm:DeleteParameter"]
+              Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/approvals/*"
+            - Effect: Allow
+              Action: ["sns:Publish"]
+              Resource: !Ref NotificationTopic
+            - Effect: Allow
+              Action: ["kms:GenerateDataKey", "kms:Decrypt"]
+              Resource: !GetAtt NotificationKey.Arn
+            - !If
+              - UseKms
+              - Effect: Allow
+                Action: ["kms:GenerateDataKey", "kms:Decrypt"]
+                Resource: !Ref ArchiveBucketKmsKeyArn
+              - !Ref AWS::NoValue
+  WatchdogFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-watchdog"
+      CodeUri: functions/watchdog/
+      Description: Publish ApprovalPendingHours, the age of the oldest approval request that has no answer
+      Timeout: 60
+      LoggingConfig:
+        LogGroup: !Ref WatchdogLogGroup
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: ["ssm:GetParametersByPath"]
+              Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/approvals"
+            # Deletes a token that outlived the approval timeout (an execution that ended without summarize)
+            - Effect: Allow
+              Action: ["ssm:DeleteParameter"]
+              Resource: !Sub "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${AWS::StackName}/approvals/*"
+      Events:
+        Every15Minutes:
+          Type: Schedule
+          Properties:
+            Schedule: rate(15 minutes)
+
+  # VPC-internal: the only function that reaches the ONTAP management endpoint.
+  OntapRestFunction:
+    Type: AWS::Serverless::Function
+    Condition: UseOntap
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-ontap-rest"
+      CodeUri: functions/ontap_rest/
+      Description: ONTAP REST API - accessed_time candidates and file attributes
+      LoggingConfig:
+        LogGroup: !Ref OntapRestLogGroup
+      VpcConfig:
+        SecurityGroupIds:
+          - !Ref OntapRestSecurityGroup
+        SubnetIds: !Ref SubnetIds
+      Environment:
+        Variables:
+          ONTAP_MANAGEMENT_IP: !Ref OntapManagementIp
+          ONTAP_SECRET_ARN: !Ref OntapSecretArn
+          ONTAP_VOLUME_UUID: !Ref VolumeUuid
+          ONTAP_PATH_PREFIX: !Ref OntapPathPrefix
+          ONTAP_VERIFY_SSL: !Ref OntapVerifySsl
+      Policies:
+        - AWSLambdaVPCAccessExecutionRole
+        - Statement:
+            - Effect: Allow
+              Action: ["secretsmanager:GetSecretValue"]
+              Resource: !Ref OntapSecretArn
+            - Effect: Allow
+              Action: ["s3:PutObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+            - !If
+              - UseKms
+              - Effect: Allow
+                Action: ["kms:GenerateDataKey"]
+                Resource: !Ref ArchiveBucketKmsKeyArn
+              - !Ref AWS::NoValue
+
+  OntapRestSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: UseOntap
+    Properties:
+      GroupDescription: ONTAP REST function. HTTPS egress to the management endpoint and AWS service endpoints.
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS to the ONTAP management endpoint, Secrets Manager and S3 (restrict with VPC endpoints)
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+
+  # ---------------------------------------------------------------
+  # Fargate task (files above LargeFileThresholdBytes)
+  # ---------------------------------------------------------------
+  FargateSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: UseFargate
+    Properties:
+      GroupDescription: Archive task. HTTPS egress only.
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS to the Internet-origin Access Point, S3 and DynamoDB
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+
+  EcsCluster:
+    Type: AWS::ECS::Cluster
+    Condition: UseFargate
+    Properties:
+      ClusterName: !Sub "${AWS::StackName}-archive"
+      ClusterSettings:
+        - Name: containerInsights
+          Value: enabled
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+
+  FargateExecutionRole:
+    Type: AWS::IAM::Role
+    Condition: UseFargate
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+
+  # The archive task reads the Access Point and writes the archive bucket. It has no s3:DeleteObject
+  # and no write access to the Access Point: only the restore task role below can write there.
+  FargateTaskRole:
+    Type: AWS::IAM::Role
+    Condition: UseFargate
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ArchiveTask
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ["s3:GetObject"]
+                Resource:
+                  - !Sub "${AccessPointArn}/object/*"
+                  - !Sub "arn:aws:s3:::${AccessPointAlias}/*"
+              - Effect: Allow
+                Action: ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"]
+                Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/*"
+              - Effect: Allow
+                Action: ["s3:ListBucket"]
+                Resource:
+                  - !Ref AccessPointArn
+                  - !Sub "arn:aws:s3:::${AccessPointAlias}"
+              - !If
+                - HasSecondCopy
+                - Effect: Allow
+                  Action: ["s3:PutObject", "s3:AbortMultipartUpload"]
+                  Resource: !Sub "arn:aws:s3:::${SecondCopyBucketName}/*"
+                - !Ref AWS::NoValue
+              - Effect: Allow
+                Action: ["dynamodb:UpdateItem"]
+                Resource: !GetAtt LedgerTable.Arn
+              - !If
+                - UseKms
+                - Effect: Allow
+                  Action: ["kms:GenerateDataKey", "kms:Decrypt"]
+                  Resource: !Ref ArchiveBucketKmsKeyArn
+                - !Ref AWS::NoValue
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+
+  # The restore task copies from the archive bucket back through the Access Point (PutObject) and reads
+  # the restored file to verify it. Nothing else holds PutObject on the Access Point except the restore
+  # state machine's CopyObject.
+  FargateRestoreTaskRole:
+    Type: AWS::IAM::Role
+    Condition: UseFargate
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: RestoreTask
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ["s3:GetObject", "s3:PutObject", "s3:AbortMultipartUpload"]
+                Resource:
+                  - !Sub "${AccessPointArn}/object/*"
+                  - !Sub "arn:aws:s3:::${AccessPointAlias}/*"
+              - Effect: Allow
+                Action: ["s3:GetObject"]
+                Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/${ArchivePrefix}*"
+              - Effect: Allow
+                Action: ["s3:ListBucket"]
+                Resource:
+                  - !Ref AccessPointArn
+                  - !Sub "arn:aws:s3:::${AccessPointAlias}"
+              - Effect: Allow
+                Action: ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+                Resource: !GetAtt LedgerTable.Arn
+              # The ingest direction reads its one source bucket from this task (copy and hash).
+              - !If
+                - IngestOn
+                - Effect: Allow
+                  Action: ["s3:GetObject"]
+                  Resource: !Sub "arn:aws:s3:::${IngestSourceBucketName}/*"
+                - !Ref AWS::NoValue
+              - !If
+                - UseKms
+                - Effect: Allow
+                  Action: ["kms:Decrypt"]
+                  Resource: !Ref ArchiveBucketKmsKeyArn
+                - !Ref AWS::NoValue
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+
+  FargateRestoreTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Condition: UseFargate
+    Properties:
+      Family: !Sub "${AWS::StackName}-restore-task"
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: !Ref FargateCpu
+      Memory: !Ref FargateMemory
+      RuntimePlatform:
+        CpuArchitecture: ARM64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !GetAtt FargateExecutionRole.Arn
+      TaskRoleArn: !GetAtt FargateRestoreTaskRole.Arn
+      ContainerDefinitions:
+        - Name: archive-task
+          Image: !Ref FargateImageUri
+          Essential: true
+          Environment:
+            - Name: ACCESS_POINT
+              Value: !Ref AccessPointAlias
+            - Name: LEDGER_TABLE
+              Value: !Ref LedgerTable
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref FargateLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: restore-task
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+
+  FargateTaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Condition: UseFargate
+    Properties:
+      Family: !Sub "${AWS::StackName}-archive-task"
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: !Ref FargateCpu
+      Memory: !Ref FargateMemory
+      RuntimePlatform:
+        CpuArchitecture: ARM64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !GetAtt FargateExecutionRole.Arn
+      TaskRoleArn: !GetAtt FargateTaskRole.Arn
+      ContainerDefinitions:
+        - Name: archive-task
+          Image: !Ref FargateImageUri
+          Essential: true
+          Environment:
+            - Name: ACCESS_POINT
+              Value: !Ref AccessPointAlias
+            - Name: LEDGER_TABLE
+              Value: !Ref LedgerTable
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref FargateLogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: archive-task
+      Tags:
+        - Key: UseCase
+          Value: archive-verify-delete
+        - Key: Phase
+          Value: data-lifecycle
+
+  # ---------------------------------------------------------------
+  # State machines
+  # ---------------------------------------------------------------
+  ArchiveStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub "${AWS::StackName}-archive"
+      DefinitionUri: statemachine/archive.asl.json
+      DefinitionSubstitutions:
+        SelectFunctionArn: !GetAtt SelectFunction.Arn
+        OntapFunctionArn: !If [UseOntap, !GetAtt OntapRestFunction.Arn, !Sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:ontap-rest-not-deployed"]
+        RecordFunctionArn: !GetAtt RecordFunction.Arn
+        LedgerFunctionArn: !GetAtt LedgerFunction.Arn
+        ApprovalFunctionArn: !GetAtt ApprovalFunction.Arn
+        DeleteFunctionArn: !GetAtt DeleteFunction.Arn
+        SummarizeFunctionArn: !GetAtt SummarizeFunction.Arn
+        EcsClusterArn: !If [UseFargate, !GetAtt EcsCluster.Arn, !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/fargate-not-deployed"]
+        TaskDefinitionArn: !If [UseFargate, !Ref FargateTaskDefinition, !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/fargate-not-deployed:1"]
+      Tracing:
+        Enabled: true
+      Logging:
+        Level: !Ref StateMachineLogLevel
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt ArchiveStateMachineLogGroup.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref SelectFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref RecordFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref LedgerFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ApprovalFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref DeleteFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref SummarizeFunction
+        - !If
+          - UseOntap
+          - LambdaInvokePolicy:
+              FunctionName: !Ref OntapRestFunction
+          - !Ref AWS::NoValue
+        - Statement:
+            # Execution logging. These are the actions Step Functions documents for a state machine that
+            # writes to CloudWatch Logs; they do not accept a resource narrower than "*". They are in the
+            # same policy document as the rest so that they exist when the state machine is created.
+            - Effect: Allow
+              Action:
+                - logs:CreateLogDelivery
+                - logs:GetLogDelivery
+                - logs:UpdateLogDelivery
+                - logs:DeleteLogDelivery
+                - logs:ListLogDeliveries
+                - logs:PutResourcePolicy
+                - logs:DescribeResourcePolicies
+                - logs:DescribeLogGroups
+              Resource: "*"
+            # Distributed Map child executions of this state machine.
+            - Effect: Allow
+              Action: ["states:StartExecution"]
+              Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-archive"
+            - Effect: Allow
+              Action: ["states:DescribeExecution", "states:StopExecution"]
+              Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${AWS::StackName}-archive/*"
+            # CopyObject reads from the Access Point and writes to the archive (and second) bucket.
+            - Effect: Allow
+              Action: ["s3:GetObject"]
+              Resource:
+                - !Sub "${AccessPointArn}/object/*"
+                - !Sub "arn:aws:s3:::${AccessPointAlias}/*"
+            - Effect: Allow
+              Action: ["s3:GetObject", "s3:PutObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/*"
+            - Effect: Allow
+              Action: ["s3:ListBucket"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}"
+            - !If
+              - HasSecondCopy
+              - Effect: Allow
+                Action: ["s3:GetObject", "s3:PutObject"]
+                Resource: !Sub "arn:aws:s3:::${SecondCopyBucketName}/*"
+              - !Ref AWS::NoValue
+            - !If
+              - UseKms
+              - Effect: Allow
+                Action: ["kms:GenerateDataKey", "kms:Decrypt"]
+                Resource: !Ref ArchiveBucketKmsKeyArn
+              - !Ref AWS::NoValue
+            - !If
+              - UseFargate
+              - Effect: Allow
+                Action: ["ecs:RunTask"]
+                Resource: !Ref FargateTaskDefinition
+              - !Ref AWS::NoValue
+            - !If
+              - UseFargate
+              - Effect: Allow
+                Action: ["ecs:StopTask", "ecs:DescribeTasks"]
+                Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${AWS::StackName}-archive/*"
+              - !Ref AWS::NoValue
+            - !If
+              - UseFargate
+              - Effect: Allow
+                Action: ["iam:PassRole"]
+                Resource:
+                  - !GetAtt FargateExecutionRole.Arn
+                  - !GetAtt FargateTaskRole.Arn
+              - !Ref AWS::NoValue
+            # Not conditional on UseFargate: both definitions contain ecs:runTask.sync states whatever
+            # the parameters, and Step Functions checks the role for this managed rule when it creates
+            # the state machine. Without it a deploy with FargateImageUri empty is refused.
+            - Effect: Allow
+              Action: ["events:PutTargets", "events:PutRule", "events:DescribeRule"]
+              Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/StepFunctionsGetEventsForECSTaskRule"
+      Tags:
+        UseCase: archive-verify-delete
+        Phase: data-lifecycle
+
+  RestoreStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub "${AWS::StackName}-restore"
+      DefinitionUri: statemachine/restore.asl.json
+      DefinitionSubstitutions:
+        RestoreFunctionArn: !GetAtt RestoreFunction.Arn
+        EcsClusterArn: !If [UseFargate, !GetAtt EcsCluster.Arn, !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/fargate-not-deployed"]
+        RestoreTaskDefinitionArn: !If [UseFargate, !Ref FargateRestoreTaskDefinition, !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/fargate-not-deployed:1"]
+      Tracing:
+        Enabled: true
+      Logging:
+        Level: !Ref StateMachineLogLevel
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt RestoreStateMachineLogGroup.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref RestoreFunction
+        - Statement:
+            # Execution logging. These are the actions Step Functions documents for a state machine that
+            # writes to CloudWatch Logs; they do not accept a resource narrower than "*". They are in the
+            # same policy document as the rest so that they exist when the state machine is created.
+            - Effect: Allow
+              Action:
+                - logs:CreateLogDelivery
+                - logs:GetLogDelivery
+                - logs:UpdateLogDelivery
+                - logs:DeleteLogDelivery
+                - logs:ListLogDeliveries
+                - logs:PutResourcePolicy
+                - logs:DescribeResourcePolicies
+                - logs:DescribeLogGroups
+              Resource: "*"
+            - Effect: Allow
+              Action: ["states:StartExecution"]
+              Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-restore"
+            - Effect: Allow
+              Action: ["states:DescribeExecution", "states:StopExecution"]
+              Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${AWS::StackName}-restore/*"
+            - Effect: Allow
+              Action: ["s3:GetObject", "s3:RestoreObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/*"
+            - Effect: Allow
+              Action: ["s3:PutObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+            - Effect: Allow
+              Action: ["s3:ListBucket"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}"
+            # CopyObject writes the restored file back through the Access Point.
+            - Effect: Allow
+              Action: ["s3:PutObject"]
+              Resource:
+                - !Sub "${AccessPointArn}/object/*"
+                - !Sub "arn:aws:s3:::${AccessPointAlias}/*"
+            - !If
+              - UseKms
+              - Effect: Allow
+                Action: ["kms:GenerateDataKey", "kms:Decrypt"]
+                Resource: !Ref ArchiveBucketKmsKeyArn
+              - !Ref AWS::NoValue
+            - !If
+              - UseFargate
+              - Effect: Allow
+                Action: ["ecs:RunTask"]
+                Resource: !Ref FargateRestoreTaskDefinition
+              - !Ref AWS::NoValue
+            - !If
+              - UseFargate
+              - Effect: Allow
+                Action: ["ecs:StopTask", "ecs:DescribeTasks"]
+                Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${AWS::StackName}-archive/*"
+              - !Ref AWS::NoValue
+            - !If
+              - UseFargate
+              - Effect: Allow
+                Action: ["iam:PassRole"]
+                Resource:
+                  - !GetAtt FargateExecutionRole.Arn
+                  - !GetAtt FargateRestoreTaskRole.Arn
+              - !Ref AWS::NoValue
+            # Not conditional on UseFargate: both definitions contain ecs:runTask.sync states whatever
+            # the parameters, and Step Functions checks the role for this managed rule when it creates
+            # the state machine. Without it a deploy with FargateImageUri empty is refused.
+            - Effect: Allow
+              Action: ["events:PutTargets", "events:PutRule", "events:DescribeRule"]
+              Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/StepFunctionsGetEventsForECSTaskRule"
+      Tags:
+        UseCase: archive-verify-delete
+        Phase: data-lifecycle
+
+  IngestStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Condition: IngestOn
+    Properties:
+      Name: !Sub "${AWS::StackName}-ingest"
+      DefinitionUri: statemachine/ingest.asl.json
+      DefinitionSubstitutions:
+        IngestFunctionArn: !GetAtt IngestFunction.Arn
+        ApprovalFunctionArn: !GetAtt ApprovalFunction.Arn
+        EcsClusterArn: !If [UseFargate, !GetAtt EcsCluster.Arn, !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:cluster/fargate-not-deployed"]
+        RestoreTaskDefinitionArn: !If [UseFargate, !Ref FargateRestoreTaskDefinition, !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/fargate-not-deployed:1"]
+      Tracing:
+        Enabled: true
+      Logging:
+        Level: !Ref StateMachineLogLevel
+        IncludeExecutionData: false
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt IngestStateMachineLogGroup.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref IngestFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ApprovalFunction
+        - Statement:
+            - Effect: Allow
+              Action:
+                - logs:CreateLogDelivery
+                - logs:GetLogDelivery
+                - logs:UpdateLogDelivery
+                - logs:DeleteLogDelivery
+                - logs:ListLogDeliveries
+                - logs:PutResourcePolicy
+                - logs:DescribeResourcePolicies
+                - logs:DescribeLogGroups
+              Resource: "*"
+            - Effect: Allow
+              Action: ["states:StartExecution"]
+              Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-ingest"
+            - Effect: Allow
+              Action: ["states:DescribeExecution", "states:StopExecution"]
+              Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:execution:${AWS::StackName}-ingest/*"
+            # The Map reads the item list and writes its results below manifests/.
+            - Effect: Allow
+              Action: ["s3:GetObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+            - Effect: Allow
+              Action: ["s3:PutObject"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}/manifests/*"
+            - Effect: Allow
+              Action: ["s3:ListBucket"]
+              Resource: !Sub "arn:aws:s3:::${ArchiveBucketName}"
+            # Restore request, head and CopyObject source: the one source bucket, read and restore only.
+            - Effect: Allow
+              Action: ["s3:GetObject", "s3:RestoreObject"]
+              Resource: !Sub "arn:aws:s3:::${IngestSourceBucketName}/*"
+            # CopyObject writes the ingested file through the Access Point. A key that exists is checked first
+            # and never overwritten.
+            - Effect: Allow
+              Action: ["s3:PutObject"]
+              Resource:
+                - !Sub "${AccessPointArn}/object/*"
+                - !Sub "arn:aws:s3:::${AccessPointAlias}/*"
+            - !If
+              - UseFargate
+              - Effect: Allow
+                Action: ["ecs:RunTask"]
+                Resource: !Ref FargateRestoreTaskDefinition
+              - !Ref AWS::NoValue
+            - !If
+              - UseFargate
+              - Effect: Allow
+                Action: ["ecs:StopTask", "ecs:DescribeTasks"]
+                Resource: !Sub "arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task/${AWS::StackName}-archive/*"
+              - !Ref AWS::NoValue
+            - !If
+              - UseFargate
+              - Effect: Allow
+                Action: ["iam:PassRole"]
+                Resource:
+                  - !GetAtt FargateExecutionRole.Arn
+                  - !GetAtt FargateRestoreTaskRole.Arn
+              - !Ref AWS::NoValue
+            # Not conditional on UseFargate, for the reason given at RestoreStateMachine.
+            - Effect: Allow
+              Action: ["events:PutTargets", "events:PutRule", "events:DescribeRule"]
+              Resource: !Sub "arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:rule/StepFunctionsGetEventsForECSTaskRule"
+      Tags:
+        UseCase: archive-verify-delete
+        Phase: data-lifecycle
+  # ---------------------------------------------------------------
+  # Failure notification
+  # ---------------------------------------------------------------
+  ExecutionFailureRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Notify when an archive, restore or ingest execution fails, times out or is aborted
+      EventPattern:
+        source: ["aws.states"]
+        detail-type: ["Step Functions Execution Status Change"]
+        detail:
+          status: ["FAILED", "TIMED_OUT", "ABORTED"]
+          stateMachineArn:
+            - !Ref ArchiveStateMachine
+            - !Ref RestoreStateMachine
+            - !If [IngestOn, !Ref IngestStateMachine, !Ref AWS::NoValue]
+      Targets:
+        - Arn: !Ref NotificationTopic
+          Id: SnsFailureTarget
+
+  NotificationTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Properties:
+      Topics:
+        - !Ref NotificationTopic
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowEventBridgePublish
+            Effect: Allow
+            Principal:
+              Service: events.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref NotificationTopic
+            Condition:
+              ArnEquals:
+                "aws:SourceArn": !GetAtt ExecutionFailureRule.Arn
+          # A key policy that allows CloudWatch is not enough: the topic policy must allow it as well. The
+          # first deployment had only the EventBridge statement, and an alarm's action failed with
+          # "CloudWatch Alarms is not authorized to perform: SNS:Publish".
+          - Sid: AllowCloudWatchAlarmsPublish
+            Effect: Allow
+            Principal:
+              Service: cloudwatch.amazonaws.com
+            Action: sns:Publish
+            Resource: !Ref NotificationTopic
+            Condition:
+              StringEquals:
+                "aws:SourceAccount": !Ref AWS::AccountId
+              ArnLike:
+                "aws:SourceArn": !Sub "arn:${AWS::Partition}:cloudwatch:${AWS::Region}:${AWS::AccountId}:alarm:${AWS::StackName}-*"
+
+  # ---------------------------------------------------------------
+  # Alarms. All of them publish to the notification topic. The metrics a function writes carry the
+  # dimensions FunctionName=archive-verify-delete, Environment=<stack name>, UseCase=archive-verify-delete.
+  # ---------------------------------------------------------------
+  ArchiveExecutionsFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: An archive execution failed, timed out or was aborted
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref NotificationTopic]
+      Metrics:
+        - Id: failed
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/States
+              MetricName: ExecutionsFailed
+              Dimensions: [{Name: StateMachineArn, Value: !Ref ArchiveStateMachine}]
+            Period: 300
+            Stat: Sum
+        - Id: timedout
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/States
+              MetricName: ExecutionsTimedOut
+              Dimensions: [{Name: StateMachineArn, Value: !Ref ArchiveStateMachine}]
+            Period: 300
+            Stat: Sum
+        - Id: aborted
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/States
+              MetricName: ExecutionsAborted
+              Dimensions: [{Name: StateMachineArn, Value: !Ref ArchiveStateMachine}]
+            Period: 300
+            Stat: Sum
+        - Id: bad
+          Expression: failed + timedout + aborted
+          Label: Archive executions that did not succeed
+
+  RestoreExecutionsFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A restore execution failed, timed out or was aborted
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref NotificationTopic]
+      Metrics:
+        - Id: failed
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/States
+              MetricName: ExecutionsFailed
+              Dimensions: [{Name: StateMachineArn, Value: !Ref RestoreStateMachine}]
+            Period: 300
+            Stat: Sum
+        - Id: timedout
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/States
+              MetricName: ExecutionsTimedOut
+              Dimensions: [{Name: StateMachineArn, Value: !Ref RestoreStateMachine}]
+            Period: 300
+            Stat: Sum
+        - Id: aborted
+          ReturnData: false
+          MetricStat:
+            Metric:
+              Namespace: AWS/States
+              MetricName: ExecutionsAborted
+              Dimensions: [{Name: StateMachineArn, Value: !Ref RestoreStateMachine}]
+            Period: 300
+            Stat: Sum
+        - Id: bad
+          Expression: failed + timedout + aborted
+          Label: Restore executions that did not succeed
+
+  ApprovalPendingAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: An approval request has waited longer than ApprovalAlarmHours. Check that the notification mail reached the approver
+      Namespace: FSxN-S3AP-Patterns
+      MetricName: ApprovalPendingHours
+      Dimensions:
+        - {Name: FunctionName, Value: archive-verify-delete}
+        - {Name: Environment, Value: !Ref "AWS::StackName"}
+        - {Name: UseCase, Value: archive-verify-delete}
+      Statistic: Maximum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: !Sub "${ApprovalAlarmHours}"
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref NotificationTopic]
+
+  FilesStuckDeletingAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A run ended with files still DELETING or APPROVED. If ApprovalSignatureInvalidAlarm also fired, run tools/verify_approval_chain.py first. Otherwise start the archive state machine with resume=true for that runId
+      Namespace: FSxN-S3AP-Patterns
+      MetricName: FilesStuckDeleting
+      Dimensions:
+        - {Name: FunctionName, Value: archive-verify-delete}
+        - {Name: Environment, Value: !Ref "AWS::StackName"}
+        - {Name: UseCase, Value: archive-verify-delete}
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref NotificationTopic]
+
+  FilesMismatchAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: An archived copy did not match the ledger (MISMATCH). Those files stay on the volume
+      Namespace: FSxN-S3AP-Patterns
+      MetricName: FilesMismatch
+      Dimensions:
+        - {Name: FunctionName, Value: archive-verify-delete}
+        - {Name: Environment, Value: !Ref "AWS::StackName"}
+        - {Name: UseCase, Value: archive-verify-delete}
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref NotificationTopic]
+
+  RestoreMismatchAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A restored file did not match the ledger digest (RESTORE_MISMATCH)
+      Namespace: FSxN-S3AP-Patterns
+      MetricName: RestoreMismatch
+      Dimensions:
+        - {Name: FunctionName, Value: archive-verify-delete}
+        - {Name: Environment, Value: !Ref "AWS::StackName"}
+        - {Name: UseCase, Value: archive-verify-delete}
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref NotificationTopic]
+
+  # The next three cover runs that end SUCCEEDED or COMPLETED_WITH_ERRORS while files were not archived, copied or
+  # deleted, which ArchiveExecutionsFailedAlarm does not see. Like the other metric alarms they act on the
+  # metric a function writes once at the end of a run, so each returns to OK after about five minutes (an alarm
+  # runs its actions only when its state changes). The ledger, not the alarm state, says what is still open.
+  FilesFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: A file ended in FAILED (an error while recording, copying or capturing attributes). Read the reason in the ledger before starting a new run
+      Namespace: FSxN-S3AP-Patterns
+      MetricName: FilesFailed
+      Dimensions:
+        - {Name: FunctionName, Value: archive-verify-delete}
+        - {Name: Environment, Value: !Ref "AWS::StackName"}
+        - {Name: UseCase, Value: archive-verify-delete}
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref NotificationTopic]
+
+  ApprovalSignatureInvalidAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The signed approval of a file did not verify and the file was not deleted. Run tools/verify_approval_chain.py before a resume
+      Namespace: FSxN-S3AP-Patterns
+      MetricName: ApprovalSignatureInvalid
+      Dimensions:
+        - {Name: FunctionName, Value: archive-verify-delete}
+        - {Name: Environment, Value: !Ref "AWS::StackName"}
+        - {Name: UseCase, Value: archive-verify-delete}
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref NotificationTopic]
+
+  IngestFailedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IngestOn
+    Properties:
+      AlarmDescription: An ingest run ended with files in FAILED (the copy step raised an error). The run is still reported as finished. List them in the ledger with status FAILED and read the reason attribute
+      Namespace: FSxN-S3AP-Patterns
+      MetricName: IngestFailed
+      Dimensions:
+        - {Name: FunctionName, Value: archive-verify-delete}
+        - {Name: Environment, Value: !Ref "AWS::StackName"}
+        - {Name: UseCase, Value: archive-verify-delete}
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref NotificationTopic]
+
+  IngestNotCopiedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IngestOn
+    Properties:
+      AlarmDescription: An ingest run ended with files that were listed or approved but not copied. This includes files whose approval lapsed while they waited for the restore (NOT_APPROVED, reason APPROVAL_EXPIRED; see approvalExpired in manifests/<runId>-result.json) and files whose signed approval did not verify. Start the run again with a larger ApprovalValidityHours or tier Standard
+      Namespace: FSxN-S3AP-Patterns
+      MetricName: IngestNotCopied
+      Dimensions:
+        - {Name: FunctionName, Value: archive-verify-delete}
+        - {Name: Environment, Value: !Ref "AWS::StackName"}
+        - {Name: UseCase, Value: archive-verify-delete}
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref NotificationTopic]
+
+  IngestMismatchAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: IngestOn
+    Properties:
+      AlarmDescription: A file copied to the Access Point did not match its source (INGEST_MISMATCH)
+      Namespace: FSxN-S3AP-Patterns
+      MetricName: IngestMismatch
+      Dimensions:
+        - {Name: FunctionName, Value: archive-verify-delete}
+        - {Name: Environment, Value: !Ref "AWS::StackName"}
+        - {Name: UseCase, Value: archive-verify-delete}
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref NotificationTopic]
+
+  # ApprovalPendingAlarm only works while the watchdog publishes ApprovalPendingHours (it runs every 15 minutes
+  # and publishes 0 when nothing waits). If the watchdog stops, the metric disappears and that alarm stays OK.
+  # This one treats a missing metric as a breach: no datapoint in three consecutive 15 minute periods.
+  WatchdogHeartbeatAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: The approval watchdog has published no ApprovalPendingHours for 45 minutes. While it is silent ApprovalPendingAlarm cannot fire, so approval requests may be missed. Check the watchdog function's errors and its schedule rule
+      Namespace: FSxN-S3AP-Patterns
+      MetricName: ApprovalPendingHours
+      Dimensions:
+        - {Name: FunctionName, Value: archive-verify-delete}
+        - {Name: Environment, Value: !Ref "AWS::StackName"}
+        - {Name: UseCase, Value: archive-verify-delete}
+      Statistic: SampleCount
+      Period: 900
+      EvaluationPeriods: 3
+      Threshold: 1
+      ComparisonOperator: LessThanThreshold
+      TreatMissingData: breaching
+      AlarmActions: [!Ref NotificationTopic]
+
+Outputs:
+  ArchiveStateMachineArn:
+    Description: 'Start with {"olderThanDays": N, "prefix": "..."}. dryRun defaults to true.'
+    Value: !Ref ArchiveStateMachine
+  RestoreStateMachineArn:
+    Description: 'Start with {"runId": "...", "keys": [...] or "prefix": "..."}, optional tier and days.'
+    Value: !Ref RestoreStateMachine
+  IngestStateMachineArn:
+    Condition: IngestOn
+    Description: 'Start with {"runId": "...", "sourceBucket": "...", "prefix": "..." or "keys": [...], "requestedBy": "<principal ARN>"}. requireApproval defaults to true.'
+    Value: !Ref IngestStateMachine
+  ArchiveBucketName:
+    Value: !Ref ArchiveBucket
+  LedgerTableName:
+    Value: !Ref LedgerTable
+  NotificationTopicArn:
+    Value: !Ref NotificationTopic
+  ApprovalSigningKeyArn:
+    Condition: SigningOn
+    Description: Key that signs the approval records. Pass it (or its alias) to tools/verify_approval_chain.py as --key-id.
+    Value: !GetAtt ApprovalSigningKey.Arn
+  ApprovalSigningKeyAliasName:
+    Condition: SigningOn
+    Value: !Sub "alias/${AWS::StackName}-approval-signing"
+  ApprovalTokenKeyArn:
+    Description: Key that encrypts the task tokens. An approver role needs kms:Decrypt on it (see the README).
+    Value: !GetAtt ApprovalTokenKey.Arn
+  # This stack takes an existing Access Point and does not manage its policy. After the deploy, render it from these
+  # role ARNs with tools/render_access_point_policy.py and attach it with
+  # `aws s3control put-access-point-policy` (see the README).
+  SelectRoleArn:
+    Value: !GetAtt SelectFunctionRole.Arn
+  RecordRoleArn:
+    Value: !GetAtt RecordFunctionRole.Arn
+  DeleteRoleArn:
+    Value: !GetAtt DeleteFunctionRole.Arn
+  RestoreFunctionRoleArn:
+    Value: !GetAtt RestoreFunctionRole.Arn
+  ArchiveStateMachineRoleArn:
+    Value: !GetAtt ArchiveStateMachineRole.Arn
+  RestoreStateMachineRoleArn:
+    Value: !GetAtt RestoreStateMachineRole.Arn
+  IngestFunctionRoleArn:
+    Condition: IngestOn
+    Value: !GetAtt IngestFunctionRole.Arn
+  IngestStateMachineRoleArn:
+    Condition: IngestOn
+    Value: !GetAtt IngestStateMachineRole.Arn
+  FargateTaskRoleArn:
+    Condition: UseFargate
+    Value: !GetAtt FargateTaskRole.Arn
+  FargateRestoreTaskRoleArn:
+    Condition: UseFargate
+    Value: !GetAtt FargateRestoreTaskRole.Arn
+  OntapRestSecurityGroupId:
+    Condition: UseOntap
+    Description: >-
+      Security group of the ONTAP REST function. Allow inbound TCP 443 from it on the security group of the
+      FSx for ONTAP file system, or the function cannot reach the management endpoint.
+    Value: !Ref OntapRestSecurityGroup

@@ -1,0 +1,12 @@
+# The single source of truth for the SDK layer the FSx API functions run with.
+#
+# The Lambda python3.13 runtime bundles an older boto3 than the 2026-11-23 FSx operations
+# need: a deployed FsxReadFunction answered "'FSx' object has no attribute
+# 'describe_snapmirror_relationships'" on 2026-12-01 although every unit test passed (they
+# use a fake client). `amplify/backend.ts` builds a layer from these two pins; layers sit
+# ahead of the runtime's own packages on the import path, so the layer's botocore wins.
+#
+# Exact, and the two equal: boto3 and botocore are released together and a mismatch fails
+# at import. 1.44.10 is the first version with the new FSx operations and `CloneConfiguration`.
+boto3==1.44.13
+botocore==1.44.13

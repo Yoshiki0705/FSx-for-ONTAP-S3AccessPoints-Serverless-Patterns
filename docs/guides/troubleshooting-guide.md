@@ -30,15 +30,16 @@ Lambda 関数のログに以下のようなエラーが出力される:
 
 ```
 S3ApHelperError: Access denied: ListObjectsV2 on S3 Access Point '<your-ap-alias>'.
-AccessDenied has two possible layers here.
-  1. AWS side — the IAM identity policy or the Access Point policy. ...
+AccessDenied has three possible layers here.
+  1. AWS side — the IAM identity policy, or an explicit Deny in the Access Point policy. ...
   2. ONTAP file-system side — on an AD-joined SVM (CIFS enabled), every data
      operation needs the SVM to reach its AD domain controllers. ...
+  3. ONTAP file-system permissions — the Access Point acts as its file system user ...
 To tell them apart, call HeadBucket on the same Access Point. ...
 ```
 
-> **メッセージが 2 つの層を挙げているのは意図的です。** `AccessDenied` は Layer 1（AWS 側）と
-> Layer 2（ファイルシステム側）の両方から返るため、片方だけを案内すると原因が他方にあるときに
+> **メッセージが AWS 側とファイルシステム側の両方を挙げているのは意図的です。** `AccessDenied` は Layer 1（AWS 側）と
+> Layer 2（ファイルシステム側。メッセージの 2 と 3）の両方から返るため、片方だけを案内すると原因が他方にあるときに
 > 真逆の方向へ調査が進みます。本文は `shared/s3ap_helper.py` の `access_denied_message()` が
 > 生成しています。
 
@@ -111,7 +112,7 @@ aws s3control get-access-point-policy \
 aws s3api head-bucket --bucket <your-ap-alias> --region ap-northeast-1
 ```
 
-**対処法**: AP に固定した ID（UNIX / Windows ユーザー）が対象パスに対して持つ権限を確認する。AD 参加 SVM の場合は AD DC への到達性も確認する（[AD 参加 SVM の S3 AP 前提条件](../ja/ad-joined-svm-s3ap-prerequisites.md)）。
+**対処法**: AP に固定した ID（UNIX / Windows ユーザー）が対象パスに対して持つ権限を確認する。`DeleteObject` と `PutObject` には親ディレクトリへの書き込み権限が要ります。例として、UNIX ユーザー `pcuser`（uid 65534）を固定した AP は、root 所有でモード 755 のディレクトリにあるファイルを読めても、`DeleteObject` は `AccessDenied` で失敗しました（2026-11-30、ap-northeast-1、`MULTI_AZ_2`、ONTAP 9.19.1P4D1）。AD 参加 SVM の場合は AD DC への到達性も確認する（[AD 参加 SVM の S3 AP 前提条件](../ja/ad-joined-svm-s3ap-prerequisites.md)）。
 
 ```bash
 # ONTAP CLI: AP に固定した ID の実効権限

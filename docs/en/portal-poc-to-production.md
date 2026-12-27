@@ -111,6 +111,12 @@ Estimate monthly costs before production:
 | Secrets Manager | $0.40/secret/month | 1 secret for ONTAP credentials |
 | Cognito | Free tier (50K MAU) | Typically no cost for internal teams |
 
+### 7. Hosting Protection (Shield and WAF)
+
+The published article said that Amplify Hosting is served through CloudFront, so AWS Shield Standard applies automatically, and that AWS WAF can be attached to the CloudFront distribution if extra rules are needed. The AWS documentation read on 2026-12-22 ([Firewall](https://docs.aws.amazon.com/amplify/latest/userguide/WAF-integration.html)) says that every Amplify app has, at no additional cost and enabled by default, a managed firewall built on AWS WAF (three rules: known bad inputs, the Amazon IP reputation list and the core rule set) and DDoS protection from AWS Shield Standard. Request bodies are inspected up to 16 KB, and the page describes uploading large files directly to S3 with a presigned URL.
+
+Not confirmed: that page sits under the "new AWS Amplify" announcement, and a separate Amplify Hosting User Guide exists. This repository has not checked whether the same text applies as written to Amplify Gen2 hosting, and the CloudFront delivery claim was not re-checked against a primary document this time. Before production, confirm against the current guide for the hosting you use.
+
 ---
 
 ## Deployment
@@ -124,6 +130,17 @@ git add amplify/portal-config.ts
 git commit -m "feat: connect portal to production FSx for ONTAP"
 git push origin main  # Amplify Hosting auto-deploys
 ```
+
+### Estimated Deployment Time
+
+These are the estimates from the published article. No run log was kept, and they were not re-measured on 2026-12-22. With no record of the environment or the number of runs, read them as rough guides and do not use them as a planning basis.
+
+| Stage | Time | Assumes |
+|---|---|---|
+| DemoMode deployment | About 15 minutes | Amplify CLI installed |
+| Add VPC and ONTAP connection | About 30 minutes | FSx for ONTAP file system running |
+| Audit log setup | About 20 minutes | CloudTrail and a Glue Crawler |
+| All features | About 60 minutes | Sum of the three above |
 
 ---
 

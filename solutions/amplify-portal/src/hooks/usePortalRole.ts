@@ -32,6 +32,7 @@ import {
   PORTAL_ROLES,
   ROLE_AUDITOR,
   ROLE_CONTRIBUTOR,
+  ROLE_PEERING_ADMIN,
   ROLE_STORAGE_ADMIN,
   SCOPE_EXTERNAL,
   type PortalRole,
@@ -56,6 +57,14 @@ export type PortalCapabilities = {
   /** True when the account is a `storage-admin`. */
   isAdmin: boolean;
   /**
+   * Create, change and delete cluster peers and SVM peers through the FSx API.
+   *
+   * Only `peering-admin`; `storage-admin` is deliberately not enough, because a cluster
+   * peer is an entry to an ONTAP cluster outside this AWS account. Not tied to
+   * `enforceRoles`: `fsxPeerMutation` names the group unconditionally.
+   */
+  canManagePeers: boolean;
+  /**
    * Upload, rename, move, trash, folder creation -- and folder download, because
    * `folderMutation` assembles a ZIP and carries the same rule as the other writes.
    */
@@ -71,6 +80,13 @@ export type PortalCapabilities = {
    * longer lifetimes go away.
    */
   canShareLinks: boolean;
+  /**
+   * Save and delete the caller's own use cases in Tools. `toolsUseCaseMutation` names
+   * every portal role, `viewer` included, because a use case is a personal template
+   * and writes nothing to the file system. Under `enforceRoles`, an account in no group
+   * yet still cannot.
+   */
+  canSaveUseCases: boolean;
   /** Use the AI endpoints: ask-about-file, semantic search, labels, OCR, agent chat. */
   canUseAi: boolean;
   /**
@@ -113,9 +129,11 @@ export function capabilitiesFromGroups(groups: string[]): PortalCapabilities {
     roles: [...roles],
     isExternal,
     isAdmin: groups.includes(ROLE_STORAGE_ADMIN),
+    canManagePeers: groups.includes(ROLE_PEERING_ADMIN),
     canWrite: !enforceRoles || holdsAny(WRITE_ROLES),
     canAudit: !enforceRoles || holdsAny(AUDIT_ROLES),
     canShareLinks: !isExternal || roleAllowsShareLinks,
+    canSaveUseCases: !enforceRoles || roles.length > 0,
     canUseAi: !isExternal || externalAiEnabled,
     // Not gated on `enforceRoles`: this one is IAM, granted per group in `backend.ts`.
     canUploadDirect: !isExternal && holdsAny(WRITE_ROLES),

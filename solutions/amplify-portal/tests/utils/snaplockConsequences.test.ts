@@ -67,6 +67,23 @@ describe("addPeriod", () => {
     );
   });
 
+  it("gives the same instant in every time zone, including across a daylight saving change", () => {
+    // 6 August to 6 February crosses a DST change in Los Angeles. Counting months in local
+    // time shifted the result by an hour there (01:00Z) while UTC and Tokyo gave 00:00Z,
+    // so the expiry shown for an irreversible lock depended on the viewer's zone.
+    const original = process.env.TZ;
+    try {
+      for (const zone of ["America/Los_Angeles", "Asia/Tokyo", "UTC", "Pacific/Auckland"]) {
+        process.env.TZ = zone;
+        expect(addPeriod(NOW, { years: 0, months: 6, days: 0 }).toISOString()).toBe(
+          "2027-02-06T00:00:00.000Z"
+        );
+      }
+    } finally {
+      if (original === undefined) delete process.env.TZ;
+      else process.env.TZ = original;
+    }
+  });
   it("rolls the year over", () => {
     expect(addPeriod(NOW, { years: 1, months: 0, days: 0 }).toISOString()).toBe(
       "2027-08-06T00:00:00.000Z"

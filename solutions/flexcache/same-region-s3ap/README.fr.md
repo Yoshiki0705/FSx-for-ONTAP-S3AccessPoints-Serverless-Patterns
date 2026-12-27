@@ -41,7 +41,7 @@ graph LR
 
 ## Prérequis
 
-- Système de fichiers FSx for ONTAP (ONTAP 9.12.1 ou supérieur)
+- Système de fichiers FSx for ONTAP (ONTAP 9.17.1 ou supérieur, au 2026-11-14)
 - 2 SVM (un pour Origin, un pour Cache ; même SVM possible mais séparation recommandée)
 - Identifiants fsxadmin stockés dans Secrets Manager
 - AWS CLI v2 avec sous-commande `fsx` disponible
@@ -96,7 +96,7 @@ cat /mnt/fc_cache/test/sample.txt
 | S3 AP sur FlexCache Cache Volume | Nécessite ONTAP 9.18.1+. Sur 9.17.1 et antérieur, seul Origin Volume supporte S3 AP |
 | Mode d'écriture FlexCache | Supporte write-around (synchrone, par défaut) et write-back (asynchrone, ONTAP 9.15.1+). N'est PAS en lecture seule |
 | Conflit S3 AP + write-back même fichier | Lorsque S3 AP et write-back modifient le même fichier, les données sales du Cache sont écartées (XLD revoke) |
-| SVM-DR non supporté | Les SVM contenant un S3 NAS bucket ne peuvent pas utiliser SVM-DR. Volume-level SnapMirror uniquement |
+| SVM-DR (Volume-level SnapMirror uniquement) | FSx for ONTAP ne supporte que Volume-level SnapMirror, pas SVM-DR ([guide de l'utilisateur AWS](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/scheduled-replication.html)). Cela vaut que la SVM contienne ou non un S3 NAS bucket |
 
 ## Nettoyage
 

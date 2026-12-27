@@ -56,6 +56,15 @@ text via `OutputWriter.get_text()` from the same FSx for ONTAP S3 Access Point
 the OCR Lambda wrote to, proving the symmetric read-side of the
 OutputWriter works in FSXN_S3AP mode.
 
+**Limit of the UC16 evidence**: the input was a 298-byte PDF with no body text
+(record: `phase7-troubleshooting.md` §10.3), and the listing shows
+`ocr-results/*.txt` and `redacted/*.txt` at 0 bytes. The run shows that the
+stages are wired and read each other's output. It does not show that
+classification, PII detection or redaction are correct on a real document;
+that has not been measured. The Region the Textract call actually used is not recorded in the listing;
+on 2026-05-11 Textract was not yet available in Tokyo (it launched there on
+2026-11-02) and the handler's default target was us-east-1.
+
 ### UC17 smart-city-geospatial (`uc17-demo/`) — Phase 7 Theme E verification
 
 - `s3ap-output-listing.txt` — 4 output files under `ai-outputs/uc17/`

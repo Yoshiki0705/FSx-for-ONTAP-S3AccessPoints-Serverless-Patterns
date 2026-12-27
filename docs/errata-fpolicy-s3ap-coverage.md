@@ -66,6 +66,7 @@ ONTAP ネイティブ監査ログ（AP 経由の操作を `Source=HTTP` / `Sourc
 | Phase / Part | 記事 | 追記が必要な箇所 |
 |---|---|---|
 | Phase 10 | [dev.to](https://dev.to/aws-builders/fpolicy-event-driven-pipeline-multi-account-stacksets-and-cost-optimization-fsx-for-ontap-s3-5bd6) | TL;DR の「FR-2 の代替パス」、および「なぜ FPolicy か」 |
+| Phase 11 | [dev.to](https://dev.to/aws-builders/production-ready-fpolicy-event-pipeline-across-17-ucs-fsx-for-ontap-s3-access-points-phase-11-57p8) | TL;DR の「FR-2 migration path」、第 7 節「FR-2 Migration Path」（「パラメータ変更だけで移行できる」とした記述）、「Who should care」と結論のうち FR-2 に触れる箇所。この記事は訂正を冒頭に置き、FR-2 の節を、AP 経由の書き込みを FPolicy が検知しない前提で書き直す（2026-12-23） |
 | Part 4（FPolicy Event-Driven） | [はてなブログ](https://hakobiya.hatenablog.com/entry/fsxn-s3ap-serverless-part4-event-driven-fpolicy) | TL;DR |
 | Phase 13 / Part 5 | [dev.to](https://dev.to/aws-builders/from-serverless-patterns-to-field-ready-reference-architecture-fsx-for-ontap-s3-access-points-dhj) / [はてなブログ](https://hakobiya.hatenablog.com/entry/fsxn-s3ap-serverless-part5-field-ready-28-patterns) | "Trigger strategy matters" の EVENT_DRIVEN |
 

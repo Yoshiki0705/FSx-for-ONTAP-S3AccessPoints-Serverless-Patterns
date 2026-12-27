@@ -111,6 +111,12 @@ export const portalConfig = {
 | Secrets Manager | $0.40/シークレット/月 | ONTAP 認証情報 1 件 |
 | Cognito | 無料枠 (50K MAU) | 社内チーム利用では通常無料 |
 
+### 7. ホスティングの保護（Shield と WAF）
+
+公開時の記事は「Amplify Hosting は CloudFront で配信されるので AWS Shield Standard が自動で適用され、追加の WAF ルールが必要なら CloudFront に AWS WAF をアタッチできる」と書いていました。2026-12-22 に読んだ AWS のドキュメント（[Firewall](https://docs.aws.amazon.com/amplify/latest/userguide/WAF-integration.html)）は、Amplify のアプリすべてに、AWS WAF を使うマネージドファイアウォール（既知の不正入力、Amazon の IP レピュテーションリスト、コアルールセットの 3 つのルール）と、AWS Shield Standard による DDoS 保護が追加費用なしで既定で有効だと書いています。リクエストボディの検査は 16 KB までで、大きなアップロードは署名付き URL で S3 へ直接送る前提の説明です。
+
+確認できていないこと: このページは「新しい AWS Amplify」の案内の下にあり、Amplify Hosting のユーザーガイドは別に存在します。Amplify Gen2 のホスティングに同じ記述がそのまま当てはまるかは、このリポジトリでは確認していません。CloudFront で配信されることも、今回は一次の文書で再確認していません。本番に出す前に、使うホスティングの現行のガイドで確認してください。
+
 ---
 
 ## デプロイ
@@ -124,6 +130,17 @@ git add amplify/portal-config.ts
 git commit -m "feat: connect portal to production FSx for ONTAP"
 git push origin main  # Amplify Hosting が自動デプロイ
 ```
+
+### デプロイ所要時間の見積り
+
+公開時の記事の見積りです。実行ログは残っておらず、2026-12-22 時点で再測定していません。環境や実行回数の記録がないので、所要時間の目安として読み、計画の根拠にしないでください。
+
+| 段階 | 所要時間 | 前提 |
+|---|---|---|
+| DemoMode のデプロイ | 約 15 分 | Amplify の CLI が導入済み |
+| VPC と ONTAP 接続の追加 | 約 30 分 | FSx for ONTAP のファイルシステムが稼働中 |
+| 監査ログの設定 | 約 20 分 | CloudTrail と Glue Crawler |
+| 全機能のデプロイ | 約 60 分 | 上の 3 つの合計 |
 
 ---
 

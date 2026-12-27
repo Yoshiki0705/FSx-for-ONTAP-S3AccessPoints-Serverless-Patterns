@@ -37,6 +37,15 @@ export interface PortalConfig {
   region: string;
   s3ApAlias: string;
   stateMachineArn: string;
+  /**
+   * Optional. One state machine per processing pattern, keyed by the pattern name
+   * (`UC10_CONSTRUCTION_BIM`, `OPS1_CAPACITY_RIGHTSIZING`). A pattern that is not listed
+   * starts `stateMachineArn`. Each entry becomes an AppSync environment variable
+   * (`SFN_ARN_UC10`); AppSync allows 50 per API.
+   * Find the ARNs with `aws stepfunctions list-state-machines` after deploying the
+   * patterns: the stack names differ between deployments, so they are not derived.
+   */
+  stateMachineArns?: Partial<Record<string, string>>;
   stateMachineResourceScope: string;
   s3ApResourceArns: string[];
   groupApMapping: Record<string, string>;
@@ -68,6 +77,16 @@ export interface PortalConfig {
     shareLinksByRole: Record<string, boolean>;
   };
 
+  // GenU-style tools (Tools section). Optional: when omitted, the AMPLIFY_PORTAL_* variables
+  // below decide, and image generation stays off.
+  tools?: {
+    webExtract?: boolean;
+    imageGeneration?: { enabled: boolean; region?: string; modelId?: string };
+    codeExecution?: boolean;
+    minutes?: boolean;
+    videoAnalysis?: { enabled: boolean; maxMegabytes?: number };
+    videoGeneration?: { enabled: boolean; outputBucket?: string; region?: string };
+  };
   bedrockKbId: string;
 
   // Bedrock Guardrails (PII detection/masking + content filtering)
@@ -121,6 +140,41 @@ export interface PortalConfig {
   ontapMgmtIp: string;
   ontapSecretName: string;
   ontapSvmName: string;
+  // The file system the FSx API screens operate on (fs-...). Required: the snapshot write
+  // function is scoped to it, and synth stops when it is empty. Its shape is checked at synth.
+  fsxFileSystemId: string;
+  // S3 Access Points clone screen (screen 3). The portal starts the Provision state machine of
+  // infrastructure/fsx-native-data-management/clone-with-s3ap.yaml and holds no clone IAM itself.
+  // Empty state machine ARN: the screen says "not configured" and the role gets no states permission.
+  fsxCloneProvisionStateMachineArn: string;
+  // The one non-root UNIX user every clone's access point acts as. Required (and never "root")
+  // once the state machine ARN is set; checked at synth.
+  fsxCloneFileSystemUser: string;
+  // Must equal the template's AccessPointNamePrefix (default "devclone-").
+  fsxCloneAccessPointPrefix: string;
+  // Cluster peer and SVM peer screen (screen 4). A peer connects the file system to an ONTAP
+  // cluster outside this AWS account, so creating one needs both values below. Either empty:
+  // the screen lists peers and deletes portal-created ones, every create is refused, and the
+  // write role gets no create permission. Other screens are not affected.
+  // CIDRs the peer cluster's intercluster LIF addresses must lie in. Empty list refuses every
+  // create. A /0 is refused at synth.
+  fsxPeerAllowedCidrs: string[];
+  // Customer managed KMS key (key ARN, not an alias) that encrypts the passphrase secrets the
+  // portal creates. FSx refused a secret under the AWS managed key (measured 2026-11-22).
+  fsxPeerPassphraseKmsKeyArn: string;
+  // Copy between the file portal's S3 Access Points and S3 buckets (screen 5). Each entry is a
+  // bucket the portal may copy to and from; the caller picks an entry by its position and never
+  // names a bucket. Empty list: the feature is off, the function is still created but its role
+  // has no grant on any bucket, and the file explorer shows no copy action. The bucket must be
+  // in the same Region as the Access Point. A bucket with default SSE-KMS encryption also needs
+  // `kms:` permissions for the function's role, which this configuration does not add.
+  //   bucket: bucket name. prefix: optional key prefix the copy is confined to ("" = whole bucket).
+  //   label: what the UI shows.
+  bucketCopyTargets: Array<{ bucket: string; prefix?: string; label: string }>;
+  // Largest object, in GiB, that "copy to bucket" accepts. The copy runs in one Lambda invocation
+  // (15 minutes), and the largest copy measured is 6 GiB, so this is a ceiling you set, not a
+  // measured limit. A multipart copy that runs short of time stops and aborts its upload.
+  bucketCopyMaxGiBToBucket: number;
   ontapVolumeName: string;
 
   // AWS Backup recovery-point listing (#459, read-only).
@@ -241,6 +295,7 @@ export const config: PortalConfig = {
    * source; leaving it empty is now a legible state rather than a broken one.
    */
   stateMachineArn: process.env.AMPLIFY_PORTAL_SFN_ARN || "",
+  stateMachineArns: {},
 
   // ─── Optional (defaults work for sandbox) ──────────────────────────────
 
@@ -454,6 +509,48 @@ export const config: PortalConfig = {
    * Leave empty to disable full-text search.
    */
   bedrockKbId: process.env.AMPLIFY_PORTAL_BEDROCK_KB_ID || "",
+  /**
+   * GenU-style tools: translate, proofread, diagram and run a saved use case on a file,
+   * extract a web page, and generate an image into a folder.
+   * Image generation is off unless enabled. Its model runs in `region`, which can be
+   * outside Japan: the prompt and the generated image are then processed there, and the
+   * Tools screen says so before the user sends anything.
+   * Web extraction fetches pages from the function (internet egress) and refuses private,
+   * link-local and metadata addresses.
+   */
+  tools: {
+    webExtract: process.env.AMPLIFY_PORTAL_WEB_EXTRACT_ENABLED !== "false",
+    imageGeneration: {
+      enabled: process.env.AMPLIFY_PORTAL_IMAGE_GENERATION_ENABLED === "true",
+      region: process.env.AMPLIFY_PORTAL_IMAGE_GENERATION_REGION || "us-west-2",
+      modelId: process.env.AMPLIFY_PORTAL_IMAGE_GENERATION_MODEL_ID || "stability.stable-image-core-v1:1",
+    },
+    // Code execution: the model writes a Python program and the AgentCore built-in Code
+    // Interpreter runs it with no network, on the selected file or typed text only. Off
+    // unless enabled. Up to 2 runs of 12 s each within 25 s per request.
+    codeExecution: process.env.AMPLIFY_PORTAL_CODE_EXECUTION_ENABLED === "true",
+    // Minutes: Amazon Transcribe turns a recording on the access point into text with speaker
+    // labels, then the text model writes minutes. Adds a private transcript bucket (objects
+    // expire after 1 day) and the Transcribe permissions. Off unless enabled.
+    minutes: process.env.AMPLIFY_PORTAL_MINUTES_ENABLED === "true",
+    // Video analysis (Nova 2 Lite reads the video straight from the access point, in one call).
+    // maxMegabytes: a larger file is refused before the model is called, because the call has to
+    // finish inside AppSync's 30 s. The default is the measured limit (docs/file-tools.md); raise it
+    // only after measuring your own videos.
+    videoAnalysis: {
+      enabled: process.env.AMPLIFY_PORTAL_VIDEO_ANALYSIS_ENABLED === "true",
+      maxMegabytes: Number(process.env.AMPLIFY_PORTAL_VIDEO_ANALYSIS_MAX_MB || 50),
+    },
+    // Video generation (Luma Ray v2, us-west-2 only). The prompt and the video are processed and
+    // stored outside Japan, and the Tools screen says so before anything is sent. The output bucket
+    // must already exist in that Region: deploy infrastructure/video-output-bucket.yaml there and use its
+    // BucketName. Enabling without outputBucket stops the deploy.
+    videoGeneration: {
+      enabled: process.env.AMPLIFY_PORTAL_VIDEO_GENERATION_ENABLED === "true",
+      outputBucket: process.env.AMPLIFY_PORTAL_VIDEO_GENERATION_BUCKET || "",
+      region: process.env.AMPLIFY_PORTAL_VIDEO_GENERATION_REGION || "us-west-2",
+    },
+  },
 
   /**
    * Bedrock Guardrail ID and version for PII detection/masking.
@@ -671,6 +768,25 @@ export const config: PortalConfig = {
 
   /** SVM name (default SVM for operations) */
   ontapSvmName: process.env.ONTAP_SVM_NAME || "",
+  /** File system ID (fs-...) the FSx API screens are scoped to. Required; synth stops when unset. */
+  fsxFileSystemId: process.env.FSX_FILE_SYSTEM_ID || "",
+  /** ARN of the clone-with-s3ap.yaml Provision state machine. Empty: the clone screen is "not configured". */
+  fsxCloneProvisionStateMachineArn: process.env.FSX_CLONE_PROVISION_STATE_MACHINE_ARN || "",
+  /** The non-root UNIX user the clone access points act as. Required when the ARN is set; "root" is refused. */
+  fsxCloneFileSystemUser: process.env.FSX_CLONE_FILE_SYSTEM_USER || "",
+  /** Access point name prefix; must equal the template's AccessPointNamePrefix. */
+  fsxCloneAccessPointPrefix: process.env.FSX_CLONE_ACCESS_POINT_PREFIX || "devclone-",
+  /** CIDRs the peer addresses must lie in (comma-separated in the environment). Empty: no create. */
+  fsxPeerAllowedCidrs: (process.env.FSX_PEER_ALLOWED_CIDRS || "")
+    .split(",")
+    .map((cidr) => cidr.trim())
+    .filter((cidr) => cidr !== ""),
+  /** Key ARN for the passphrase secrets. Empty: no create. */
+  fsxPeerPassphraseKmsKeyArn: process.env.FSX_PEER_PASSPHRASE_KMS_KEY_ARN || "",
+  /** Buckets the file portal may copy to and from (screen 5). Empty: the feature is off. */
+  bucketCopyTargets: [],
+  /** Size ceiling for "copy to bucket", in GiB. */
+  bucketCopyMaxGiBToBucket: 50,
 
   /** Default volume name for snapshot/lock operations */
   ontapVolumeName: process.env.ONTAP_VOLUME_NAME || "",

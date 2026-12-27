@@ -12,6 +12,8 @@ import { FileTagsBadges, FileTagsEditor } from "./FileTags";
 import { AiMetadataBadges, useAiMetadata } from "./AiMetadataBadges";
 import { SnapshotCompare } from "./SnapshotCompare";
 import { RowMenu } from "./RowMenu";
+import { BucketCopyFromButton, BucketCopyJobs, BucketCopyToButton } from "./BucketCopy";
+import { useBucketCopyJobs, useBucketCopyTargets } from "../hooks/useBucketCopy";
 import {
   CopyMoveButton,
   CreateFolderButton,
@@ -242,6 +244,11 @@ export function FileExplorer({
 
   /** Discard the accumulated pages so a rename, trash or restore is reflected. */
   const reloadListing = () => void refetch();
+  // Buckets the deployment configured for server-side copy. Empty when none is, or when this
+  // account may not use them, and the controls are then not drawn.
+  const bucketTargets = useBucketCopyTargets(canWrite);
+  // A copy that landed in this Access Point changes the listing.
+  const bucketCopies = useBucketCopyJobs(reloadListing);
 
   const navigateToFolder = (folderKey: string) => {
     setNav((prev) => ({ ...prev, prefix: folderKey }));
@@ -470,6 +477,15 @@ export function FileExplorer({
             the other writes even though the user is downloading. Nothing in the name
             says so, which is why it is grouped here rather than with the read paths. */}
         {canWrite && <FolderDownload currentPrefix={currentPrefix} />}
+        {/* An object coming in from a bucket is a write into this folder, so it is not
+            offered inside the trash for the same reason a new folder is not. */}
+        {!inTrash && canWrite && (
+          <BucketCopyFromButton
+            currentPrefix={currentPrefix}
+            targets={bucketTargets}
+            onStarted={bucketCopies.add}
+          />
+        )}
         <RestoreFromSnapshot currentPrefix={currentPrefix} />
         {/* An upload link is a presigned PUT: it writes on the holder's behalf, so the
             share rule and the write rule both apply. */}
@@ -528,6 +544,7 @@ export function FileExplorer({
       {capabilities !== null && !capabilities.canWrite && (
         <ReadOnlyBanner capabilities={capabilities} />
       )}
+      <BucketCopyJobs jobs={bucketCopies.jobs} onDismiss={bucketCopies.dismiss} />
 
       {selectedKeys.size > 0 && (
         <div className="file-bulk-bar">
@@ -765,6 +782,12 @@ export function FileExplorer({
                           currentPrefix={currentPrefix}
                           onChanged={reloadListing}
                         />
+                        <BucketCopyToButton
+                          fileKey={file.key}
+                          fileName={fileName}
+                          targets={bucketTargets}
+                          onStarted={bucketCopies.add}
+                        />
                         <FileRowActions
                           fileKey={file.key}
                           fileName={fileName}
@@ -850,7 +873,7 @@ function SortHeader({
 }) {
   const { t } = useTranslation();
   const active = sort.key === column;
-  const indicator = active ? (sort.dir === "asc" ? "▲" : "▼") : "";
+  const indicator = active ? <Icon name={sort.dir === "asc" ? "chevron-up" : "chevron-down"} /> : null;
   return (
     <button
       className={`file-sort-btn ${column} ${active ? "active" : ""}`}

@@ -13,6 +13,15 @@
 > [japanese-document-ocr-agent](../solutions/genai/japanese-document-ocr-agent/) を参照してください。
 > 東京の同期 API は 1 TPS が上限（[Endpoints and quotas](https://docs.aws.amazon.com/general/latest/gr/textract.html)）なので、
 > 既存パターンの既定を東京へ切り替える場合は、Map の同時実行数を見直す必要があります。
+>
+> **UC16（government-archives）も同じ状態です（2026-12-23 に `main` を読んで確認）**。
+> `template.yaml` の `CrossRegion` の既定は `us-east-1`、`UseCrossRegion` の既定は `"true"` で、
+> OCR ハンドラ（`functions/ocr/handler.py`）の既定のリージョンも `us-east-1` です。
+> ハンドラが呼ぶ Textract の操作は `AnalyzeDocument`（`FORMS`、`TABLES`）で、東京で提供されている操作に含まれます。
+> クロスリージョンの呼び出しが失敗すると、関数自身のリージョンの Textract を呼び、それも失敗すると空のテキストを返します。
+> 既定は変更していません。既存パターンの既定を決める作業は
+> [Issue #507](https://github.com/Yoshiki0705/FSx-for-ONTAP-S3AccessPoints-Serverless-Patterns/issues/507) で扱っています。
+> 東京の Textract で UC16 の OCR を実行した記録はありません。
 
 ## 概要
 
@@ -29,6 +38,7 @@ Amazon Textract と Amazon Comprehend Medical は ap-northeast-1（東京）リ�
 | UC12 | Textract | us-east-1 | 配送伝票 OCR |
 | UC13 | Textract | us-east-1 | 論文 PDF テキスト抽出 |
 | UC14 | Textract | us-east-1 | 見積書 OCR |
+| UC16 | Textract | us-east-1 | 公文書 OCR（既定。上の 2026-12-23 の注記を参照） |
 
 ## 対応リージョン一覧
 

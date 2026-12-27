@@ -66,6 +66,9 @@
   --color-warning-text: #92400e;
   --color-bg: #f9fafb;
   --color-surface: #ffffff;
+  /* Behind a Mermaid diagram (Tools). White in both themes: Mermaid draws with its own
+     light palette, and its dark lines are unreadable on the dark surface. */
+  --color-diagram-bg: #ffffff;
   /* Striped rows, table headings, hover fills — anything a shade off the surface. */
   --color-surface-subtle: #f1f5f9;
   --color-surface-hover: #f3f6f9;
@@ -131,6 +134,8 @@
   /* Not #000: a page that dark makes every surface above it glare. */
   --color-bg: #14171c;
   --color-surface: #1c2128;
+  /* Same as light: see the light block. Mermaid's palette needs a light backdrop. */
+  --color-diagram-bg: #ffffff;
   --color-surface-subtle: #232a33;
   --color-surface-hover: #2a323d;
   --color-border: #30363d;
@@ -315,6 +320,7 @@ body {
 /* Line icons (components/Icon.tsx). They follow the text colour, so both themes work. */
 .icon { display: inline-block; flex-shrink: 0; vertical-align: -0.125em; }
 .icon-lead { margin-inline-end: 0.4em; }
+.icon-trail { margin-inline-start: 0.4em; }
 /* A state dot beside a text label (components/Icon.tsx StatusDot). */
 .state-dot { display: inline-block; width: 0.6em; height: 0.6em; border-radius: 50%; margin-inline-end: 0.4em; vertical-align: 0.05em; background: var(--color-border-strong); }
 .state-dot-ok { background: var(--color-success); }
@@ -5211,6 +5217,53 @@ button[type="submit"]:disabled {
   margin-top: 0.3rem;
 }
 
+.agent-feedback-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  margin-top: 0.35rem;
+  font-size: 0.8rem;
+}
+.agent-feedback-form small {
+  color: var(--color-text-secondary);
+}
+.agent-feedback-actions {
+  display: flex;
+  gap: 0.4rem;
+}
+.agent-feedback-review {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0.5rem 0;
+  padding: 0.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  max-height: 40vh;
+  overflow: auto;
+}
+.agent-feedback-review-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+.agent-feedback-review small {
+  color: var(--color-text-secondary);
+}
+.agent-feedback-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+.agent-feedback-table th,
+.agent-feedback-table td {
+  padding: 0.3rem 0.4rem;
+  border-top: 1px solid var(--color-border);
+  text-align: left;
+  vertical-align: top;
+}
 /* P4: Trace Timeline */
 .agent-trace-timeline {
   margin: 0.4rem 0;
@@ -5946,7 +5999,7 @@ button[type="submit"]:disabled {
 .creator-field { display: flex; flex-direction: column; gap: 0.25rem; }
 .creator-field.flex-1 { flex: 1; }
 .creator-field label { font-size: 0.8rem; font-weight: 600; color: var(--color-text-secondary); }
-.creator-field input[type="text"], .creator-field textarea {
+.creator-field input[type="text"], .creator-field textarea, .creator-field select {
   padding: 0.5rem 0.75rem;
   border: 1px solid var(--color-border-strong);
   border-radius: 6px;
@@ -7099,6 +7152,7 @@ button[type="submit"]:disabled {
 }
 
 .fl-new-folder-panel input,
+.fl-copy-move-panel select,
 .fl-copy-move-panel input {
   width: 100%;
   padding: 0.35rem 0.5rem;
@@ -7224,4 +7278,176 @@ button[type="submit"]:disabled {
 .fc-split-guide .rm-hint,
 .rm-guide .rm-hint {
   margin-top: 0.6rem;
+}
+
+/* Job history table */
+.history-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.history-table th {
+  text-align: left;
+  font-weight: 600;
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--color-border-strong);
+}
+.history-table td { padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--color-border); vertical-align: middle; }
+.history-table td.prefix { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.8rem; }
+.history-table .view-btn {
+  padding: 0.3rem 0.6rem;
+  font-size: 0.78rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.history-table .view-btn:hover { background: var(--color-surface-hover); }
+
+/* --- Tools section (FileTools.tsx): translate, proofread, diagram, web, image, use cases --- */
+.file-tools { max-width: 960px; }
+.file-tools section { display: flex; flex-direction: column; gap: 0.75rem; }
+.file-tools textarea,
+.file-tools .form-group textarea {
+  width: 100%;
+  padding: 0.5rem;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font: inherit;
+}
+.ft-tabs { display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0.25rem; margin: 0.75rem 0; border-radius: var(--radius); background: var(--color-surface-subtle); }
+.ft-tab { display: inline-flex; align-items: center; padding: 0.4rem 0.8rem; border: none; border-radius: 6px; background: transparent; color: var(--color-text-secondary); cursor: pointer; font-size: 0.85rem; }
+.ft-tab.active { background: var(--color-surface); color: var(--color-primary-text); font-weight: 600; }
+.ft-source { display: flex; gap: 1rem; font-size: 0.85rem; }
+.ft-file { display: flex; align-items: center; padding: 0.4rem 0.6rem; border: 1px solid var(--color-border); border-radius: var(--radius); background: var(--color-surface-subtle); font-size: 0.85rem; word-break: break-all; }
+.ft-row { display: flex; flex-wrap: wrap; gap: 0.75rem; }
+.ft-row > .form-group { flex: 1 1 200px; }
+.ft-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.ft-result { display: flex; flex-direction: column; gap: 0.5rem; }
+.ft-pre { white-space: pre-wrap; padding: 0.75rem; border: 1px solid var(--color-border); border-radius: var(--radius); background: var(--color-surface-subtle); color: var(--color-text); font-size: 0.85rem; }
+.ft-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+.ft-table th, .ft-table td { padding: 0.35rem 0.5rem; border-top: 1px solid var(--color-border); text-align: left; vertical-align: top; }
+.ft-table del { text-decoration-color: var(--color-error); }
+.ft-diagram { overflow: auto; padding: 1rem; border: 1px solid var(--color-border); border-radius: var(--radius); background: var(--color-diagram-bg); }
+.ft-notice { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.6rem 0.75rem; border: 1px solid var(--color-warning); border-radius: var(--radius); background: var(--color-warning-bg); color: var(--color-warning-text); font-size: 0.85rem; }
+.ft-image { max-width: 100%; max-height: 512px; border: 1px solid var(--color-border); border-radius: var(--radius); }
+.ft-editor { display: flex; flex-direction: column; gap: 0.5rem; padding: 0.75rem; border: 1px solid var(--color-border); border-radius: var(--radius); }
+.ft-usecases { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 0.5rem; }
+.ft-usecases li { display: flex; justify-content: space-between; gap: 0.5rem; padding: 0.6rem; border: 1px solid var(--color-border); border-radius: var(--radius); background: var(--color-surface); }
+.ft-usecases li small { display: block; color: var(--color-text-secondary); }
+.ft-badge { display: inline-block; margin-left: 0.4rem; padding: 0 0.4rem; border: 1px solid var(--color-border); border-radius: 999px; color: var(--color-text-secondary); font-size: 0.75rem; }
+.ft-check { display: flex; align-items: center; gap: 0.4rem; font-size: 0.85rem; }
+.ft-file-input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.ai-panel-tools { display: flex; flex-wrap: wrap; gap: 0.4rem; padding: 0.5rem 0.75rem; }
+
+/* Copies between the Access Point and a configured bucket: one line each, newest first. */
+.bucket-copy-jobs {
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+  font-size: 0.85rem;
+}
+
+.bucket-copy-job {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.4rem 0.6rem;
+  margin-bottom: 0.25rem;
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+}
+
+.bucket-copy-job.done {
+  border-color: var(--color-success);
+}
+
+.bucket-copy-job.failed,
+.bucket-copy-job.timeout {
+  border-color: var(--color-error);
+}
+
+.bucket-copy-job-line {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.bucket-copy-job-error {
+  flex-basis: 100%;
+  color: var(--color-error-text);
+  overflow-wrap: anywhere;
+}
+
+/* The chooser of an object in a configured bucket, inside the bring-in panel. */
+.bucket-picker {
+  margin: 0.5rem 0;
+  padding: 0.5rem;
+  max-height: 14rem;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-surface-subtle);
+}
+
+.bucket-picker-path {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.25rem;
+}
+
+.bucket-picker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.bucket-picker-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  width: 100%;
+  padding: 0.25rem 0.35rem;
+  background: none;
+  border: none;
+  border-radius: var(--radius);
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.bucket-picker-item:hover:not(:disabled) {
+  background: var(--color-surface);
+}
+
+.bucket-picker-item:disabled {
+  color: var(--color-text-secondary);
+  cursor: not-allowed;
+}
+
+.bucket-picker-size {
+  margin-left: auto;
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+/* The name takes what the size leaves and wraps; without a minimum width the note beside it
+   squeezed a file name to one character per line in a long language. */
+.bucket-picker-name {
+  flex: 1 1 6rem;
+  min-width: 0;
+}
+
+.bucket-picker-note {
+  flex-basis: 100%;
+  padding-left: 1.5rem;
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
 }

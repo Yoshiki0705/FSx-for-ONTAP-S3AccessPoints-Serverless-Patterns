@@ -9,7 +9,7 @@
 
 ## 概要
 
-FSx for ONTAP File Portal はサイドバーナビゲーション（4 グループ × 18 セクション）で構成されています。各セクションは独立した機能を提供し、同一の FSx for ONTAP S3 Access Point 上のデータにアクセスします。
+FSx for ONTAP File Portal はサイドバーナビゲーション（4 グループ × 19 セクション）で構成されています。各セクションは独立した機能を提供し、同一の FSx for ONTAP S3 Access Point 上のデータにアクセスします。
 
 ![サイドバーレイアウト](screenshots/portal-sidebar-layout.png)
 
@@ -264,6 +264,10 @@ FSx for ONTAP File Portal はサイドバーナビゲーション（4 グルー�
 | 入力パス指定 | 処理対象ディレクトリ |
 | ジョブ投入 | Step Functions StartExecution（AppSync HTTP resolver） |
 
+パターンの一覧は、業種名と処理内容を選択中の言語で表示します（UC1 から UC28 と OPS1 の 29 件。FC7 は画面に出しません）。パターンごとのステートマシンの設定、ジョブ履歴、エージェント作成の業種テンプレートは、[業種別ユースケース](industry-use-cases.md)にデプロイした環境のスクリーンショット付きでまとめています。
+
+![処理パターンの一覧](screenshots/industry/process-patterns-ja.png)
+
 ---
 
 ### AI Chat（ツール実行エージェント）
@@ -274,7 +278,7 @@ FSx for ONTAP File Portal はサイドバーナビゲーション（4 グルー�
 |------|------|
 | モード選択 | 通常チャット / エージェントモード。管理設定でエージェントモードを無効化すると選択肢が消える |
 | ツール | ファイル一覧、読み取り、検索、および承認要求。エージェント定義のツールは実在するツールとの積集合になる |
-| アクション承認 | 変更を伴う操作はカードで提示され、ユーザーの承認まで実行されない |
+| アクション承認 | エージェントが変更を伴う操作を提案すると、カードで提示して応答を止める。承認ボタンも拒否ボタンも、ポータルが書き込みを実行するわけではなく、画面を閉じてメッセージを足すだけ（エージェントのツールに書き込みはない。根拠は [IMPLEMENTATION](IMPLEMENTATION.md) の「Agent Chat」の節） |
 | 保存済みエージェントの実行 | Agent Directory から起動すると、その定義（システムプロンプト + ツール）で実行される。実行中はバッジで定義名を表示し、モード選択は隠れる |
 | チームの実行 | Multi-Agent Teams から起動。メンバー構成とロールを 1 ターンのスーパーバイザーとして実行する（並行エージェントではない） |
 
@@ -611,7 +615,7 @@ CloudTrail S3 データイベントを Athena で検索。フィルター: フ�
 | ツール | チェック内容 |
 |--------|------------|
 | cdk-nag (AwsSolutionsChecks) | IAM 過剰権限、暗号化、ログ保持 |
-| CDK ハーネステスト (146 assertions) | Lambda 数、ランタイム、環境変数 |
+| CDK ハーネステスト 構造アサーション 208 tests | Lambda 数、ランタイム、環境変数 |
 | IAM Access Analyzer | ポリシーの SECURITY_WARNING 検知 |
 | floci 統合テスト (9 tests) | S3 ListObjectsV2 + Delimiter 動作 |
 

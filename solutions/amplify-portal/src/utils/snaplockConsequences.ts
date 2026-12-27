@@ -124,15 +124,22 @@ export function parseIsoPeriod(period: string): SnaplockPeriod | null {
  *
  * Months are added as calendar months rather than 30-day blocks, because that
  * is what ONTAP reports back as `expiry_time` and a date the operator can check
- * against the console is worth more than an approximation. `setMonth` rolls the
+ * against the console is worth more than an approximation. `setUTCMonth` rolls the
  * year over on its own, and clamps 31 January + 1 month to early March the same
  * way the platform does.
+ *
+ * The arithmetic is in UTC, not in the browser's time zone. The local-time setters
+ * moved the result by an hour wherever the zone's offset differs between the two
+ * dates (daylight saving), so the same retention period gave a different expiry
+ * instant in Los Angeles than in Tokyo or on a CI runner. ONTAP reports `expiry_time`
+ * as an instant; counting calendar months on that instant in UTC is the one reading
+ * that does not depend on who is looking.
  */
 export function addPeriod(from: Date, period: SnaplockPeriod): Date {
   const out = new Date(from.getTime());
-  out.setFullYear(out.getFullYear() + period.years);
-  out.setMonth(out.getMonth() + period.months);
-  out.setDate(out.getDate() + period.days);
+  out.setUTCFullYear(out.getUTCFullYear() + period.years);
+  out.setUTCMonth(out.getUTCMonth() + period.months);
+  out.setUTCDate(out.getUTCDate() + period.days);
   return out;
 }
 

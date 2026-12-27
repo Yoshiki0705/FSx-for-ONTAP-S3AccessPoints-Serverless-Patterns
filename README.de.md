@@ -1,14 +1,14 @@
 # FSx for ONTAP S3 Access Points — Serverless-Muster
 
-![tests](https://img.shields.io/badge/tests-2%2C162%2B%20passed-brightgreen) ![cfn-lint](https://img.shields.io/badge/cfn--lint-0%20errors-brightgreen) ![ruff](https://img.shields.io/badge/ruff-0%20errors-brightgreen) ![patterns](https://img.shields.io/badge/patterns-42%2B-blue) ![region](https://img.shields.io/badge/verified-ap--northeast--1-blue)
+![tests](https://img.shields.io/badge/tests-2%2C162%2B%20passed-brightgreen) ![cfn-lint](https://img.shields.io/badge/cfn--lint-0%20errors-brightgreen) ![ruff](https://img.shields.io/badge/ruff-0%20errors-brightgreen) ![region](https://img.shields.io/badge/verified-ap--northeast--1-blue)
 
 🌐 **Language / 言語**: [日本語](README.md) | [English](README.en.md) | [한국어](README.ko.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [Français](README.fr.md) | Deutsch | [Español](README.es.md)
 
 ---
 
-> **45+ Referenzmuster** für die serverlose Verarbeitung von Enterprise-NAS-Daten auf FSx for ONTAP über S3 Access Points — **keine Datenkopie erforderlich**.
+> **Referenzmuster** für die serverlose Verarbeitung von Enterprise-NAS-Daten auf FSx for ONTAP über S3 Access Points — **keine Datenkopie erforderlich**.
 >
-> 28 Branchen-UCs + 7 Operations (OPS) + 10 FlexCache/FlexClone/SnapMirror + 2 GenAI + SAP + HA-Überwachung + Event-Driven + Edge-Bereitstellung + File Portal UI
+> 28 Branchen-UCs + 7 Operations (OPS) + 10 FlexCache/FlexClone/SnapMirror + GenAI + SAP + HA-Überwachung + Event-Driven + Edge-Bereitstellung + File Portal UI
 
 | | |
 |---|---|
@@ -93,12 +93,17 @@
 | [`amplify-portal/`](solutions/amplify-portal/) | File Portal UI (Amplify Gen2) |
 | [`nextcloud-test/`](solutions/nextcloud-test/) | File Portal UI (Nextcloud Docker) |
 
+### Datenlebenszyklus
+| Verzeichnis | Zusammenfassung |
+|---|---|
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | Kopiert selten genutzte Dateien in einen Bucket mit S3-Glacier-Speicherklasse und entfernt sie nach Abgleich und Freigabe aus dem Volume. In umgekehrter Richtung übernimmt dieselbe AWS-SAM-Vorlage auch Objekte aus einem S3-Bucket in das FSx-for-ONTAP-Volume |
+
 ### Infrastruktur und gemeinsame Module
 
 | Verzeichnis | Zusammenfassung |
 |---|---|
 | [`shared/`](shared/) | Gemeinsame Python-Module (S3ApHelper, OntapClient, Observability) |
-| [`operations/`](operations/) | 6 Betriebsoptimierungsmuster |
+| [`operations/`](operations/) | 7 Betriebsoptimierungsmuster |
 | [`infrastructure/handson-lab/`](infrastructure/handson-lab/) | Hands-on Lab IaC (VPC/AD/FSx/EC2/S3AP) |
 | [`docs/`](docs/) | Designleitfäden und Benchmarks (40+ Dokumente) |
 | [`scripts/`](scripts/) | Bereitstellung, Benchmarks, Hilfsprogramme |

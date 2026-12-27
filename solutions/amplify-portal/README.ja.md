@@ -19,6 +19,7 @@ AWS はビルディングブロック（S3 API、Cognito、AppSync）を提供�
 - **[管理機能マップ](docs/admin-capability-map.md)** — 各インターフェースの担当範囲、20 パネルの実装状況、System Manager の機能領域との対応、ONTAP REST エンドポイント対応
 - **[リソース管理デモガイド](docs/resource-management-demo-guide.md)** — 20 パネルの操作手順（FlexCache / FlexClone / SnapMirror / ローカルユーザー / 名前マッピング / Vscan / FPolicy / クラスター・SVM ピアリング / クラスター情報を含む）
 - **[管理者デモガイド](../../docs/en/admin-resource-management-demo.md)** — リソース管理 + ARP/AI の E2E デモシナリオ
+- **[業種別ユースケース](docs/industry-use-cases.md)** — UC1 から UC28 の処理パターン、パターンごとのステートマシン、ジョブ履歴、業種別のエージェントテンプレート（スクリーンショット付き）
 - **[AI Agent デモガイド](docs/ai-agent-demo-guide.md)** — AI Agent Chat、セマンティック検索、ガードレール、HITL
 - **[構成図インデックス](../../docs/architecture-diagrams.md)** — 全 13 枚の構成図（ライトテーマ / ダークテーマ）
 
@@ -44,6 +45,7 @@ AWS はビルディングブロック（S3 API、Cognito、AppSync）を提供�
 | **Multi-Agent Teams** | ロール割当（Supervisor/Collaborator/Reviewer）付きチームウィザード |
 | **KB Smart Routing** | マルチテナントアクセス制御のためのグループベース KB 検索スコープフィルタリング |
 | **Admin Feature Gates** | AI 機能はデフォルト無効、管理パネルから機能単位でトグル |
+| **ツール** | 選択中のファイルの翻訳・校正・図の生成（Mermaid）、Web 抽出、フォルダに保存する画像の生成（既定で無効。us-west-2 で処理）、保存したプロンプトのテンプレート。ファイルの読み取りは AI の質問と同じ境界を通る（[ガイド](docs/file-tools.md)） |
 
 ## アーキテクチャ
 
@@ -131,7 +133,7 @@ sequenceDiagram
 
 ---
 
-## ポータル UI — サイドバーレイアウト（18 セクション）
+## ポータル UI — サイドバーレイアウト（19 セクション）
 
 ![Sidebar Layout](docs/screenshots/portal-sidebar-layout.png)
 *左サイドバー: グループ化されたナビゲーション。中央: アクティブなセクションコンテンツ。右: AI アシスタント（ファイル選択時）。*
@@ -149,6 +151,7 @@ sequenceDiagram
 | | Job History | 過去の実行履歴（DynamoDB、オーナースコープ） |
 | | Analytics | Glue Data Catalog 上の Athena SQL |
 | | Agent Directory | 保存済みエージェント定義の実行・編集・共有 |
+| | ツール | 選択中のファイルの翻訳・校正・図の生成、Web 抽出、フォルダへの画像の生成（既定で無効）、保存したユースケース |
 | **Data Protection** | Snapshots | ONTAP スナップショット一覧 + FlexClone リストア |
 | | Lock | SnapLock (WORM) + S3 Object Lock ステータス |
 | | ARP/AI | Autonomous Ransomware Protection ステータス |
@@ -484,6 +487,16 @@ amplify-fsxns3apamplifyportal-dev2-sandbox-9876543210   ← 開発者 2
 ```
 
 同じ AWS アカウントを共有しますが、相互に干渉しません。`npx ampx sandbox --identifier custom-name` で明示的な命名も可能です。
+
+### 12. 設定したアクセスポイントが実在するかの確認
+既存の sandbox を引き継ぐと、`s3ApAlias`（または `AMPLIFY_PORTAL_S3AP_ALIAS`）が指す S3 Access Point が、ボリュームごと削除済みのことがあります。デプロイも `make portal-preflight` も、これに気付きません。preflight が比べるのは設定とデプロイ済みのスタックで、実在するアクセスポイントではないためです。削除済みのアクセスポイントへの S3 の呼び出しは `AccessDenied`（"Could not access through this access point"）で失敗し、権限の問題に見えます。権限を調べる前に、エイリアスが実在するかを確かめてください:
+```bash
+# アクセスポイントの名前と状態を表示する。何も表示されなければ、アクセスポイントは存在しない
+aws fsx describe-s3-access-point-attachments \
+  --query "S3AccessPointAttachments[?S3AccessPoint.Alias=='<s3ApAlias>'].[Name,Lifecycle]" \
+  --output text
+```
+使い捨てのアクセスポイントで確かめるときは、`portal-config.ts` を書き換えず、その 1 回のデプロイ（`./scripts/sandbox.sh --once`）にだけ `AMPLIFY_PORTAL_S3AP_ALIAS` を付けます。確認後は付けずにもう一度デプロイし、sandbox を元に戻します。git で管理しない値（アクセスポイント、ONTAP の接続、VPC など）が空になるデプロイは止まります。これは意図した保護です。
 
 ---
 

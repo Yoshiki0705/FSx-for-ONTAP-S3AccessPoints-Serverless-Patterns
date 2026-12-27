@@ -67,6 +67,7 @@ with CloudTrail data events by timestamp.
 | Phase / Part | Article | Where the correction belongs |
 |---|---|---|
 | Phase 10 | [dev.to](https://dev.to/aws-builders/fpolicy-event-driven-pipeline-multi-account-stacksets-and-cost-optimization-fsx-for-ontap-s3-5bd6) | The TL;DR line calling it the FR-2 alternative, and "Why FPolicy" |
+| Phase 11 | [dev.to](https://dev.to/aws-builders/production-ready-fpolicy-event-pipeline-across-17-ucs-fsx-for-ontap-s3-access-points-phase-11-57p8) | The TL;DR bullet "FR-2 migration path", section 7 "FR-2 Migration Path" (the statement that the move is a parameter change only), and the FR-2 lines in "Who should care" and the conclusion. This article puts the correction at the top and rewrites the FR-2 section on the basis that FPolicy does not see access point writes (2026-12-23) |
 | Part 4 (FPolicy Event-Driven) | [Hatena](https://hakobiya.hatenablog.com/entry/fsxn-s3ap-serverless-part4-event-driven-fpolicy) | The TL;DR |
 | Phase 13 / Part 5 | [dev.to](https://dev.to/aws-builders/from-serverless-patterns-to-field-ready-reference-architecture-fsx-for-ontap-s3-access-points-dhj) / [Hatena](https://hakobiya.hatenablog.com/entry/fsxn-s3ap-serverless-part5-field-ready-28-patterns) | "Trigger strategy matters", the EVENT_DRIVEN clause |
 

@@ -59,6 +59,7 @@ solutions/amplify-portal/functions/recovery-points
 # The approval-gated AWS Backup restore handler (#460). Its tests cover the ack
 # guard, new-volume metadata assembly, the SVM allowlist and the ClientError path.
 solutions/amplify-portal/functions/restore
+solutions/amplify-portal/functions/file-tools
 # The two endpoints that hand out access rather than serve a request: a presigned URL,
 # which is a bearer credential that outlives the call, and a folder ZIP, whose prefix
 # check has to refuse an *ancestor* of an allowed prefix or the archive carries every
@@ -133,6 +134,7 @@ solutions/industry/transportation-maintenance
 solutions/industry/travel-document-processing
 solutions/industry/utilities-asset-inspection
 solutions/sap/erp-adjacent
+solutions/data-lifecycle/archive-verify-delete
 
 # The portal's Lambda handlers. These sit one level deeper than a pattern
 # (functions/<name>/tests/ rather than <pattern>/tests/), which is the only reason
@@ -151,4 +153,10 @@ solutions/amplify-portal/functions/agent-chat
 solutions/amplify-portal/functions/list-files
 solutions/amplify-portal/functions/office-convert
 solutions/amplify-portal/functions/platform-discovery
+solutions/amplify-portal/functions/fsx-read
+solutions/amplify-portal/functions/fsx-snapshot-write
+solutions/amplify-portal/functions/fsx-clone
+solutions/amplify-portal/functions/fsx-peer-write
+solutions/amplify-portal/functions/bucket-copy
 infrastructure/shared-backup-vault-lab
+infrastructure/fsx-native-data-management

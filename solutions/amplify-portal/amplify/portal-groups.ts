@@ -44,6 +44,18 @@ export const ROLE_STORAGE_ADMIN = "storage-admin";
  */
 export const ROLE_AUDITOR = "auditor";
 
+/**
+ * Creates, changes and deletes cluster peers and SVM peers through the Amazon FSx API.
+ *
+ * Declared as a group but not as a rung of the role ladder, and not in `PORTAL_ROLES`:
+ * it grants one capability and nothing about files, so a member also holds `viewer`,
+ * `contributor` or `storage-admin` for the file axis. `CreateClusterPeer` is an entry
+ * to an ONTAP cluster outside this AWS account, which is why the peering operations are
+ * not part of `storage-admin` (docs/ja/portal-fsx-api-authz-design.md, screen 4).
+ *
+ * Declaring it grants nothing yet: the operations that name it arrive in later changes.
+ */
+export const ROLE_PEERING_ADMIN = "peering-admin";
 /** Inside the organisation. Eligible for the path-boundary bypass when also an admin. */
 export const SCOPE_INTERNAL = "internal";
 
@@ -76,6 +88,7 @@ export const ALL_PORTAL_GROUPS = [
   ROLE_VIEWER,
   ROLE_CONTRIBUTOR,
   ROLE_AUDITOR,
+  ROLE_PEERING_ADMIN,
   SCOPE_INTERNAL,
   SCOPE_EXTERNAL,
 ] as const;

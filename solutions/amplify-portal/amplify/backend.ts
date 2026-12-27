@@ -5,9 +5,23 @@ import { config } from "./portal-config";
 import {
   athenaWorkGroupArn,
   bucketAndObjects,
+  bucketCopyGrants,
+  bucketCopyTargetsProblem,
+  normalizeBucketCopyPrefix,
   dynamoTableArn,
   glueAnyDatabaseArns,
   glueReadArns,
+  fsxCloneConfigProblem,
+  fsxClusterPeerArns,
+  fsxFileSystemArn,
+  fsxFileSystemIdProblem,
+  fsxPeerConfigProblem,
+  fsxPeerPassphraseSecretArns,
+  fsxSvmPeerArns,
+  stateMachineExecutionArns,
+  fsxSnapshotArns,
+  fsxStorageVirtualMachineArns,
+  fsxVolumeArns,
   ontapSecretArn,
   s3UriBucketArns,
 } from "./least-privilege-arns";
@@ -221,6 +235,70 @@ grantS3(authenticatedRole, "StorageBrowserS3APAccess", S3_READ_ACTIONS);
 // shared precedence, which would silently send both groups' members to the read-only
 // fallback. Synth is the only cheap place to notice any of them: the deployed result is a
 // role that grants nothing, and nothing says so.
+// Read through a cast: a deployed portal-config.ts is an old copy of the example and has no
+// such field, and its own PortalConfig type would fail the sandbox deploy's type check.
+const fsxFileSystemId = (config as { fsxFileSystemId?: string }).fsxFileSystemId ?? "";
+const fsxIdIssue = fsxFileSystemIdProblem(fsxFileSystemId);
+if (fsxIdIssue) {
+  throw new Error(`FSx API configuration: ${fsxIdIssue}`);
+}
+// Screen 3 (clones). Read through the same kind of cast, for the same reason. An unset state
+// machine ARN is not an error: the screen answers "not configured" and the role gets no
+// `states:` permission, so screens 1 and 2 keep working on a configuration that predates it.
+const fsxCloneConfig = config as {
+  fsxCloneProvisionStateMachineArn?: string;
+  fsxCloneFileSystemUser?: string;
+  fsxCloneAccessPointPrefix?: string;
+};
+const fsxCloneStateMachineArn = (fsxCloneConfig.fsxCloneProvisionStateMachineArn ?? "").trim();
+const fsxCloneFileSystemUser = (fsxCloneConfig.fsxCloneFileSystemUser ?? "").trim();
+const fsxCloneAccessPointPrefix = (fsxCloneConfig.fsxCloneAccessPointPrefix ?? "devclone-").trim();
+const fsxCloneIssue = fsxCloneConfigProblem({
+  stateMachineArn: fsxCloneStateMachineArn,
+  fileSystemUser: fsxCloneFileSystemUser,
+  accessPointPrefix: fsxCloneAccessPointPrefix,
+});
+if (fsxCloneIssue) {
+  throw new Error(`FSx clone configuration: ${fsxCloneIssue}`);
+}
+// Screen 4 (cluster peers and SVM peers). Same cast, same reason. Unset is not an error: the
+// screen lists peers and deletes portal-created ones, every create is refused, and the write
+// role gets no create permission. A malformed value stops synth, because it would widen the
+// allow list or name a key the role cannot be granted.
+const fsxPeerConfig = config as {
+  fsxPeerAllowedCidrs?: string[];
+  fsxPeerPassphraseKmsKeyArn?: string;
+};
+const fsxPeerAllowedCidrs = (fsxPeerConfig.fsxPeerAllowedCidrs ?? []).map((cidr) => cidr.trim()).filter((cidr) => cidr !== "");
+const fsxPeerKmsKeyArn = (fsxPeerConfig.fsxPeerPassphraseKmsKeyArn ?? "").trim();
+const fsxPeerIssue = fsxPeerConfigProblem({
+  allowedCidrs: fsxPeerAllowedCidrs,
+  passphraseKmsKeyArn: fsxPeerKmsKeyArn,
+});
+if (fsxPeerIssue) {
+  throw new Error(`FSx peering configuration: ${fsxPeerIssue}`);
+}
+const fsxPeerCreateEnabled = fsxPeerAllowedCidrs.length > 0 && fsxPeerKmsKeyArn !== "";
+// Screen 5 (copy between the file portal's Access Points and buckets). Same cast, same reason.
+// An empty list turns the feature off; the function's role then has no bucket grant at all. A
+// malformed entry stops synth, because a wildcard in a prefix would widen the grant.
+const bucketCopyConfig = config as {
+  bucketCopyTargets?: Array<{ bucket: string; prefix?: string; label: string }>;
+  bucketCopyMaxGiBToBucket?: number;
+};
+const bucketCopyTargetList = (bucketCopyConfig.bucketCopyTargets ?? []).map((target) => ({
+  bucket: target.bucket.trim(),
+  prefix: normalizeBucketCopyPrefix(target.prefix),
+  label: target.label.trim(),
+}));
+const bucketCopyIssue = bucketCopyTargetsProblem(bucketCopyTargetList);
+if (bucketCopyIssue) {
+  throw new Error(`Bucket copy configuration: ${bucketCopyIssue}`);
+}
+const bucketCopyMaxGiB = bucketCopyConfig.bucketCopyMaxGiBToBucket ?? 50;
+if (!Number.isInteger(bucketCopyMaxGiB) || bucketCopyMaxGiB < 1) {
+  throw new Error("Bucket copy configuration: bucketCopyMaxGiBToBucket must be a whole number of GiB, 1 or more");
+}
 const directS3Issues = directS3Problems(Object.keys(authResources.groups));
 if (directS3Issues.length > 0) {
   throw new Error(`Direct S3 access configuration: ${directS3Issues.join("; ")}`);
@@ -406,6 +484,21 @@ const chatHistoryTable = new dynamodb.Table(dataStack, "ChatHistoryTable", {
   timeToLiveAttribute: "ttl",
 });
 
+// --- DynamoDB Table for ratings of chat answers ---
+// Append-only, one rating one item (the RAG app's record shape). PK feedbackId, SK kind:
+// "rating" carries the date for the review index; "query" holds the question on a shorter TTL.
+const chatFeedbackTable = new dynamodb.Table(dataStack, "ChatFeedbackTable", {
+  partitionKey: { name: "feedbackId", type: dynamodb.AttributeType.STRING },
+  sortKey: { name: "kind", type: dynamodb.AttributeType.STRING },
+  billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+  timeToLiveAttribute: "ttlEpoch",
+  pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+});
+chatFeedbackTable.addGlobalSecondaryIndex({
+  indexName: "ByDate",
+  partitionKey: { name: "date", type: dynamodb.AttributeType.STRING },
+  sortKey: { name: "timestamp", type: dynamodb.AttributeType.STRING },
+});
 // --- DynamoDB Table for Agent Directory (custom agent registry) ---
 // PK: agentId (UUID). Stores: name, description, systemPrompt, tools, icon, category, isShared
 const agentDirectoryTable = new dynamodb.Table(dataStack, "AgentDirectoryTable", {
@@ -530,6 +623,15 @@ if (config.stateMachineArn) {
   );
 }
 
+// One state machine per pattern, from `config.stateMachineArns`. See start-processing.js.
+// Each entry becomes `SFN_ARN_<prefix>` (`UC10_CONSTRUCTION_BIM` -> `SFN_ARN_UC10`).
+for (const [pattern, arn] of Object.entries(config.stateMachineArns ?? {})) {
+  if (!arn) continue;
+  dataResources.cfnResources.cfnGraphqlApi.addPropertyOverride(
+    `EnvironmentVariables.SFN_ARN_${pattern.split("_")[0]}`,
+    arn
+  );
+}
 // --- Lambda Data Source for ListFiles ---
 const listFilesRole = new iam.Role(dataStack, "ListFilesLambdaRole", {
   assumedBy: new iam.ServicePrincipal("lambda.amazonaws.com"),
@@ -750,6 +852,23 @@ const sharedPythonLayer = new lambda.LayerVersion(dataStack, `SharedPythonLayer$
  * The version comes from the function's `requirements.txt`. Naming it here as well
  * would put it in two places, and the copy that drifts is the one nothing imports.
  */
+/**
+ * The asset hash of a layer staged by pip from a pin file.
+ *
+ * Not `AssetHashType.OUTPUT`. CDK fingerprints the bundled output with the same `exclude`
+ * as the source, and these layers exclude everything but `requirements.txt` -- which the
+ * output does not contain. Every such layer therefore hashed to the same value, the first
+ * one staged was reused for all of them, and a pin bump changed nothing. Observed
+ * 2026-12-01: the deployed Pillow layer carried Pillow 12.2.0 under a 13.0.0 pin, and the
+ * new FSx SDK layer shipped Pillow instead of boto3. Hashing the name and the pins makes
+ * each layer distinct and makes a bump a new asset.
+ *
+ * @param name Which layer, so two layers with equal pin text still differ.
+ * @param pins The exact requirements the layer is built from.
+ */
+function layerAssetHash(name: string, pins: string): string {
+  return crypto.createHash("sha256").update(`${name}\n${pins}`).digest("hex");
+}
 const thumbnailRequirements = path.resolve(process.cwd(), "functions/thumbnails/requirements.txt");
 const pillowPin = (() => {
   const source = fs.readFileSync(thumbnailRequirements, "utf-8");
@@ -774,9 +893,9 @@ const pillowLayer = new lambda.LayerVersion(dataStack, `PillowLayer${pillowPin.r
     // Only the pin decides the contents, so exclude the handler and its tests: an
     // edit to the Python would otherwise republish an identical layer.
     exclude: ["*", "!requirements.txt"],
-    // Hash the staged tree. With a source hash, fixing the bundler would not change
-    // the asset key and CDK would reuse the object it already uploaded.
-    assetHashType: AssetHashType.OUTPUT,
+    // The hash is the pin, not the output. See `layerAssetHash`.
+    assetHashType: AssetHashType.CUSTOM,
+    assetHash: layerAssetHash("pillow", `Pillow==${pillowPin}`),
     bundling: {
       image: lambda.Runtime.PYTHON_3_13.bundlingImage,
       command: [],
@@ -838,6 +957,65 @@ const pillowLayer = new lambda.LayerVersion(dataStack, `PillowLayer${pillowPin.r
   }),
 });
 
+/**
+ * Layer carrying a boto3 recent enough for the FSx operations added on 2026-11-23.
+ *
+ * The python3.13 runtime's bundled SDK predates them, so a function calling
+ * `describe_snapmirror_relationships` failed with an AttributeError once deployed. Unit
+ * tests cannot see this: they replace the client. Pure-Python wheels only, so the host's
+ * pip stages them without Docker and without platform tags. The pins come from
+ * `functions/fsx-read/requirements.txt`, for the reason given for Pillow above, and sit in
+ * the logical ID so a bump is a create plus a delete rather than a replacement.
+ */
+const fsxSdkRequirements = path.resolve(process.cwd(), "functions/fsx-read/requirements.txt");
+const fsxSdkPin = (() => {
+  const source = fs.readFileSync(fsxSdkRequirements, "utf-8");
+  const boto3Pin = source.match(/^boto3==(\d+\.\d+\.\d+)$/m);
+  const botocorePin = source.match(/^botocore==(\d+\.\d+\.\d+)$/m);
+  if (!boto3Pin || !botocorePin || boto3Pin[1] !== botocorePin[1]) {
+    throw new Error(
+      `${fsxSdkRequirements} must pin boto3 and botocore to the same exact version. ` +
+        "They are released together, and a range would make the layer depend on the build date."
+    );
+  }
+  return boto3Pin[1];
+})();
+const fsxSdkLayer = new lambda.LayerVersion(dataStack, `FsxSdkLayer${fsxSdkPin.replace(/\./g, "")}`, {
+  description: `boto3 and botocore ${fsxSdkPin} (FSx API functions), at /opt/python`,
+  compatibleRuntimes: [lambda.Runtime.PYTHON_3_13],
+  compatibleArchitectures: [lambda.Architecture.ARM_64],
+  code: lambda.Code.fromAsset(path.dirname(fsxSdkRequirements), {
+    exclude: ["*", "!requirements.txt"],
+    // The hash is the pins, not the output. See `layerAssetHash` for why OUTPUT is wrong here.
+    assetHashType: AssetHashType.CUSTOM,
+    assetHash: layerAssetHash("fsx-sdk", `boto3==${fsxSdkPin} botocore==${fsxSdkPin}`),
+    bundling: {
+      image: lambda.Runtime.PYTHON_3_13.bundlingImage,
+      command: [],
+      local: {
+        tryBundle(outputDir: string) {
+          const target = path.join(outputDir, "python");
+          fs.mkdirSync(target, { recursive: true });
+          const result = spawnSync(
+            "python3",
+            ["-m", "pip", "install", "--target", target, "--only-binary=:all:", "--no-compile", "--quiet", "-r", fsxSdkRequirements],
+            { stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" }
+          );
+          if (result.status !== 0) {
+            throw new Error(
+              `Staging boto3 ${fsxSdkPin} failed. This needs python3 with pip and network access.\n` +
+                `${result.stderr || result.stdout || result.error}`
+            );
+          }
+          if (!fs.existsSync(path.join(target, "botocore", "data", "fsx"))) {
+            throw new Error(`boto3 ${fsxSdkPin} staged no botocore FSx model into ${target}; the layer would deploy without it.`);
+          }
+          return true;
+        },
+      },
+    },
+  }),
+});
 // Amplify's BucketDeployments create AwsCliLayers whose logical ID comes from the construct path.
 // A new @aws-cdk/asset-awscli-v1 then changes Content.S3Key under the same ID, a replacement that
 // a DisableRollback sandbox refuses. Put the asset hash in the ID, as above: create + delete instead.
@@ -1752,6 +1930,463 @@ if (config.discoveryRoleName && config.discoveryAccounts.length > 0) {
 }
 
 api.addLambdaDataSource("PlatformDiscoveryLambdaDataSource", platformDiscoveryFunction);
+// --- Read-only FSx API views -------------------------------------------------
+//
+// Provides: fsxReadQuery (listSnapmirrorRelationships, listSnapshots, listClusterPeers, listSvmPeers)
+//
+// Outside the VPC and holding no ONTAP credential, for the reason the inventory above
+// gives. A separate function from the inventory: that one is open to every signed-in
+// user, and this one answers only to `storage-admin` and `peering-admin`. Its role can
+// read and nothing else; each write screen that follows gets its own function and role.
+const fsxReadFunction = new lambda.Function(dataStack, "FsxReadFunction", {
+  runtime: lambda.Runtime.PYTHON_3_13,
+  architecture: lambda.Architecture.ARM_64,
+  handler: "handler.handler",
+  code: functionCode("functions/fsx-read"),
+  // Newer boto3 than the runtime bundles; see `fsxSdkLayer`.
+  layers: [fsxSdkLayer],
+  environment: {
+    // Read through the same cast as the synth-time check: a deployed portal-config.ts may
+    // predate the field. Empty makes the function answer `configured: false`.
+    FSX_FILE_SYSTEM_ID: fsxFileSystemId,
+  },
+  memorySize: 256,
+  timeout: Duration.seconds(30),
+  description: "Reads FSx for ONTAP data protection through the FSx API (read-only)",
+});
+// `DescribeSnapmirrorRelationships` defines no resource type, so there is nothing narrower
+// than `*` to scope it to. The function always sends a `file-system-id` filter, and a unit
+// test fails when that goes missing; IAM cannot enforce it.
+fsxReadFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: [
+      "fsx:DescribeSnapmirrorRelationships",
+      "fsx:DescribeSnapshots",
+      "fsx:DescribeVolumes",
+      // Screen 4. Neither defines a resource type in the Service Authorization Reference
+      // (read 2026-12-01), so `*` is all IAM offers; the handler sends one `file-system-id`
+      // filter and drops rows of other file systems, and unit tests fail without that.
+      "fsx:DescribeClusterPeers",
+      "fsx:DescribeStorageVirtualMachinePeers",
+    ],
+    resources: ["*"],
+  })
+);
+// Ownership of a snapshot: DescribeSnapshots did not return the Tags of FSx for ONTAP
+// snapshots (measured 2026-12-01), so the listing reads them per snapshot when a volume is
+// given. Snapshot ARNs carry the volume ID, so this cannot be narrowed to the file system.
+fsxReadFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:ListTagsForResource"],
+    // Peers too (screen 4): their ARNs carry the file system ID, so this part is narrowed to it.
+    resources: [
+      ...fsxSnapshotArns("*", DEPLOYMENT),
+      ...fsxClusterPeerArns(fsxFileSystemId, DEPLOYMENT),
+      ...fsxSvmPeerArns(fsxFileSystemId, DEPLOYMENT),
+    ],
+  })
+);
+api.addLambdaDataSource("FsxReadLambdaDataSource", fsxReadFunction);
+
+// --- FSx API snapshot writes (screen 2) -----------------------------------------
+//
+// Provides: fsxSnapshotMutation (createSnapshot, deleteSnapshot)
+//
+// Its own function and role, apart from the read function above, so a fault in a read path
+// cannot become a state change. Outside the VPC, no ONTAP credential. Locking a snapshot
+// (Tamperproof) stays on the ONTAP REST path.
+//
+// Unlike the read function, an unset file system ID stops synth: the create statement is
+// scoped to `volume/<file system>/*`, and falling back to `*` would let the role snapshot
+// the volumes of every file system in the account.
+if (!fsxFileSystemId) {
+  throw new Error(
+    "FSx API configuration: fsxFileSystemId (env FSX_FILE_SYSTEM_ID) is required. " +
+      "The snapshot write function is scoped to one file system and will not fall back to '*'."
+  );
+}
+const fsxSnapshotWriteFunction = new lambda.Function(dataStack, "FsxSnapshotWriteFunction", {
+  runtime: lambda.Runtime.PYTHON_3_13,
+  architecture: lambda.Architecture.ARM_64,
+  handler: "handler.handler",
+  code: functionCode("functions/fsx-snapshot-write"),
+  // The runtime's bundled boto3 predates the FSx for ONTAP snapshot operations; see `fsxSdkLayer`.
+  layers: [fsxSdkLayer],
+  environment: {
+    FSX_FILE_SYSTEM_ID: fsxFileSystemId,
+  },
+  memorySize: 256,
+  timeout: Duration.seconds(30),
+  description: "Creates and deletes FSx for ONTAP snapshots through the FSx API (portal-owned only)",
+});
+// The IAM below follows docs/ja/portal-fsx-api-authz-design.md, screen 2. What it does and
+// does not establish:
+//  - The create statement names the volumes of the configured file system and the snapshot
+//    ARN shape `snapshot/<volume id>/*`, which carries no file system ID, so the snapshot
+//    resource is `snapshot/*/*`. The volume resource is what keeps creates to one file system.
+//  - `fsx:TagResource` is allowed only when the request carries `ManagedBy=portal`. That
+//    CreateSnapshot with `Tags` is authorized through fsx:TagResource, and that
+//    `aws:RequestTag` is evaluated on that path, follows the design and is NOT verified in
+//    a real account. An untagged CreateSnapshot is not blocked by this policy; the handler
+//    always sends the tag.
+//  - `fsx:DeleteSnapshot` is allowed only on resources tagged `ManagedBy=portal`, so
+//    snapshots made by FSx policies or by hand are refused. How DeleteSnapshot treats a
+//    locked snapshot is unmeasured; the handler refuses a locked one before calling it.
+//  - `fsx:DescribeSnapshots` defines no resource type, so it stays `*`. The handler reads
+//    with a `file-system-id` filter, and a unit test fails without it; IAM cannot enforce it.
+const fsxFileSystemArns = fsxVolumeArns(fsxFileSystemId, DEPLOYMENT);
+const fsxAnySnapshotArns = fsxSnapshotArns("*", DEPLOYMENT);
+fsxSnapshotWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:CreateSnapshot"],
+    resources: [...fsxFileSystemArns, ...fsxAnySnapshotArns],
+  })
+);
+fsxSnapshotWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:TagResource"],
+    resources: fsxAnySnapshotArns,
+    conditions: { StringEquals: { "aws:RequestTag/ManagedBy": "portal" } },
+  })
+);
+fsxSnapshotWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:DeleteSnapshot"],
+    resources: fsxAnySnapshotArns,
+    conditions: { StringEquals: { "aws:ResourceTag/ManagedBy": "portal" } },
+  })
+);
+fsxSnapshotWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    // The volume read is what keeps a delete or create inside the configured file system:
+    // a `file-system-id` filter combined with another selector did not narrow the result.
+    actions: ["fsx:DescribeSnapshots", "fsx:DescribeVolumes"],
+    resources: ["*"],
+  })
+);
+fsxSnapshotWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:ListTagsForResource"],
+    resources: fsxAnySnapshotArns,
+  })
+);
+api.addLambdaDataSource("FsxSnapshotWriteLambdaDataSource", fsxSnapshotWriteFunction);
+
+// --- FSx API clones with S3 Access Points (screen 3) ------------------------------
+//
+// Provides: fsxCloneQuery (listClones, getCloneStatus), fsxCloneMutation (startClone)
+//
+// The portal does not hold the clone IAM. The Provision state machine of
+// infrastructure/fsx-native-data-management/clone-with-s3ap.yaml has it (checked on a real
+// file system), and this function only starts that one state machine and reads its executions.
+// Its own role, outside the VPC, no ONTAP credential. Which parent volume, snapshot, name and
+// TTL come from the caller; the SVM, the access point's file system user and the name prefix
+// do not (docs/ja/portal-fsx-api-authz-design.md, screen 3).
+const fsxCloneFunction = new lambda.Function(dataStack, "FsxCloneFunction", {
+  runtime: lambda.Runtime.PYTHON_3_13,
+  architecture: lambda.Architecture.ARM_64,
+  handler: "handler.handler",
+  code: functionCode("functions/fsx-clone"),
+  // DescribeS3AccessPointAttachments needs a boto3 newer than the runtime's; see `fsxSdkLayer`.
+  layers: [fsxSdkLayer],
+  environment: {
+    FSX_FILE_SYSTEM_ID: fsxFileSystemId,
+    FSX_CLONE_STATE_MACHINE_ARN: fsxCloneStateMachineArn,
+    FSX_CLONE_FILE_SYSTEM_USER: fsxCloneFileSystemUser,
+    FSX_CLONE_ACCESS_POINT_PREFIX: fsxCloneAccessPointPrefix,
+  },
+  memorySize: 256,
+  timeout: Duration.seconds(30),
+  description: "Starts and follows S3 Access Points clones through the Provision state machine",
+});
+// With no state machine configured the function answers "not configured" and calls nothing,
+// so its role gets nothing beyond the basic execution role.
+if (fsxCloneStateMachineArn) {
+  // `states:StartExecution` on exactly the configured state machine: another state machine
+  // in the account is not reachable from this role.
+  fsxCloneFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["states:StartExecution"],
+      resources: [fsxCloneStateMachineArn],
+    })
+  );
+  // Executions of that state machine only. The ARN is derived from the one above.
+  fsxCloneFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["states:DescribeExecution"],
+      resources: stateMachineExecutionArns(fsxCloneStateMachineArn),
+    })
+  );
+  // These three define no resource type, so they stay `*`. The handler reads the parent
+  // volume and checks its file system, and lists attachments by prefix and by the volume's
+  // file system; unit tests fail without those checks, IAM cannot enforce them.
+  fsxCloneFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["fsx:DescribeVolumes", "fsx:DescribeSnapshots", "fsx:DescribeS3AccessPointAttachments"],
+      resources: ["*"],
+    })
+  );
+}
+api.addLambdaDataSource("FsxCloneLambdaDataSource", fsxCloneFunction);
+
+// --- FSx API cluster peers and SVM peers (screen 4) --------------------------------
+//
+// Provides: fsxPeerMutation (createClusterPeer, createSvmPeer, updateSvmPeer,
+// deleteClusterPeer, deleteSvmPeer). Listing is fsxReadQuery.
+//
+// A cluster peer is an entry to an ONTAP cluster outside this AWS account, so this is its own
+// function and role (the snapshot role must not be able to open a transfer path out), and the
+// endpoint answers only to `peering-admin`, not to `storage-admin`. Outside the VPC, no ONTAP
+// credential. The role can create a Secrets Manager secret under one name prefix, encrypted
+// with one configured key, and cannot read any secret value: no `GetSecretValue`. The
+// operator reads the passphrase with their own IAM; the portal never shows it.
+const fsxPeerWriteFunction = new lambda.Function(dataStack, "FsxPeerWriteFunction", {
+  runtime: lambda.Runtime.PYTHON_3_13,
+  architecture: lambda.Architecture.ARM_64,
+  handler: "handler.handler",
+  code: functionCode("functions/fsx-peer-write"),
+  // The peer operations are newer than the runtime's bundled boto3; see `fsxSdkLayer`.
+  layers: [fsxSdkLayer],
+  environment: {
+    FSX_FILE_SYSTEM_ID: fsxFileSystemId,
+    FSX_PEER_ALLOWED_CIDRS: JSON.stringify(fsxPeerAllowedCidrs),
+    FSX_PEER_PASSPHRASE_KMS_KEY_ARN: fsxPeerKmsKeyArn,
+  },
+  memorySize: 256,
+  timeout: Duration.seconds(30),
+  description: "Creates, changes and deletes FSx for ONTAP cluster peers and SVM peers (portal-owned only)",
+});
+// The IAM below follows docs/ja/portal-fsx-api-authz-design.md, screen 4. What it does and
+// does not establish:
+//  - Resource types are from the Service Authorization Reference for Amazon FSx (read
+//    2026-12-01): CreateClusterPeer names cluster-peer and file-system; CreateStorageVirtualMachinePeer
+//    names storage-virtual-machine and svm-peer; Delete*/Update* name the peer; the Describe
+//    actions name none. Whether the `aws:RequestTag` condition is evaluated on the tags of a
+//    Create call through fsx:TagResource follows the snapshot screen's design and is NOT
+//    verified in a real account for peers. The handler always sends the tag.
+//  - Everything that creates is added only when both fsxPeerAllowedCidrs and
+//    fsxPeerPassphraseKmsKeyArn are set. Unset, the role can only delete and update peers the
+//    portal created, and the function answers `configured: false` to a create.
+//  - The peer address allow list and AllowedSvmMode are request parameters, not IAM condition
+//    keys; the handler checks them (and refuses ALL), unit tests fail without those checks.
+const fsxPeerFileSystemArn = fsxFileSystemArn(fsxFileSystemId, DEPLOYMENT);
+const fsxPeerClusterPeerArns = fsxClusterPeerArns(fsxFileSystemId, DEPLOYMENT);
+const fsxPeerSvmPeerArns = fsxSvmPeerArns(fsxFileSystemId, DEPLOYMENT);
+if (fsxPeerCreateEnabled) {
+  fsxPeerWriteFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["fsx:CreateClusterPeer"],
+      resources: [fsxPeerFileSystemArn, ...fsxPeerClusterPeerArns],
+    })
+  );
+  fsxPeerWriteFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["fsx:CreateStorageVirtualMachinePeer"],
+      resources: [...fsxStorageVirtualMachineArns(fsxFileSystemId, DEPLOYMENT), ...fsxPeerSvmPeerArns],
+    })
+  );
+  fsxPeerWriteFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["fsx:TagResource"],
+      resources: [...fsxPeerClusterPeerArns, ...fsxPeerSvmPeerArns],
+      conditions: { StringEquals: { "aws:RequestTag/ManagedBy": "portal" } },
+    })
+  );
+  // The passphrase secret: the fixed name prefix only. TagResource is what a CreateSecret
+  // that carries tags needs.
+  fsxPeerWriteFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["secretsmanager:CreateSecret", "secretsmanager:TagResource"],
+      resources: fsxPeerPassphraseSecretArns(DEPLOYMENT),
+      conditions: { StringEquals: { "aws:RequestTag/ManagedBy": "portal" } },
+    })
+  );
+  // Only to discard a secret the same call created when FSx refused the peer. No
+  // GetSecretValue anywhere in this role.
+  fsxPeerWriteFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["secretsmanager:DeleteSecret"],
+      resources: fsxPeerPassphraseSecretArns(DEPLOYMENT),
+    })
+  );
+  // What Secrets Manager does with a customer managed key on behalf of the caller. ASSUMPTION,
+  // not verified in a real account: the Secrets Manager key policy example lists Encrypt,
+  // Decrypt, DescribeKey and GenerateDataKey for principals using the key through the
+  // service, and this grants those four on the one key, only through Secrets Manager in this
+  // Region. If CreateSecret is refused for a missing KMS action, the refusal names it.
+  // Decrypt cannot read a secret without GetSecretValue, which this role does not have.
+  // Whether FSx itself can read a secret under this key (a key policy statement for FSx) is
+  // NOT confirmed and is deliberately not invented here.
+  fsxPeerWriteFunction.addToRolePolicy(
+    new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ["kms:GenerateDataKey", "kms:Encrypt", "kms:Decrypt", "kms:DescribeKey"],
+      resources: [fsxPeerKmsKeyArn],
+      conditions: { StringEquals: { "kms:ViaService": `secretsmanager.${Aws.REGION}.amazonaws.com` } },
+    })
+  );
+}
+fsxPeerWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:DeleteClusterPeer"],
+    resources: fsxPeerClusterPeerArns,
+    conditions: { StringEquals: { "aws:ResourceTag/ManagedBy": "portal" } },
+  })
+);
+fsxPeerWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:DeleteStorageVirtualMachinePeer", "fsx:UpdateStorageVirtualMachinePeer"],
+    resources: fsxPeerSvmPeerArns,
+    conditions: { StringEquals: { "aws:ResourceTag/ManagedBy": "portal" } },
+  })
+);
+fsxPeerWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    // None of these defines a resource type, so `*` is all IAM offers. The handler reads a
+    // peer or an SVM by ID and compares its file system; unit tests fail without that.
+    actions: [
+      "fsx:DescribeClusterPeers",
+      "fsx:DescribeStorageVirtualMachinePeers",
+      "fsx:DescribeStorageVirtualMachines",
+    ],
+    resources: ["*"],
+  })
+);
+fsxPeerWriteFunction.addToRolePolicy(
+  new iam.PolicyStatement({
+    effect: iam.Effect.ALLOW,
+    actions: ["fsx:ListTagsForResource"],
+    resources: [...fsxPeerClusterPeerArns, ...fsxPeerSvmPeerArns],
+  })
+);
+api.addLambdaDataSource("FsxPeerWriteLambdaDataSource", fsxPeerWriteFunction);
+// --- Copy between the Access Points and S3 buckets (screen 5) -------------------------
+//
+// Provides: bucketCopyMutation (listTargets, copyToBucket, copyFromBucket, copyStatus).
+// docs/ja/portal-fsx-api-authz-design.md, screen 5.
+//
+// Its own function and role rather than more actions on ListFilesFunction, for two reasons.
+// AppSync waits at most 30 seconds for a resolver while a 6 GiB copy took 24 to 223 seconds
+// when measured, so a start action returns and the copy runs in an asynchronous invocation of
+// this same function, which needs the 15-minute limit; ListFilesFunction keeps 30 seconds. And
+// the grant on the configured buckets belongs to a role that does nothing else.
+//
+// IAM: the Access Point side is `s3ApArns`, as every file function. The bucket side is exactly
+// the configured buckets, and only the objects under a configured prefix. CopyObject and
+// UploadPartCopy are not IAM actions: the source needs s3:GetObject and s3:GetObjectTagging, the
+// destination s3:PutObject and s3:PutObjectTagging (a multipart upload is s3:PutObject, and
+// s3:AbortMultipartUpload cleans up a failed one). s3:ListBucket is there so that a missing
+// object answers 404 rather than 403, which the overwrite check relies on.
+const bucketCopyRole = new iam.Role(dataStack, "BucketCopyLambdaRole", {
+  assumedBy: new iam.ServicePrincipal("lambda.amazonaws.com"),
+  managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName("service-role/AWSLambdaBasicExecutionRole")],
+});
+const BUCKET_COPY_OBJECT_ACTIONS = [
+  "s3:GetObject",
+  "s3:GetObjectTagging",
+  "s3:PutObject",
+  "s3:PutObjectTagging",
+  "s3:AbortMultipartUpload",
+];
+bucketCopyRole.addToPolicy(
+  new iam.PolicyStatement({
+    sid: "AccessPointSide",
+    actions: [...BUCKET_COPY_OBJECT_ACTIONS, "s3:ListBucket"],
+    resources: s3ApArns,
+  })
+);
+for (const [index, grant] of bucketCopyGrants(bucketCopyTargetList, Aws.PARTITION).entries()) {
+  bucketCopyRole.addToPolicy(
+    new iam.PolicyStatement({
+      sid: `BucketObjects${index}`,
+      actions: BUCKET_COPY_OBJECT_ACTIONS,
+      resources: [grant.objectArn],
+    })
+  );
+  // `StringLikeIfExists`: HeadObject carries no `s3:prefix`, so a plain StringLike would deny
+  // the existence check. A listing, which does carry it, is limited to the prefix.
+  bucketCopyRole.addToPolicy(
+    new iam.PolicyStatement({
+      sid: `BucketList${index}`,
+      actions: ["s3:ListBucket"],
+      resources: [grant.bucketArn],
+      conditions: grant.listPrefix ? { StringLikeIfExists: { "s3:prefix": [grant.listPrefix] } } : undefined,
+    })
+  );
+}
+// Records a copy that failed after the start action had already answered, so `copyStatus` can
+// say so. Before this the status of such a copy stayed "pending" for ever and the reason was
+// only in the function's log. Rows expire after a day (`ttl`), which is far longer than a
+// caller polls, so the table does not grow and holds nothing worth retaining or restoring.
+const bucketCopyStatusTable = new dynamodb.Table(dataStack, "BucketCopyStatusTable", {
+  partitionKey: { name: "copyId", type: dynamodb.AttributeType.STRING },
+  billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+  timeToLiveAttribute: "ttl",
+});
+bucketCopyRole.addToPolicy(
+  new iam.PolicyStatement({
+    sid: "CopyStatusRecord",
+    actions: ["dynamodb:PutItem", "dynamodb:GetItem"],
+    resources: [bucketCopyStatusTable.tableArn],
+  })
+);
+const bucketCopyFunction = new lambda.Function(dataStack, "BucketCopyFunction", {
+  runtime: lambda.Runtime.PYTHON_3_13,
+  architecture: lambda.Architecture.ARM_64,
+  handler: "handler.handler",
+  code: functionCode("functions/bucket-copy"),
+  role: bucketCopyRole,
+  environment: {
+    S3_AP_ALIAS: config.s3ApAlias,
+    GROUP_AP_MAPPING: JSON.stringify(config.groupApMapping || {}),
+    GROUP_PATH_PREFIXES: JSON.stringify(groupPathPrefixes),
+    BUCKET_COPY_TARGETS: JSON.stringify(bucketCopyTargetList),
+    BUCKET_COPY_MAX_BYTES_TO_BUCKET: String(bucketCopyMaxGiB * 1024 ** 3),
+    BUCKET_COPY_STATUS_TABLE: bucketCopyStatusTable.tableName,
+  },
+  // `handler.py` imports `shared.portal_path_scope`, `shared.portal_external_policy` and
+  // `shared.s3ap_helper`. Without the layer the function fails at import.
+  layers: [sharedPythonLayer],
+  memorySize: 256,
+  timeout: Duration.minutes(15),
+  description: "Copies files between the portal's S3 Access Points and configured S3 buckets",
+});
+// A copy that failed is not retried by Lambda: a second run would start a second multipart
+// upload of the same object. The failure is in the audit log and, for `copyStatus`, in the
+// status table.
+bucketCopyFunction.configureAsyncInvoke({ retryAttempts: 0 });
+// The start action invokes this function asynchronously. A separate policy, not
+// addToRolePolicy: the role's own policy depends on the function's ARN here, and the function
+// depends on its role, which CloudFormation reports as a circular dependency.
+new iam.Policy(dataStack, "BucketCopySelfInvoke", {
+  roles: [bucketCopyRole],
+  statements: [
+    new iam.PolicyStatement({
+      sid: "InvokeSelfAsync",
+      actions: ["lambda:InvokeFunction"],
+      resources: [bucketCopyFunction.functionArn],
+    }),
+  ],
+});
+api.addLambdaDataSource("BucketCopyLambdaDataSource", bucketCopyFunction);
 
 // Provides: Volume CRUD, Export Policy, QoS Policy, SnapLock, Quota, Qtree,
 // CIFS share, ARP admin, snapshot policy, SMB local users/groups, name mapping,
@@ -1961,6 +2596,15 @@ const agentChatRole = new iam.Role(dataStack, "AgentChatLambdaRole", {
           actions: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query", "dynamodb:DeleteItem"],
           resources: [chatHistoryTable.tableArn],
         }),
+        // Ratings are appended and read back for the review; nothing updates or deletes them.
+        new iam.PolicyStatement({
+          actions: ["dynamodb:PutItem", "dynamodb:GetItem"],
+          resources: [chatFeedbackTable.tableArn],
+        }),
+        new iam.PolicyStatement({
+          actions: ["dynamodb:Query"],
+          resources: [`${chatFeedbackTable.tableArn}/index/ByDate`],
+        }),
         new iam.PolicyStatement({
           actions: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Scan", "dynamodb:DeleteItem", "dynamodb:UpdateItem"],
           resources: [agentDirectoryTable.tableArn, agentTeamsTable.tableArn],
@@ -1988,9 +2632,12 @@ const agentChatFunction = new lambda.Function(
       BEDROCK_KB_ID: config.bedrockKbId || "",
       PORTAL_SETTINGS_TABLE: portalSettingsTable.tableName,
       CHAT_HISTORY_TABLE: chatHistoryTable.tableName,
+      FEEDBACK_TABLE: chatFeedbackTable.tableName,
       AGENT_DIRECTORY_TABLE: agentDirectoryTable.tableName,
       AGENT_TEAMS_TABLE: agentTeamsTable.tableName,
       GROUP_PATH_PREFIXES: JSON.stringify(groupPathPrefixes),
+      // The file tools read through the caller's access point, as the file endpoints do.
+      GROUP_AP_MAPPING: JSON.stringify(config.groupApMapping || {}),
         EXTERNAL_AI_ENABLED: String(config.externalDefaults.aiEnabled),
     },
     // `handler.py` imports `shared.portal_path_scope` for the path-prefix boundary.
@@ -2254,6 +2901,257 @@ const askAboutFileFunction = new lambda.Function(
 );
 
 api.addLambdaDataSource("AskAboutFileLambdaDataSource", askAboutFileFunction);
+
+// --- GenU-style tools (translate, proofread, diagram, web extraction, image, use cases) ---
+// Settings: `config.tools` when the local portal-config.ts has it, otherwise the
+// AMPLIFY_PORTAL_* variables, so an existing portal-config.ts keeps working unchanged.
+// Read through a cast: a portal-config.ts copied before `tools` existed has its own
+// PortalConfig without the field, and must keep compiling.
+const configTools = (config as { tools?: { webExtract?: boolean; imageGeneration?: { enabled?: boolean; region?: string; modelId?: string }; codeExecution?: boolean; minutes?: boolean; videoAnalysis?: { enabled?: boolean; maxMegabytes?: number }; videoGeneration?: { enabled?: boolean; outputBucket?: string; region?: string } } }).tools;
+const toolsSettings = {
+  // Video generation (Luma Ray v2). The model and its output bucket sit in another Region
+  // (us-west-2), which this stack cannot create, so the bucket is an existing one that
+  // infrastructure/video-output-bucket.yaml makes.
+  videoGenEnabled:
+    configTools?.videoGeneration?.enabled ?? process.env.AMPLIFY_PORTAL_VIDEO_GENERATION_ENABLED === "true",
+  videoGenBucket:
+    configTools?.videoGeneration?.outputBucket || process.env.AMPLIFY_PORTAL_VIDEO_GENERATION_BUCKET || "",
+  videoGenRegion:
+    configTools?.videoGeneration?.region || process.env.AMPLIFY_PORTAL_VIDEO_GENERATION_REGION || "us-west-2",
+  // Video analysis: Nova 2 Lite reads the video from the access point in one call. The size limit is
+  // the largest file that answered inside AppSync's 30 s when it was measured (docs/file-tools.md).
+  videoAnalysis:
+    configTools?.videoAnalysis?.enabled ?? process.env.AMPLIFY_PORTAL_VIDEO_ANALYSIS_ENABLED === "true",
+  videoAnalysisMaxMb: Number(
+    configTools?.videoAnalysis?.maxMegabytes ?? process.env.AMPLIFY_PORTAL_VIDEO_ANALYSIS_MAX_MB ?? 50
+  ),
+  // Minutes: Amazon Transcribe on a recording, then the text model. Off unless enabled.
+  minutes: configTools?.minutes ?? process.env.AMPLIFY_PORTAL_MINUTES_ENABLED === "true",
+  // Code execution in the AgentCore built-in Code Interpreter. Off unless enabled.
+  codeExecution:
+    configTools?.codeExecution ?? process.env.AMPLIFY_PORTAL_CODE_EXECUTION_ENABLED === "true",
+  webExtract:
+    configTools?.webExtract ?? process.env.AMPLIFY_PORTAL_WEB_EXTRACT_ENABLED !== "false",
+  imageEnabled:
+    configTools?.imageGeneration?.enabled ??
+    process.env.AMPLIFY_PORTAL_IMAGE_GENERATION_ENABLED === "true",
+  imageRegion:
+    configTools?.imageGeneration?.region ||
+    process.env.AMPLIFY_PORTAL_IMAGE_GENERATION_REGION ||
+    "us-west-2",
+  imageModelId:
+    configTools?.imageGeneration?.modelId ||
+    process.env.AMPLIFY_PORTAL_IMAGE_GENERATION_MODEL_ID ||
+    "stability.stable-image-core-v1:1",
+};
+if (!/^[a-z]{2}(-gov)?-[a-z]+-\d$/.test(toolsSettings.imageRegion)) {
+  throw new Error(`tools.imageGeneration.region is not a Region name: ${toolsSettings.imageRegion}`);
+}
+if (toolsSettings.videoGenEnabled) {
+  if (!toolsSettings.videoGenBucket) {
+    throw new Error(
+      "tools.videoGeneration.outputBucket is required when video generation is enabled. " +
+        "Deploy solutions/amplify-portal/infrastructure/video-output-bucket.yaml in the model's Region and use its BucketName."
+    );
+  }
+  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(toolsSettings.videoGenBucket)) {
+    throw new Error(`tools.videoGeneration.outputBucket is not a bucket name: ${toolsSettings.videoGenBucket}`);
+  }
+  if (!/^[a-z]{2}(-gov)?-[a-z]+-\d$/.test(toolsSettings.videoGenRegion)) {
+    throw new Error(`tools.videoGeneration.region is not a Region name: ${toolsSettings.videoGenRegion}`);
+  }
+}
+if (!Number.isInteger(toolsSettings.videoAnalysisMaxMb) || toolsSettings.videoAnalysisMaxMb < 1 || toolsSettings.videoAnalysisMaxMb > 200) {
+  throw new Error(`tools.videoAnalysis.maxMegabytes must be a whole number from 1 to 200: ${toolsSettings.videoAnalysisMaxMb}`);
+}
+if (!/^[a-z0-9.:-]+$/.test(toolsSettings.imageModelId)) {
+  throw new Error(`tools.imageGeneration.modelId is not a model ID: ${toolsSettings.imageModelId}`);
+}
+const TOOLS_MODEL_ID = "jp.anthropic.claude-haiku-4-5-20251001-v1:0";
+const VIDEO_MODEL_ID = "jp.amazon.nova-2-lite-v1:0";
+const VIDEO_GEN_MODEL_ID = "luma.ray-v2:0";
+const videoEnabled = toolsSettings.videoAnalysis;
+// Saved use cases: PK the Cognito username, so a user reads and runs only their own.
+const userUseCasesTable = new dynamodb.Table(dataStack, "UserUseCasesTable", {
+  partitionKey: { name: "userId", type: dynamodb.AttributeType.STRING },
+  sortKey: { name: "useCaseId", type: dynamodb.AttributeType.STRING },
+  billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
+  // Templates somebody wrote; nothing regenerates them.
+  pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
+});
+// Use cases shared with the whole organisation. Sparse: only a shared item carries sharedKey,
+// so the index holds the shared ones and nothing else. Names match functions/file-tools.
+userUseCasesTable.addGlobalSecondaryIndex({
+  indexName: "SharedUseCases",
+  partitionKey: { name: "sharedKey", type: dynamodb.AttributeType.STRING },
+  sortKey: { name: "useCaseId", type: dynamodb.AttributeType.STRING },
+});
+const imageModelArns = toolsSettings.imageModelId.match(/^(us|eu|apac|jp|global)\./)
+  ? [
+      // A cross-Region inference profile, and the model in the Regions it routes to.
+      `arn:aws:bedrock:${toolsSettings.imageRegion}:${Aws.ACCOUNT_ID}:inference-profile/${toolsSettings.imageModelId}`,
+      `arn:aws:bedrock:*::foundation-model/${toolsSettings.imageModelId.replace(/^[a-z]+\./, "")}`,
+    ]
+  : [`arn:aws:bedrock:${toolsSettings.imageRegion}::foundation-model/${toolsSettings.imageModelId}`];
+// Image to image: Stable Image Core takes text only, so a selected image goes to SD3.5 Large in the
+// same Region (on-demand, no inference profile). The ID matches functions/file-tools.
+const IMAGE_TO_IMAGE_MODEL_ID = "stability.sd3-5-large-v1:0";
+imageModelArns.push(`arn:aws:bedrock:${toolsSettings.imageRegion}::foundation-model/${IMAGE_TO_IMAGE_MODEL_ID}`);
+// Transcribe writes its result here (an S3 Access Point is not used as the output: whether it
+// can take Transcribe's write is not established). Private, encrypted, gone after a day; the
+// object key carries the owner's hash and the function reads only that user's folder.
+const minutesBucket = toolsSettings.minutes
+  ? new s3.Bucket(dataStack, "MinutesTranscriptBucket", {
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      removalPolicy: RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
+      lifecycleRules: [
+        { id: "expire-transcripts", enabled: true, expiration: Duration.days(1), abortIncompleteMultipartUploadAfter: Duration.days(1) },
+      ],
+    })
+  : undefined;
+const fileToolsRole = new iam.Role(dataStack, "FileToolsLambdaRole", {
+  assumedBy: new iam.ServicePrincipal("lambda.amazonaws.com"),
+  managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName("service-role/AWSLambdaBasicExecutionRole")],
+  inlinePolicies: {
+    FileTools: new iam.PolicyDocument({
+      statements: [
+        // Read for the file input, Put for saving results and images into a folder.
+        // ListBucket so that HeadObject on a name not yet taken answers 404: without it S3
+        // answers 403 for a missing key too, and "missing" cannot be told from "denied".
+        new iam.PolicyStatement({ actions: ["s3:GetObject", "s3:PutObject", "s3:ListBucket"], resources: s3ApArns }),
+        new iam.PolicyStatement({
+          actions: ["bedrock:InvokeModel"],
+          resources: [
+            // The jp. profile routes to Tokyo and Osaka.
+            `arn:aws:bedrock:${Aws.REGION}:${Aws.ACCOUNT_ID}:inference-profile/${TOOLS_MODEL_ID}`,
+            `arn:aws:bedrock:ap-northeast-1::foundation-model/${TOOLS_MODEL_ID.replace(/^jp\./, "")}`,
+            `arn:aws:bedrock:ap-northeast-3::foundation-model/${TOOLS_MODEL_ID.replace(/^jp\./, "")}`,
+            ...(toolsSettings.imageEnabled ? imageModelArns : []),
+          ],
+        }),
+        new iam.PolicyStatement({
+          actions: ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:DeleteItem", "dynamodb:Query"],
+          resources: [userUseCasesTable.tableArn],
+        }),
+        new iam.PolicyStatement({
+          actions: ["dynamodb:Query"],
+          resources: [`${userUseCasesTable.tableArn}/index/SharedUseCases`],
+        }),
+        // Classification rules, as ask-about-file reads them.
+        new iam.PolicyStatement({ actions: ["dynamodb:GetItem"], resources: [portalSettingsTable.tableArn] }),
+        // Code execution: start, run and stop a session of the built-in Code Interpreter,
+        // and nothing else. The account part of that resource ARN is the literal "aws".
+        ...(toolsSettings.codeExecution
+          ? [
+              new iam.PolicyStatement({
+                actions: [
+                  "bedrock-agentcore:StartCodeInterpreterSession",
+                  "bedrock-agentcore:InvokeCodeInterpreter",
+                  "bedrock-agentcore:StopCodeInterpreterSession",
+                ],
+                resources: [`arn:aws:bedrock-agentcore:${Aws.REGION}:aws:code-interpreter/aws.codeinterpreter.v1`],
+              }),
+            ]
+          : []),
+        // Video analysis: the Nova profile routes to Tokyo and Osaka. Bedrock reads the video from
+        // the access point with this role (s3ApArns above).
+        ...(videoEnabled
+          ? [
+              new iam.PolicyStatement({
+                actions: ["bedrock:InvokeModel"],
+                resources: [
+                  `arn:aws:bedrock:${Aws.REGION}:${Aws.ACCOUNT_ID}:inference-profile/${VIDEO_MODEL_ID}`,
+                  `arn:aws:bedrock:ap-northeast-1::foundation-model/${VIDEO_MODEL_ID.replace(/^jp\./, "")}`,
+                  `arn:aws:bedrock:ap-northeast-3::foundation-model/${VIDEO_MODEL_ID.replace(/^jp\./, "")}`,
+                ],
+              }),
+            ]
+          : []),
+        // Video generation: start and read asynchronous invocations of the model in its own Region,
+        // write the video into the output bucket (the caller's credentials do the write) and sign
+        // a link to read it back.
+        ...(toolsSettings.videoGenEnabled
+          ? [
+              new iam.PolicyStatement({
+                actions: ["bedrock:InvokeModel", "bedrock:StartAsyncInvoke"],
+                resources: [`arn:aws:bedrock:${toolsSettings.videoGenRegion}::foundation-model/${VIDEO_GEN_MODEL_ID}`],
+              }),
+              new iam.PolicyStatement({
+                // StartAsyncInvoke is also authorized as InvokeModel on the invocation, which does not
+                // exist before the call, so the account's async-invoke/* is the narrowest resource
+                // (seen live, 2026-11-16: AccessDenied without it).
+                actions: ["bedrock:InvokeModel", "bedrock:GetAsyncInvoke"],
+                resources: [`arn:aws:bedrock:${toolsSettings.videoGenRegion}:${Aws.ACCOUNT_ID}:async-invoke/*`],
+              }),
+              new iam.PolicyStatement({
+                actions: ["s3:PutObject", "s3:GetObject"],
+                resources: [`arn:aws:s3:::${toolsSettings.videoGenBucket}/videos/*`],
+              }),
+            ]
+          : []),
+        // Minutes: create and read this tool's own jobs, and read and write the transcript
+        // folder. Transcribe uses these credentials to read the recording from the access point
+        // (s3ApArns above) and to write its output.
+        ...(minutesBucket
+          ? [
+              new iam.PolicyStatement({
+                actions: ["transcribe:StartTranscriptionJob", "transcribe:GetTranscriptionJob"],
+                resources: [`arn:aws:transcribe:${Aws.REGION}:${Aws.ACCOUNT_ID}:transcription-job/portal-minutes-*`],
+              }),
+              new iam.PolicyStatement({
+                actions: ["s3:PutObject", "s3:GetObject"],
+                resources: [`${minutesBucket.bucketArn}/transcripts/*`],
+              }),
+            ]
+          : []),
+      ],
+    }),
+  },
+});
+const fileToolsFunction = new lambda.Function(dataStack, "FileToolsFunction", {
+  runtime: lambda.Runtime.PYTHON_3_13,
+  architecture: lambda.Architecture.ARM_64,
+  handler: "index.handler",
+  code: functionCode("functions/file-tools"),
+  role: fileToolsRole,
+  environment: {
+    GROUP_AP_MAPPING: JSON.stringify(config.groupApMapping || {}),
+    GROUP_PATH_PREFIXES: JSON.stringify(groupPathPrefixes),
+    EXTERNAL_AI_ENABLED: String(config.externalDefaults.aiEnabled),
+    S3_AP_ALIAS: config.s3ApAlias,
+    TOOLS_MODEL_ID,
+    USE_CASES_TABLE_NAME: userUseCasesTable.tableName,
+    WEB_EXTRACT_ENABLED: String(toolsSettings.webExtract),
+    IMAGE_GENERATION_ENABLED: String(toolsSettings.imageEnabled),
+    IMAGE_GENERATION_REGION: toolsSettings.imageRegion,
+    IMAGE_GENERATION_MODEL_ID: toolsSettings.imageModelId,
+    IMAGE_TO_IMAGE_MODEL_ID: IMAGE_TO_IMAGE_MODEL_ID,
+    CODE_INTERPRETER_ENABLED: String(toolsSettings.codeExecution),
+    VIDEO_GENERATION_ENABLED: String(toolsSettings.videoGenEnabled),
+    VIDEO_GENERATION_BUCKET: toolsSettings.videoGenEnabled ? toolsSettings.videoGenBucket : "",
+    VIDEO_GENERATION_REGION: toolsSettings.videoGenRegion,
+    VIDEO_GENERATION_MODEL_ID: VIDEO_GEN_MODEL_ID,
+    VIDEO_ANALYSIS_ENABLED: String(videoEnabled),
+    VIDEO_ANALYSIS_MAX_MB: String(toolsSettings.videoAnalysisMaxMb),
+    VIDEO_MODEL_ID,
+    MINUTES_ENABLED: String(!!minutesBucket),
+    MINUTES_BUCKET: minutesBucket?.bucketName ?? "",
+    CLASSIFICATION_TABLE_NAME: process.env.CLASSIFICATION_TABLE_NAME || "",
+    AI_BLOCKED_LEVELS: process.env.AI_BLOCKED_LEVELS || "CONFIDENTIAL,CUI,HIGHLY_RESTRICTED,RESTRICTED",
+  },
+  layers: [sharedPythonLayer],
+  memorySize: 512,
+  // Image generation and a long translation can each take tens of seconds; AppSync's own
+  // resolver limit is 30 s, which the frontend surfaces as a timeout. Code execution plans
+  // for 25 s of that (functions/file-tools CODE_TOTAL_SECONDS); raising this does not help,
+  // because AppSync gives up first.
+  timeout: Duration.seconds(30),
+  description: "GenU-style tools: translate, proofread, diagram, web extraction, image generation, use cases",
+});
+api.addLambdaDataSource("FileToolsLambdaDataSource", fileToolsFunction);
 
 // --- Lambda Data Source for DetectLabels (Rekognition) ---
 const detectLabelsRole = new iam.Role(dataStack, "DetectLabelsLambdaRole", {

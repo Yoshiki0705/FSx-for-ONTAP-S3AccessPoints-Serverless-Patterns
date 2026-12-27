@@ -12,16 +12,15 @@ CloudFormation/SAM template sharing the Python modules in `shared/`.
 **Two pillars**: `solutions/` (S3 AP data processing) + `operations/` (file system operational
 optimization).
 
-**Test coverage**: ~5,000 Python tests across 338 files + ~530 vitest tests across 36 files.
+**Test coverage**: ~5,000 Python tests across 374 files + ~700 vitest tests across 51 files.
 
 > ファイル数は `make drift` がツリーと照合するので古くなれば fail する。テスト総数は 3 系統の
 > 合計なので概数。誰も保守しない厳密な数値より丸めた数値のほうがよい。
 ## 詳細知識の所在
 
 このファイルは**タスクの内容が分かる前に必要な情報**だけを持つ。作業別の詳細は
-`docs/agent/` にある。ローカルの Kiro では `.kiro/steering/` と `.kiro/skills/` が
-「いつ読むか」だけを持ち、該当する作業をしているときに自動でこれらへ誘導する。
-`.kiro/` は公開しないため、**知識の本体は常に `docs/agent/` 側にある**。
+`docs/agent/` にあり、非公開の `.kiro/` は「いつ読むか」だけを持つ。
+**知識の本体は常に `docs/agent/` 側にある**。
 
 | 作業 | 参照先 |
 |---|---|
@@ -40,7 +39,7 @@ optimization).
 | ポータル UI の文字列 / 翻訳 | [portal-i18n](docs/agent/portal-i18n.md) |
 | 他端末に渡すデモ環境 | [portal-demo-environment](docs/agent/portal-demo-environment.md) |
 | 作業を PR に切り分けて main に載せる | [landing-work](docs/agent/landing-work.md) |
-| ベンダーの「できない」を主張する | [evidence-discipline](docs/agent/evidence-discipline.md) |
+| ベンダーの制約を主張する、FSx for ONTAP の仕様・上限・性能を書く | [evidence-discipline](docs/agent/evidence-discipline.md)、[primary-sources](docs/agent/primary-sources.md)（Quotas と Performance を全文で読む） |
 | コスト見積り / リソース停止 | [cost-awareness](docs/agent/cost-awareness.md) |
 | 依存追加 / Renovate | [dependency-updates](docs/agent/dependency-updates.md) |
 | 構成図の作成・再生成・寸法 | [diagram-regeneration](docs/agent/diagram-regeneration.md) |
@@ -121,7 +120,7 @@ KNFSD（Terraform、`infrastructure/knfsd-file-cache/`）は `scripts/{deploy,va
 | パス | 役割 |
 |------|------|
 | `solutions/industry/` | UC1-UC28 の業種別パターン。1 ディレクトリ = 独立してデプロイ可能な 1 パターン |
-| `solutions/{sap,flexcache,genai,ha,event-driven,edge}/` | 業種横断のパターン群 |
+| `solutions/{sap,flexcache,genai,ha,event-driven,edge,data-lifecycle}/` | 業種横断のパターン |
 | `solutions/amplify-portal/` | Amplify Gen2 のファイルポータル（`amplify/` が CDK、`src/` が React） |
 | `operations/` | OPS1-OPS7。ファイルシステム運用最適化（S3 AP を使わない側の柱） |
 | `infrastructure/` | パターンに属さない共有基盤（AD 検証環境、KNFSD 読み取りキャッシュ） |

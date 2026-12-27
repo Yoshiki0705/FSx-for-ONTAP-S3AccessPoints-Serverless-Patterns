@@ -366,6 +366,9 @@ make portal-grant-roles ARGS='--apply --assign you@example.com=storage-admin,int
 | スナップショットポリシー管理 | storage-admin | `listSnapshotPolicies`/`createSnapshotPolicy` |
 | Tamperproof ロック有効化 | storage-admin | `enableSnapshotLocking` |
 
+## peering-admin グループ（宣言のみ）
+`peering-admin` は、クラスターピアと SVM ピアの作成、変更、削除だけを許すグループです。ファイルの読み書きは別の軸（ロール）で決まるので、`viewer`、`contributor`、`storage-admin` のいずれかと併せて付与します。このグループはまだ宣言だけで、これを指定する操作は、画面ごとの変更で追加します（設計: [FSx API への移行の認可設計](portal-fsx-api-authz-design.md)）。付与の方法は次節の `storage-admin` と同じで、`--group-name peering-admin` を指定します。
+
 ## storage-admin グループへのユーザー追加
 
 ```bash

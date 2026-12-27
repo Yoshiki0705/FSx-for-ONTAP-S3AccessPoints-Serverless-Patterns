@@ -21,7 +21,7 @@
 | Cognito グループ | `storage-admin`（すべての管理操作に必須） |
 | Lambda の VPC | FSx for ONTAP ファイルシステムと同一 VPC |
 | シークレット | `fsx-ontap-fsxadmin-credentials`（username/password の JSON） |
-| ONTAP バージョン | 9.13.1 以降（ARP/AI は 9.16 以降） |
+| ONTAP バージョン | 9.17.1 以降（2026-11-14 時点の基準。ARP/AI の要件 9.16 以降は満たされる） |
 
 ## クイックスタート（デプロイ）
 
@@ -333,6 +333,12 @@ aws fsx describe-storage-virtual-machines \
 - 「直近 7 日間に変更されたのは何か」（変更追跡）
 - 「engineering/ フォルダーのデータ量はどれくらいか」（プロジェクト規模の把握）
 
+> **Athena の形式とコストに関する補足**（2026-12-22 に AWS のドキュメントで確認）:
+> Glue Crawler が組み込みの分類器で認識する形式には、Avro、ORC、Parquet、JSON、XML、Ion、CSV（区切り文字はカンマ・パイプ・タブ・セミコロン・Ctrl-A）、Apache などのログがあります（[Defining and managing classifiers](https://docs.aws.amazon.com/glue/latest/dg/add-classifier.html)）。TSV 専用の分類器は一覧になく、タブ区切りは CSV の分類器が扱います。CAD や EDA のバイナリはどの分類器にも当てはまらないため、Crawler ではテーブルになりません。
+> スキャン量を抑える一般的な方法は、日付などのパーティション、Parquet や ORC のような列指向形式、必要な列だけの `SELECT`、探索クエリへの `LIMIT` です。この一覧は公開記事の記述を残したもので、各手法の効果は今回測っていません。
+> ワークグループの上限には 2 種類あります（[Configure per-query and per-workgroup data usage controls](https://docs.aws.amazon.com/athena/latest/ug/workgroups-setting-control-limits-cloudwatch.html)）。クエリごとの上限は、超えたクエリを取り消します。ワークグループ全体の上限（1 時間または 1 日の集計）は、超えたときに Amazon SNS へ通知するだけで、クエリは取り消しません。公開記事の「ワークグループに 10 GB/日の上限を設定すれば想定外のスキャンを抑えられる」は、後者の場合は通知であって抑止ではないので、この記述に直します。10 GB/日は記事中の例で、推奨値ではありません。
+> 公開記事の例のクエリは、`key`、`size`、`last_modified` 列を持つ `default.s3_objects` テーブルを前提にした書き方で、このテーブルは Crawler が作るとは限りません。実在するテーブルと列は **データカタログを開く** で確認してから使ってください。
+
 ### シナリオ 18: Storage Health ダッシュボード
 
 1. **Admin > Resources** を開く
@@ -552,7 +558,7 @@ aws ec2 describe-route-tables \
 | `docs/screenshots/volumes-panel.png` | ONTAP の実データを表示する Volume Manager（ボリュームタイプ、実データ / Snapshot / 予約超過に分けた使用率、FlexGroup 行のリバランス操作） |
 | `docs/screenshots/volume-rebalance-panel.png` | FlexGroup の容量リバランス（状態、ボリューム全体と最も偏ったコンスティチュエントの偏り、コンスティチュエント別使用量、下限 30 分の最大実行時間） |
 | `docs/screenshots/storage-efficiency-panel.png` | Storage Efficiency ダッシュボード |
-| `docs/screenshots/08-arp-admin-panel-en.png` | 9 ボリュームの ARP/AI 管理 |
+| `docs/screenshots/08-arp-admin-panel-en.png` | 13 ボリュームの ARP/AI 管理（有効 2、無効 11。うち 1 つは ARP を有効にした検証用ボリューム） |
 | `docs/screenshots/snapshots-version-history.png` | hourly/weekly/daily の Snapshot 履歴（SVM → ボリュームのスコープバー、容量との関係の補足付き） |
 | `docs/screenshots/snapshot-lock-confirm.png` | Snapshot ロックの確認ダイアログ（保持期間の指定と不可逆である旨の明示） |
 | `docs/screenshots/quota-manager.png` | ボリュームセレクターとルール表付きの Quota Manager |
