@@ -146,6 +146,8 @@ graph TB
 
 ## 5. MetroCluster/SVM-DR + FlexCache AnyCast 概念パターン
 
+このパターンの MetroCluster と SVM-DR は、オンプレミスの ONTAP の機能です。FSx for ONTAP は MetroCluster と SVM-DR を提供しないので、FSx for ONTAP の側はボリュームレベルの SnapMirror を使います（[AWS のユーザーガイド](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/scheduled-replication.html)）。
+
 ```mermaid
 graph TB
     subgraph "サイト A（Primary）"
@@ -174,7 +176,7 @@ graph TB
 ```
 
 **特徴**:
-- MetroCluster / SVM-DR でサイト間冗長化
+- MetroCluster / SVM-DR でサイト間冗長化（オンプレミスの ONTAP。FSx for ONTAP の側はボリュームレベルの SnapMirror）
 - AnyCast VIP で自動フェイルオーバー（オンプレのみ）
 - FSx for ONTAP は AWS 側の FlexCache として機能
 - **FSx for ONTAP では MetroCluster 不可**（マネージド Multi-AZ HA で代替）

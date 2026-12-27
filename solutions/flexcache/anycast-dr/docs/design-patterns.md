@@ -137,7 +137,7 @@ Job Request → [Create FlexCache] → [Prepopulate] → [Run Job] → [Cleanup 
 ### 主要 ONTAP 機能
 - FlexCache disconnected mode (9.12.1+)
 - SnapMirror (volume replication)
-- SVM-DR
+- SVM-DR（オンプレミスの ONTAP。FSx for ONTAP は非対応で、ボリュームレベルの SnapMirror を使う）
 - FlexCache re-peer
 
 ### S3 Access Points の役割

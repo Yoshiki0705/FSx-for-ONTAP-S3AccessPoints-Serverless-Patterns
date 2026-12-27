@@ -96,7 +96,7 @@ cat /mnt/fc_xregion_cache/test/cross-region.txt
 | FlexCache write-back (RTT) | Write-around recommended for RTT >200ms. Write-back XLD processing degrades performance |
 | VPC Peering deletion order | Deleting VPC Peering before SVM Peer deletion completes causes orphaned records (SM-VAL-011) |
 | SnapMirror Synchronous | Not supported for volumes with S3 NAS buckets |
-| SVM-DR | Not supported on SVMs containing S3 NAS buckets |
+| SVM-DR (volume-level SnapMirror only) | FSx for ONTAP supports only volume-level SnapMirror, not SVM-DR ([AWS user guide](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/scheduled-replication.html)). This holds whether or not the SVM contains an S3 NAS bucket |
 
 ## Clean Up (Order Critical — SM-VAL-011)
 
