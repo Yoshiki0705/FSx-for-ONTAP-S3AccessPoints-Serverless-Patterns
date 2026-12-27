@@ -12,7 +12,7 @@
 | BGP peer | ❌ | ✅ | ❌ | ✅ |
 | AnyCast same IP (BGP) | ❌ | ✅ | ❌ | ✅ |
 | MetroCluster 連携 | ❌ | ✅ | ❌ | ⚠️ |
-| SVM-DR 連携 | ✅ | ✅ | ⚠️ | ✅ |
+| SVM-DR 連携 | ❌ | ✅ | ⚠️ | ✅ |
 | ONTAP REST API automation | ✅ | ✅ | ✅ | ✅ |
 | CloudFormation automation | ✅ (FSx リソース) | ❌ | ❌ | ❌ |
 | Step Functions orchestration | ✅ | ✅ (API 経由) | ✅ (API 経由) | ✅ |
@@ -23,6 +23,7 @@
 |------|------|--------|
 | VIP/BGP 利用不可 | ネイティブ AnyCast 不可 | Route 53 / Global Accelerator / App routing |
 | MetroCluster 不可 | サイト間同期ミラー不可 | Multi-AZ HA + SnapMirror |
+| SVM-DR 不可 | SVM 単位の災害復旧を使えない | ボリューム単位の SnapMirror。SVM の設定（CIFS サーバー、エクスポートポリシー、LIF）は別に再作成する |
 | IPspace/VRF 制御不可 | ネットワーク分離制限 | VPC / サブネット分離 |
 | ONTAP CLI 一部制限 | 一部コマンド実行不可 | REST API 利用 |
 | ストレージ容量上限 | ファイルシステムサイズ制限 | 複数ファイルシステム分散 |
