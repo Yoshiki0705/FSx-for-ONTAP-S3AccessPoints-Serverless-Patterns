@@ -75,9 +75,10 @@ Whether an origin read restores cold data to SSD depends on the volume's
 reads stay in the capacity pool. How reads through FSx for ONTAP S3 Access Points are judged
 (random vs sequential), and therefore whether they restore to SSD, is not confirmed here. For
 the policy values and the read-back behavior, see
-[cloud-retrieval-policy.md](https://github.com/Yoshiki0705/FSx-for-ONTAP-Observability-integrations/blob/main/docs/en/cloud-retrieval-policy.md)
-in the Observability integrations repository, which also tracks the S3 Access Points read-back
-question as unverified.
+the [Volume storage capacity](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/volume-storage-capacity.html) page of the FSx for ONTAP user guide. The Hub's
+[measurement note](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/cost/notes/fsx-ontap-tiering-and-retrieval-policy-measured.md)
+(Japanese) records NFS reads in one Tokyo configuration; it does not cover reads through
+S3 Access Points.
 
 ## Checklist
 

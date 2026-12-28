@@ -25,7 +25,8 @@ FabricPool configuration (policy + cooling period) with cost savings estimates.
 
 > This tool recommends the tiering policy and cooling period; how reads restore cold data to
 > SSD is controlled separately by `cloud-retrieval-policy`, covered in
-> [cloud-retrieval-policy.md](https://github.com/Yoshiki0705/FSx-for-ONTAP-Observability-integrations/blob/main/docs/en/cloud-retrieval-policy.md).
+> the [Volume storage capacity](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/volume-storage-capacity.html) page of the FSx for ONTAP user guide, and compared in the Hub's
+> [tiering policy comparison](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/reference/comparison/tiering-policies.md) (Japanese).
 
 ## Cost Estimate
 
