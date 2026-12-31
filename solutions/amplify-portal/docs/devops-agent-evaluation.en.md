@@ -76,4 +76,4 @@ With this layered defense, most breaking changes can be detected without DevOps 
 - [AWS DevOps Agent GA announcement (2026/3)](https://aws.amazon.com/about-aws/whats-new/2026/03/aws-devops-agent-generally-available/)
 - [Getting started with AWS CDK](https://docs.aws.amazon.com/devopsagent/latest/userguide/getting-started-with-aws-devops-agent-getting-started-with-aws-devops-agent-using-aws-cdk.html)
 - [CDK Conference Japan 2026](https://qiita.com/issy929/items/f8c5abf9f2e327bec8da)
-- [Read-only review of FSx for ONTAP with AWS DevOps Agent (hub, single observation, Japanese)](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/observability/notes/devops-agent-reviews-fsx-for-ontap-read-only.md)
+- [Read-only review of FSx for ONTAP with AWS Ops Agent, formerly AWS DevOps Agent (hub, single observation, Japanese)](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/observability/notes/devops-agent-reviews-fsx-for-ontap-read-only.md)
