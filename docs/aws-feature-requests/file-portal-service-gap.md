@@ -414,7 +414,7 @@ Transfer Family は SFTP/FTPS エンドポイント経由で FSx for ONTAP S3 AP
 | 機能 | 実現方法 |
 |------|---------|
 | AI/ML 処理パイプライン | Step Functions + Bedrock/Textract/Comprehend を UI から起動 |
-| FlexClone スナップショット復元 | ONTAP REST API で数秒のポイントインタイムクローン作成 |
+| FlexClone スナップショット復元 | ONTAP REST API で数秒のポイントインタイムクローン作成。2026-11-23 以降は Amazon FSx の API（`CreateVolume` の `CloneConfiguration`）でも作成できる |
 | マルチプロトコルデータアクセス | 同一ファイルに NFS (Linux)、SMB (Windows)、S3 API (クラウド) からアクセス |
 | SFTP/FTPS ファイル交換 | Transfer Family → FSx for ONTAP S3 AP (2026/1 GA) |
 | NAS データへの RAG / AI Q&A | Bedrock Knowledge Base → FSx for ONTAP S3 AP（直接データソース） |

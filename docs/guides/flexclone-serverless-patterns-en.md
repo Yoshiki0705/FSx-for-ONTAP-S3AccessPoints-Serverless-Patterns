@@ -13,6 +13,18 @@ to multi-protocol mounting and serverless file processing pipelines.
 
 ## Architecture: Serverless FlexClone Automation
 
+> **Two routes to create a clone**
+>
+> The code examples in this guide create the clone through the ONTAP REST API. A Lambda function inside the VPC calls the ONTAP management endpoint with the `fsxadmin` credentials stored in Secrets Manager.
+>
+> Since 2026-11-23, you can also create a clone through the Amazon FSx API, using `CloneConfiguration` in the `OntapConfiguration` of `CreateVolume`. `ParentVolumeId` is required and `SnapshotId` is optional. If you omit `SnapshotId`, ONTAP creates a new Snapshot of the parent volume and creates the clone from it. The CloudFormation resource `AWS::FSx::Volume` also has `CloneConfiguration`. With this route you need no ONTAP credentials, and the Lambda function can run outside the VPC. The parent is a volume on the same file system, and the clone is created in the same SVM as the parent. The user guide ("Volume clones") states that the parent volume and the source Snapshot of the clone must stay in place while the clone exists.
+>
+> The routes differ in how soon the clone appears in the Amazon FSx API. In a measurement (first-generation `SINGLE_AZ_1`, `ap-northeast-1`, 2026-12-20, in the separate FSx-for-ONTAP-Adoption-Playbook repository), a clone created through the Amazon FSx API appeared as `CREATING` in that API within 1.4 seconds of the request (6 runs). A clone created through the ONTAP REST API had not appeared after 1,177 seconds in one observation in that repository, and after 1,258 seconds in another. The comparison is in the [measurement note](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/a-console-clone-attaches-s3-access-points-in-minutes.md) (Japanese).
+>
+> On 2026-11-29, the Step Functions integration for Amazon FSx did not accept `CloneConfiguration` (`SCHEMA_VALIDATION_FAILED`), so only the call that creates the clone was moved into a Lambda function. The details are in [FSx for ONTAP 2026-11 updates](../en/fsx-ontap-2026-11-updates.md).
+>
+> In this repository's environment, I have not tried the Amazon FSx API route with the examples in this guide. The reason is scope: running this guide's examples on a live file system is not planned.
+
 ```mermaid
 graph TD
     subgraph "Trigger Layer"
@@ -203,6 +215,8 @@ Parameters:
 ```
 
 ### Lambda: FlexClone Creation (VPC-internal)
+
+This example uses the ONTAP REST API. The Amazon FSx API route is described in the [quote block under Architecture](#architecture-serverless-flexclone-automation).
 
 ```python
 """Lambda: Create FlexClone volume via ONTAP REST API.

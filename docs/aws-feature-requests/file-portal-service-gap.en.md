@@ -361,7 +361,7 @@ Despite the gaps, our portal provides capabilities that SaaS products cannot:
 | Capability | How it works |
 |---|---|
 | AI/ML processing pipeline | Step Functions + Bedrock/Textract/Comprehend triggered from UI |
-| FlexClone snapshot restore | ONTAP REST API creates point-in-time clone in seconds |
+| FlexClone snapshot restore | ONTAP REST API creates point-in-time clone in seconds. Since 2026-11-23, the Amazon FSx API (`CloneConfiguration` in `CreateVolume`) can also create it |
 | Multi-protocol data access | Same file accessible via NFS (Linux), SMB (Windows), S3 API (cloud) |
 | SFTP/FTPS file exchange | Transfer Family → FSx for ONTAP S3 AP (GA 2026/1) |
 | RAG / AI Q&A over NAS data | Bedrock Knowledge Base → FSx for ONTAP S3 AP (direct data source) |
