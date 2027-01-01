@@ -90,7 +90,7 @@ S3 Versioning と ONTAP Snapshot は異なるリカバリモデルです:
 
 ## Security の違い
 
-S3 標準バケットでは Bucket Policy で許可すれば OK ですが、FSx for ONTAP S3 AP では:
+S3 標準バケットでは、IAM とバケットポリシーの AWS 側の認可だけで通りますが、FSx for ONTAP の S3 Access Points では、バケットポリシーに当たるアクセスポイントのポリシーを含む AWS 側の認可に加えて、ファイルシステム側の認可も通る必要があります。
 
 > **FSx for ONTAP S3 AP リクエストは AWS 認可（IAM + S3 AP policy）とファイルシステム認可（ONTAP file identity）の両方を通過する必要があります。IAM Allow だけでは不十分です。**
 

@@ -99,7 +99,7 @@ Consequently, **none of the three prerequisites can be met** when using an FSx f
 
 1. Versioning cannot be enabled
 2. There is no `S3ObjectVersion` to retrieve
-3. There is no path to apply a bucket policy granting the `lambda.amazonaws.com` service principal (an access point policy exists, but it is undefined how an AWS service principal would pass the ONTAP-side file system identity check in the two-layer authorization model)
+3. There is no path to apply a bucket policy granting the `lambda.amazonaws.com` service principal. An access point policy (the resource-based policy that corresponds to a bucket policy) exists, but the documentation does not say how an AWS service principal passes the second authorization layer, the permissions of the file system user (UNIX or Windows)
 
 There is also a design consideration: because Lambda periodically re-reads the source object and moves the function to `Inactive` if access is lost, a file-system-backed code source would couple file system availability (volume capacity, AD reachability, and so on) to function state.
 
