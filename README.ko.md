@@ -19,6 +19,7 @@
 
 ## 시작하기
 처음이라면 **[Start here — 전제 확인부터 정리까지의 순서](docs/en/start-here.md)**부터 시작하세요. 전제 확인 → 파라미터 → 배포 → 동작 확인 → 정리의 5단계를, 각 단계에서 읽을 것과 실행할 명령만으로 보여 줍니다. 목적이 정해져 있다면 아래 표에서 바로 이동하세요.
+
 | 하고 싶은 것 | 가이드 | 소요 시간 |
 |---|---|---|
 | FSx 없이 데모 체험 | [Demo Mode Guide](docs/demo-mode-guide.en.md) | 5분 |
@@ -30,15 +31,19 @@
 | 비용 견적 | [Cost Calculator](docs/cost-calculator.md) | 5분 |
 | 핸즈온 랩 환경 구축 | [Hands-on Lab IaC](infrastructure/handson-lab/) | 60분 |
 | 다른 단말에서 포털 데모 (URL과 계정 발급) | [Portal Handover Guide](solutions/amplify-portal/docs/portal-handover-guide.en.md) | 15분 |
+
 ### 파일 포털 — 역할별 진입점
 웹 UI에서 파일을 탐색·처리하는 경우의 동선입니다. 먼저 [UI 선택지 (Amplify Gen2 / Nextcloud / 커스텀)](docs/file-portal-amplify-gen2.en.md)에서 방식을 정하고, 이미 정했다면 아래에서 자신의 역할에 맞는 가이드로 이동하세요.
+
 | 역할 | 먼저 읽을 것 | 이어서 | 소요 시간 |
 |---|---|---|---|
 | **사용자 (초대받아 사용)** | [사용자 가이드](docs/ko/portal-user-guide.md) / [EN](docs/en/portal-user-guide.md) | [스마트폰](docs/en/portal-mobile-guide.md) / [빠른 참조](docs/ko/portal-quick-reference.md) / [섹션 구성](solutions/amplify-portal/docs/portal-tabs-guide.en.md) / [접근성](docs/en/portal-accessibility.md) | 10분 |
 | **인프라 담당 (배포·운영)** | [Getting Started](solutions/amplify-portal/docs/GETTING-STARTED.en.md) | [Deployment Runbook](docs/en/portal-deployment-runbook.md) / [ONTAP 연결](solutions/amplify-portal/docs/ONTAP-CONNECTION-GUIDE.en.md) / [인가 설계](docs/en/portal-authorization-design.md) / [인계](solutions/amplify-portal/docs/portal-handover-guide.en.md) / [정리](solutions/amplify-portal/docs/cleanup-guide.en.md) | 15분 |
 | **Amplify 개발자 (확장)** | [포털 UI 확장하기](solutions/amplify-portal/docs/CONTRIBUTING-UI.en.md) | [Gen2 + CDK 설계 판단](solutions/amplify-portal/docs/amplify-gen2-cdk-patterns.en.md) / [구현 가이드](solutions/amplify-portal/docs/IMPLEMENTATION.en.md) / [CDK 품질 게이트](docs/agent/portal-cdk-quality-gates.md) / [8개 언어 UI](docs/agent/portal-i18n.md) | 20분 |
 | **평가자 (먼저 동작을 보고 싶은 경우)** | [Portal Demo Guide](docs/en/portal-demo-guide.md) | [검증 결과 (실기 확인 범위)](solutions/amplify-portal/docs/verification-results.en.md) / [PoC에서 운영까지](docs/en/portal-poc-to-production.md) | 5분 |
+
 > 전체 가이드 목록은 [File Portal UI Options](docs/file-portal-amplify-gen2.en.md#already-decided-on-amplify-gen2-guides-by-audience)에 있습니다.
+
 ---
 
 <details>
@@ -172,6 +177,7 @@ graph TB
 
 <details>
 <summary><strong>📖 문서 가이드 (보안·운영·설계)</strong></summary>
+
 ### 파일 포털
 | 문서 | 내용 |
 |---|---|
@@ -182,6 +188,7 @@ graph TB
 | [File Portal UI Options](docs/file-portal-amplify-gen2.en.md) | Amplify / Nextcloud / 직접 구축 선택 방법 |
 | [Architecture Diagram Index](docs/architecture-diagrams.en.md) | 전체 13개 다이어그램 목록 (라이트 테마 = 기본 / 다크 테마) |
 | [Portal README](solutions/amplify-portal/README.md) | 설정 전체 절차 + Known Pitfalls |
+
 ### 보안 및 데이터 보호
 | 문서 | 내용 |
 |---|---|
@@ -189,20 +196,25 @@ graph TB
 | [SaaS Gap Analysis](docs/aws-feature-requests/file-portal-service-gap.en.md) | 15개 SaaS와의 기능 비교 + 프로토콜 접근성 |
 | [AD-Joined SVM Prerequisites](docs/en/ad-joined-svm-s3ap-prerequisites.md) | AD 연동 S3 AP의 전제 조건과 제약 |
 | [Incident Response Playbook](docs/incident-response-playbook.md) | 보안 인시던트 대응 절차 |
+
 ### S3 AP 기술 상세
 | 문서 | 내용 |
 |---|---|
 | [S3AP Compatibility Notes](docs/s3ap-compatibility-notes.en.md) | API 호환성, Presigned URL, 제약 |
 | [S3AP Performance Considerations](docs/s3ap-performance-considerations.en.md) | 처리량 설계, FlexCache 활용 |
 | [ONTAP Integration Notes](docs/ontap-integration-notes.en.md) | 멀티 프로토콜 공존, ID 매핑 |
+
 ### 운영
 | 문서 | 내용 |
 |---|---|
 | [Demo Mode Guide](docs/demo-mode-guide.en.md) | FSx for ONTAP 없이 검증하는 방법 |
 | [Cost Calculator](docs/cost-calculator.md) | 패턴별 월간 비용 견적 |
 | [Local Testing Quick Start](docs/local-testing-quick-start.md) | 로컬 pytest + sam local |
+
 </details>
+
 ---
+
 ## 주요 S3 Access Point 제약 사항
 
 > 이 표는 제약 목록입니다. **각 제약을 설계 판단으로 옮기는 방법**은 [FSx for ONTAP Adoption Playbook](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook)에 있습니다.
@@ -224,6 +236,7 @@ graph TB
 ### 기사 시리즈
 
 dev.to에서는 **시리즈를 2개로 나누고 있습니다**. 독자가 다르기 때문입니다 (S3 AP는 데이터 처리 파이프라인을 설계하는 사람, 파일 포털은 사용자에게 웹 UI를 제공하는 사람). 시리즈 이름과 태그 규약은 [dev.to 시리즈 구성과 태그 규약](docs/devto-series-cleanup-guide.en.md)에 있습니다.
+
 #### 시리즈 1: FSx for ONTAP S3 Access Points (서버리스 패턴 모음)
 
 | 주제 | 일본어 | 영어 |
@@ -261,6 +274,7 @@ dev.to에서는 **시리즈를 2개로 나누고 있습니다**. 독자가 다�
 | [FSx-for-ONTAP-Lakehouse-Integrations](https://github.com/Yoshiki0705/FSx-for-ONTAP-Lakehouse-Integrations) | 레이크하우스 통합 (Databricks, Snowflake, Athena, Glue, EMR) |
 | [S3-Burst-on-ONTAP-Files](https://github.com/Yoshiki0705/S3-Burst-on-ONTAP-Files) | S3 API로 수집한 데이터를 FSx for ONTAP에 정본으로 두고 FlexCache로 NFS / SMB 거점에 제공 (처리량 실측치의 출처) |
 | [VMware-Migration-EC2-ONTAP](https://github.com/Yoshiki0705/VMware-Migration-EC2-ONTAP) | VMware → EC2 + FSx for ONTAP 마이그레이션 |
+
 ### AWS 공식 리소스
 | 리소스 | 요약 |
 |---|---|
@@ -279,6 +293,7 @@ dev.to에서는 **시리즈를 2개로 나누고 있습니다**. 독자가 다�
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 ```
+
 ### 테스트
 ```bash
 # 단위 테스트 + 속성 기반 테스트 (1223 tests)
@@ -296,6 +311,7 @@ cfn-lint solutions/industry/*/template.yaml
 # IAM 정책 검증 (AWS 자격 증명 필요)
 python scripts/validate-iam-policies.py solutions/industry/*/template.yaml
 ```
+
 ### CDK / IaC 품질 게이트 (6계층 방어)
 | 계층 | 도구 | 검사 대상 |
 |:---:|------|---------|
@@ -305,7 +321,9 @@ python scripts/validate-iam-policies.py solutions/industry/*/template.yaml
 | 4 | IAM Access Analyzer | 과도한 권한 탐지 |
 | 5 | CDK 하니스 테스트 | 구조 회귀 |
 | 6 | floci 통합 테스트 | S3 API 동작 검증 |
+
 상세: [IaC Governance Patterns](solutions/amplify-portal/docs/iac-governance-patterns.en.md)
+
 ### 기술 스택
 
 Python 3.13 | CloudFormation + SAM | Lambda (ARM64) | Step Functions | EventBridge | Bedrock / Textract / Comprehend / Rekognition | Secrets Manager | Athena + Glue | Amplify Gen2 (React + AppSync + Cognito) | cdk-nag | floci

@@ -19,6 +19,7 @@
 
 ## 快速入门
 初次使用请先阅读 **[Start here — 从确认前提到清理的顺序](docs/en/start-here.md)**。它将确认前提 → 参数 → 部署 → 验证 → 清理这五个步骤，分别只列出每一步要读的内容和要执行的命令。如果目标已经明确，请直接从下表进入。
+
 | 想做的事 | 指南 | 所需时间 |
 |---|---|---|
 | 无需 FSx 即可体验演示 | [Demo Mode Guide](docs/demo-mode-guide.en.md) | 5分钟 |
@@ -30,15 +31,19 @@
 | 估算成本 | [Cost Calculator](docs/cost-calculator.md) | 5分钟 |
 | 搭建动手实验环境 | [Hands-on Lab IaC](infrastructure/handson-lab/) | 60分钟 |
 | 在其他终端上演示门户（发放 URL 和账户） | [Portal Handover Guide](solutions/amplify-portal/docs/portal-handover-guide.en.md) | 15分钟 |
+
 ### 文件门户 — 按角色划分的入口
 这是通过 Web UI 浏览和处理文件时的路线。请先在 [UI 选项（Amplify Gen2 / Nextcloud / 自建）](docs/file-portal-amplify-gen2.en.md)中确定方式；已经确定的话，请从下方进入与自己角色对应的指南。
+
 | 角色 | 首先阅读 | 后续阅读 | 所需时间 |
 |---|---|---|---|
 | **用户（受邀使用）** | [用户指南](docs/zh-CN/portal-user-guide.md) / [EN](docs/en/portal-user-guide.md) | [智能手机](docs/en/portal-mobile-guide.md) / [速查表](docs/zh-CN/portal-quick-reference.md) / [页面区块结构](solutions/amplify-portal/docs/portal-tabs-guide.en.md) / [无障碍](docs/en/portal-accessibility.md) | 10分钟 |
 | **基础设施负责人（部署与运维）** | [Getting Started](solutions/amplify-portal/docs/GETTING-STARTED.en.md) | [Deployment Runbook](docs/en/portal-deployment-runbook.md) / [ONTAP 连接](solutions/amplify-portal/docs/ONTAP-CONNECTION-GUIDE.en.md) / [授权设计](docs/en/portal-authorization-design.md) / [交接](solutions/amplify-portal/docs/portal-handover-guide.en.md) / [清理](solutions/amplify-portal/docs/cleanup-guide.en.md) | 15分钟 |
 | **Amplify 开发者（扩展）** | [扩展门户 UI](solutions/amplify-portal/docs/CONTRIBUTING-UI.en.md) | [Gen2 + CDK 设计决策](solutions/amplify-portal/docs/amplify-gen2-cdk-patterns.en.md) / [实现指南](solutions/amplify-portal/docs/IMPLEMENTATION.en.md) / [CDK 质量门](docs/agent/portal-cdk-quality-gates.md) / [8 种语言 UI](docs/agent/portal-i18n.md) | 20分钟 |
 | **评估者（想先看实际运行）** | [Portal Demo Guide](docs/en/portal-demo-guide.md) | [验证结果（已在实机确认到哪一步）](solutions/amplify-portal/docs/verification-results.en.md) / [从 PoC 到生产](docs/en/portal-poc-to-production.md) | 5分钟 |
+
 > 全部指南的列表见 [File Portal UI Options](docs/file-portal-amplify-gen2.en.md#already-decided-on-amplify-gen2-guides-by-audience)。
+
 ---
 
 <details>
@@ -172,6 +177,7 @@ graph TB
 
 <details>
 <summary><strong>📖 文档指南（安全、运维、设计）</strong></summary>
+
 ### 文件门户
 | 文档 | 内容 |
 |---|---|
@@ -182,6 +188,7 @@ graph TB
 | [File Portal UI Options](docs/file-portal-amplify-gen2.en.md) | Amplify / Nextcloud / 自建的选择方法 |
 | [Architecture Diagram Index](docs/architecture-diagrams.en.md) | 全部 13 张图的列表（浅色主题 = 默认 / 深色主题） |
 | [Portal README](solutions/amplify-portal/README.md) | 完整设置步骤 + Known Pitfalls |
+
 ### 安全与数据保护
 | 文档 | 内容 |
 |---|---|
@@ -189,20 +196,25 @@ graph TB
 | [SaaS Gap Analysis](docs/aws-feature-requests/file-portal-service-gap.en.md) | 与 15 种 SaaS 的功能比较 + 协议可访问性 |
 | [AD-Joined SVM Prerequisites](docs/en/ad-joined-svm-s3ap-prerequisites.md) | AD 集成 S3 AP 的前提条件与限制 |
 | [Incident Response Playbook](docs/incident-response-playbook.md) | 安全事件响应步骤 |
+
 ### S3 AP 技术详情
 | 文档 | 内容 |
 |---|---|
 | [S3AP Compatibility Notes](docs/s3ap-compatibility-notes.en.md) | API 兼容性、Presigned URL、限制 |
 | [S3AP Performance Considerations](docs/s3ap-performance-considerations.en.md) | 吞吐量设计、FlexCache 的使用 |
 | [ONTAP Integration Notes](docs/ontap-integration-notes.en.md) | 多协议共存、ID 映射 |
+
 ### 运维
 | 文档 | 内容 |
 |---|---|
 | [Demo Mode Guide](docs/demo-mode-guide.en.md) | 无需 FSx for ONTAP 即可验证的方法 |
 | [Cost Calculator](docs/cost-calculator.md) | 按模式估算的月度费用 |
 | [Local Testing Quick Start](docs/local-testing-quick-start.md) | 本地 pytest + sam local |
+
 </details>
+
 ---
+
 ## 关键 S3 Access Point 约束
 
 > 本表列出约束。**如何将每项约束转化为设计决策**见 [FSx for ONTAP Adoption Playbook](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook)。
@@ -224,6 +236,7 @@ graph TB
 ### 文章系列
 
 dev.to 上**把系列分成了两个**，因为读者不同（S3 AP 面向设计数据处理流水线的人，文件门户面向为用户提供 Web UI 的人）。系列名称与标签的规范见 [dev.to 系列结构与标签规范](docs/devto-series-cleanup-guide.en.md)。
+
 #### 系列 1: FSx for ONTAP S3 Access Points（无服务器模式集）
 
 | 主题 | 日语 | 英语 |
@@ -261,6 +274,7 @@ dev.to 上**把系列分成了两个**，因为读者不同（S3 AP 面向设计
 | [FSx-for-ONTAP-Lakehouse-Integrations](https://github.com/Yoshiki0705/FSx-for-ONTAP-Lakehouse-Integrations) | 湖仓集成 (Databricks, Snowflake, Athena, Glue, EMR) |
 | [S3-Burst-on-ONTAP-Files](https://github.com/Yoshiki0705/S3-Burst-on-ONTAP-Files) | 通过 S3 API 收集的数据在 FSx for ONTAP 上作为正本管理，并经 FlexCache 提供给 NFS / SMB 站点（吞吐量实测数据的来源） |
 | [VMware-Migration-EC2-ONTAP](https://github.com/Yoshiki0705/VMware-Migration-EC2-ONTAP) | VMware → EC2 + FSx for ONTAP 迁移 |
+
 ### AWS 官方资源
 | 资源 | 概要 |
 |---|---|
@@ -279,6 +293,7 @@ dev.to 上**把系列分成了两个**，因为读者不同（S3 AP 面向设计
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 ```
+
 ### 测试
 ```bash
 # 单元测试 + 基于属性的测试 (1223 tests)
@@ -296,6 +311,7 @@ cfn-lint solutions/industry/*/template.yaml
 # IAM 策略验证（需要 AWS 凭证）
 python scripts/validate-iam-policies.py solutions/industry/*/template.yaml
 ```
+
 ### CDK / IaC 质量门（6 层防御）
 | 层 | 工具 | 检查对象 |
 |:---:|------|---------|
@@ -305,7 +321,9 @@ python scripts/validate-iam-policies.py solutions/industry/*/template.yaml
 | 4 | IAM Access Analyzer | 过度权限检测 |
 | 5 | CDK 测试框架测试 | 结构回归 |
 | 6 | floci 集成测试 | S3 API 行为验证 |
+
 详情： [IaC Governance Patterns](solutions/amplify-portal/docs/iac-governance-patterns.en.md)
+
 ### 技术栈
 
 Python 3.13 | CloudFormation + SAM | Lambda (ARM64) | Step Functions | EventBridge | Bedrock / Textract / Comprehend / Rekognition | Secrets Manager | Athena + Glue | Amplify Gen2 (React + AppSync + Cognito) | cdk-nag | floci

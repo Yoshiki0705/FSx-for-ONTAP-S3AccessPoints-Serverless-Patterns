@@ -19,6 +19,7 @@
 
 ## Primeros pasos
 Si es su primera vez, empiece por **[Start here — desde la comprobación de requisitos hasta la limpieza](docs/en/start-here.md)**. Muestra cinco pasos (comprobar requisitos → parámetros → desplegar → verificar el funcionamiento → limpiar), indicando en cada uno solo lo que hay que leer y los comandos que se ejecutan. Si ya tiene claro su objetivo, vaya directamente desde la tabla siguiente.
+
 | Lo que quiere hacer | Guía | Duración |
 |---|---|---|
 | Probar la demo sin FSx | [Demo Mode Guide](docs/demo-mode-guide.en.md) | 5 min |
@@ -30,15 +31,19 @@ Si es su primera vez, empiece por **[Start here — desde la comprobación de re
 | Estimar costos | [Cost Calculator](docs/cost-calculator.md) | 5 min |
 | Montar el entorno del laboratorio práctico | [Hands-on Lab IaC](infrastructure/handson-lab/) | 60 min |
 | Hacer la demo del portal en otro equipo (entrega de URL y cuentas) | [Portal Handover Guide](solutions/amplify-portal/docs/portal-handover-guide.en.md) | 15 min |
+
 ### Portal de archivos — puntos de entrada por rol
 Es el recorrido para examinar y procesar archivos desde una interfaz web. Primero decida el enfoque en las [opciones de interfaz (Amplify Gen2 / Nextcloud / a medida)](docs/file-portal-amplify-gen2.en.md); si ya está decidido, pase a la guía de su rol más abajo.
+
 | Rol | Leer primero | Después | Duración |
 |---|---|---|---|
 | **Usuario (invitado)** | [Guía del usuario](docs/es/portal-user-guide.md) / [EN](docs/en/portal-user-guide.md) | [Smartphone](docs/en/portal-mobile-guide.md) / [Referencia rápida](docs/es/portal-quick-reference.md) / [Estructura de secciones](solutions/amplify-portal/docs/portal-tabs-guide.en.md) / [Accesibilidad](docs/en/portal-accessibility.md) | 10 min |
 | **Responsable de infraestructura (despliegue y operación)** | [Getting Started](solutions/amplify-portal/docs/GETTING-STARTED.en.md) | [Deployment Runbook](docs/en/portal-deployment-runbook.md) / [Conexión con ONTAP](solutions/amplify-portal/docs/ONTAP-CONNECTION-GUIDE.en.md) / [Diseño de autorización](docs/en/portal-authorization-design.md) / [Entrega](solutions/amplify-portal/docs/portal-handover-guide.en.md) / [Limpieza](solutions/amplify-portal/docs/cleanup-guide.en.md) | 15 min |
 | **Desarrollador de Amplify (ampliación)** | [Ampliar la interfaz del portal](solutions/amplify-portal/docs/CONTRIBUTING-UI.en.md) | [Decisiones de diseño de Gen2 + CDK](solutions/amplify-portal/docs/amplify-gen2-cdk-patterns.en.md) / [Guía de implementación](solutions/amplify-portal/docs/IMPLEMENTATION.en.md) / [Controles de calidad de CDK](docs/agent/portal-cdk-quality-gates.md) / [Interfaz en 8 idiomas](docs/agent/portal-i18n.md) | 20 min |
 | **Evaluador (quiere ver primero cómo funciona)** | [Portal Demo Guide](docs/en/portal-demo-guide.md) | [Resultados de verificación (hasta dónde está confirmado en entorno real)](solutions/amplify-portal/docs/verification-results.en.md) / [Del PoC a producción](docs/en/portal-poc-to-production.md) | 5 min |
+
 > La lista de todas las guías está en [File Portal UI Options](docs/file-portal-amplify-gen2.en.md#already-decided-on-amplify-gen2-guides-by-audience).
+
 ---
 
 <details>
@@ -172,6 +177,7 @@ Diagramas de arquitectura detallados por categoría:
 
 <details>
 <summary><strong>📖 Guía de documentación (seguridad, operación, diseño)</strong></summary>
+
 ### Portal de archivos
 | Documento | Contenido |
 |---|---|
@@ -182,6 +188,7 @@ Diagramas de arquitectura detallados por categoría:
 | [File Portal UI Options](docs/file-portal-amplify-gen2.en.md) | Cómo elegir entre Amplify / Nextcloud / desarrollo a medida |
 | [Architecture Diagram Index](docs/architecture-diagrams.en.md) | Lista de los 13 diagramas (tema claro = predeterminado / tema oscuro) |
 | [Portal README](solutions/amplify-portal/README.md) | Procedimiento de configuración completo + Known Pitfalls |
+
 ### Seguridad y protección de datos
 | Documento | Contenido |
 |---|---|
@@ -189,20 +196,25 @@ Diagramas de arquitectura detallados por categoría:
 | [SaaS Gap Analysis](docs/aws-feature-requests/file-portal-service-gap.en.md) | Comparación de funciones con 15 SaaS + accesibilidad de protocolos |
 | [AD-Joined SVM Prerequisites](docs/en/ad-joined-svm-s3ap-prerequisites.md) | Requisitos previos y restricciones de un S3 AP unido a AD |
 | [Incident Response Playbook](docs/incident-response-playbook.md) | Procedimientos de respuesta a incidentes de seguridad |
+
 ### Detalles técnicos de S3 AP
 | Documento | Contenido |
 |---|---|
 | [S3AP Compatibility Notes](docs/s3ap-compatibility-notes.en.md) | Compatibilidad de API, Presigned URL, restricciones |
 | [S3AP Performance Considerations](docs/s3ap-performance-considerations.en.md) | Diseño del caudal, uso de FlexCache |
 | [ONTAP Integration Notes](docs/ontap-integration-notes.en.md) | Coexistencia multiprotocolo, asignación de identidades |
+
 ### Operación
 | Documento | Contenido |
 |---|---|
 | [Demo Mode Guide](docs/demo-mode-guide.en.md) | Cómo validar sin FSx for ONTAP |
 | [Cost Calculator](docs/cost-calculator.md) | Estimación mensual por patrón |
 | [Local Testing Quick Start](docs/local-testing-quick-start.md) | pytest local + sam local |
+
 </details>
+
 ---
+
 ## Restricciones clave de S3 Access Points
 
 > Esta tabla enumera las restricciones. **Cómo se traduce cada una en una decisión de diseño** está en el [FSx for ONTAP Adoption Playbook](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook).
@@ -225,6 +237,7 @@ Detalles: [S3AP Compatibility Notes](docs/s3ap-compatibility-notes.en.md) | [Com
 ### Serie de artículos
 
 En dev.to **la serie se divide en dos**, porque los lectores son distintos (S3 AP, para quien diseña canalizaciones de procesamiento de datos; portal de archivos, para quien ofrece una interfaz web a los usuarios). Las convenciones de nombres de series y etiquetas están en [Estructura de las series de dev.to y convenciones de etiquetado](docs/devto-series-cleanup-guide.en.md).
+
 #### Serie 1: FSx for ONTAP S3 Access Points (colección de patrones serverless)
 
 | Tema | Japonés | Inglés |
@@ -262,6 +275,7 @@ Siete partes. La correspondencia entre artículo y documento fuente está en [Se
 | [FSx-for-ONTAP-Lakehouse-Integrations](https://github.com/Yoshiki0705/FSx-for-ONTAP-Lakehouse-Integrations) | Integración Lakehouse (Databricks, Snowflake, Athena, Glue, EMR) |
 | [S3-Burst-on-ONTAP-Files](https://github.com/Yoshiki0705/S3-Burst-on-ONTAP-Files) | Datos recogidos mediante la API de S3 mantenidos como referencia en FSx for ONTAP y servidos a sitios NFS / SMB mediante FlexCache (fuente de las mediciones de rendimiento) |
 | [VMware-Migration-EC2-ONTAP](https://github.com/Yoshiki0705/VMware-Migration-EC2-ONTAP) | Migración VMware → EC2 + FSx for ONTAP |
+
 ### Recursos oficiales de AWS
 | Recurso | Resumen |
 |---|---|
@@ -280,6 +294,7 @@ Siete partes. La correspondencia entre artículo y documento fuente está en [Se
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 ```
+
 ### Pruebas
 ```bash
 # Pruebas unitarias + pruebas basadas en propiedades (1223 tests)
@@ -297,6 +312,7 @@ cfn-lint solutions/industry/*/template.yaml
 # Validación de políticas de IAM (requiere credenciales de AWS)
 python scripts/validate-iam-policies.py solutions/industry/*/template.yaml
 ```
+
 ### Controles de calidad de CDK / IaC (defensa en 6 capas)
 | Capa | Herramienta | Objeto de la comprobación |
 |:---:|------|---------|
@@ -306,7 +322,9 @@ python scripts/validate-iam-policies.py solutions/industry/*/template.yaml
 | 4 | IAM Access Analyzer | Detección de permisos excesivos |
 | 5 | Pruebas del arnés CDK | Regresión estructural |
 | 6 | Pruebas de integración con floci | Verificación del comportamiento de la API de S3 |
+
 Detalles: [IaC Governance Patterns](solutions/amplify-portal/docs/iac-governance-patterns.en.md)
+
 ### Stack tecnológico
 
 Python 3.13 | CloudFormation + SAM | Lambda (ARM64) | Step Functions | EventBridge | Bedrock / Textract / Comprehend / Rekognition | Secrets Manager | Athena + Glue | Amplify Gen2 (React + AppSync + Cognito) | cdk-nag | floci

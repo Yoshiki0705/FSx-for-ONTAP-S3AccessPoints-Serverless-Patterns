@@ -23,57 +23,70 @@ factores fuera de este alcance (contratos, SLA, operación, requisitos regionale
 
 ## 2. Mecanismos de integración (neutrales respecto al proveedor)
 Las formas de conectar un S3 AP con una red de distribución se agrupan técnicamente en cuatro categorías.
+
 ### M1: Origin-pull SigV4 nativo (la CDN obtiene el S3 AP directamente)
 ```
 Espectador → CDN Edge ──(firmado SigV4)──> S3 AP (Internet origin) → FSx for ONTAP
 ```
+
 - Se aplica cuando la CDN **incorpora de serie** la firma de las solicitudes de origen con AWS SigV4 ante un fallo de caché.
 - **Lo que es viable**: distribuir directamente los artefactos alojados en FSx for ONTAP, sin mover datos.
 - **Lo que no es viable / requiere verificación**: un S3 AP usa un **direccionamiento distinto (el nombre de host `accesspoint alias`)**
   al de un bucket de S3 estándar. Si la implementación SigV4 de cada CDN firma correctamente la combinación de
   host de alias de AP + región + nombre de servicio `s3` **requiere verificación práctica**
   (la experiencia con buckets estándar no se traslada automáticamente a un AP).
+
 ### M2: Firma SigV4 mediante cómputo en el borde
 ```
 Espectador → CDN Edge (firma SigV4 en Worker/Compute) → S3 AP → FSx for ONTAP
 ```
+
 - Implementar SigV4 por cuenta propia en el entorno de ejecución del borde cuando la CDN no incluye firma de origen.
 - **Lo que es viable**: el equivalente de M1 incluso en CDN sin firma de origen nativa, con control total de la lógica de firma.
 - **Lo que no es viable / requiere verificación**: hay que mantener por cuenta propia la implementación de la firma, la gestión de claves
   y el diseño de la clave de caché. Cómo hacer llegar las credenciales de AWS al borde
   (evitar claves de larga duración, usar credenciales de corta duración) es un problema de diseño.
+
 ### M3: Publicación en un almacén compatible con S3 nativo de la CDN (push)
 ```
 FSx for ONTAP ─(lectura S3 AP)→ procesamiento ─push→ almacén compatible con S3 del lado de la CDN → CDN Edge → Espectador
 ```
+
 - Mantener FSx for ONTAP como maestro y escribir en el almacén de objetos de la CDN **solo los artefactos aprobados y transcodificados**.
 - **Lo que es viable**: **evita** la cuestión de la autenticación de origen del S3 AP. Independiente de la CDN.
   El maestro y la capa de distribución pueden separarse físicamente.
 - **Lo que no es viable / requiere verificación**: el almacén de distribución es una copia de FSx for ONTAP, por lo que hay que diseñar
   el retraso de replicación, la coherencia y la doble custodia. No es adecuado para una distribución con requisitos de tiempo real.
+
 ### M4: Proxy de firma SigV4 autogestionado como origen HTTP genérico
 ```
 Espectador → CDN Edge → proxy de firma (añade SigV4) → S3 AP → FSx for ONTAP
 ```
+
 - Incluso una CDN sin firma de origen SigV4 ni cómputo en el borde puede integrarse si se sitúa como origen
   un intermediario que firme (Lambda + Function URL / ALB, etc.).
 - **Lo que es viable**: el equivalente de M1 en prácticamente cualquier CDN.
 - **Lo que no es viable / requiere verificación**: el intermediario se convierte en un punto único de fallo y en un objetivo de escalado.
   El proxy necesita su propio diseño de disponibilidad.
+
 > **Vale para todos los mecanismos**: no entregue URL prefirmadas de S3 a los espectadores. Se admiten desde la corrección de
 > la documentación de 2026-09, pero la URL apunta directamente al punto de acceso; un espectador que la use
 > elude la CDN, su caché y su autorización en el borde. Implemente la autenticación del espectador con el mecanismo
 > nativo de tokens / URL firmadas de cada CDN.
 > Además, como la distribución pública no pasa por las ACL NFS/SMB de ONTAP, **limite lo que distribuye a los artefactos aprobados** (véase la sección 4).
+
 ---
+
 ## 2.5 Consideraciones de rendimiento y caudal (diseño del almacenamiento)
 La integración con una CDN afecta al diseño del caudal compartido de FSx for ONTAP. Hay que conocer las características de carga de lectura de cada mecanismo de distribución.
+
 | Aspecto | ORIGIN_PULL (M1/M2/M4) | PUBLISH_PUSH (M3) |
 |---------|------------------------|-------------------|
 | Carga de lectura en FSx for ONTAP | En cada fallo de caché (continua) | Solo en la replicación inicial (nula en régimen estable) |
 | Cache stampede | Las obtenciones simultáneas de origen pueden concentrarse en FSx for ONTAP | Absorbido por el almacén de distribución (independiente de FSx for ONTAP) |
 | Competencia de ancho de banda con NFS/SMB de producción | Sí (S3 AP/NFS/SMB comparten caudal) | Solo durante la replicación inicial |
 | Obtención parcial de medios grandes | Range GET eficaz (depende de la compatibilidad con Range de CDN→S3 AP) | Depende de la distribución Range del almacén |
+
 ### Lo que es viable / consideraciones de diseño (basado en hechos)
 - El caudal aprovisionado de FSx for ONTAP se comparte entre NFS/SMB/S3 AP. Las obtenciones de origen de ORIGIN_PULL
   comparten ancho de banda con las cargas de producción, por lo que hay que **estimar la tasa de fallos de caché y las conexiones simultáneas**.
@@ -82,16 +95,20 @@ La integración con una CDN afecta al diseño del caudal compartido de FSx for O
   (nativo de ONTAP; véase el conjunto de patrones de FlexCache). Es una decisión de diseño según requisitos y coste.
 - PUBLISH_PUSH no genera lecturas en FSx for ONTAP durante la distribución en régimen estable tras la replicación inicial,
   por lo que el impacto en las cargas de producción es pequeño.
+
 > Todos los valores cuantitativos dependen de la configuración de FSx for ONTAP (capacidad de caudal), del tamaño de los archivos y de la tasa de aciertos de caché;
 > por ello, **las estimaciones de producción deben basarse en mediciones** (no presente orientaciones generales como cifras de un entorno concreto).
+
 ## 2.6 Consideraciones de coste (cualitativas)
 | Mecanismo | Principales componentes de coste |
 |-----------|---------------------------------|
 | ORIGIN_PULL | Lecturas de FSx (parte de fallos de caché) + transferencia de datos saliente de AWS (S3 AP → CDN) + distribución por CDN |
 | PUBLISH_PUSH | Almacenamiento del almacén de distribución (solo artefactos aprobados) + transferencia de la replicación inicial + distribución por CDN |
+
 > Esto es una **relación cualitativa de componentes de coste**, no importes. Los costes reales dependen del volumen de tráfico,
 > del tamaño de los objetos, de la tasa de aciertos de caché y de los precios vigentes de cada proveedor. Calcúlelos con previsiones
 > de tráfico reales y los precios más recientes; no extrapole el coste de una ejecución de ejemplo a producción.
+
 ## 3. Soporte de mecanismos por red de distribución (basado en hechos)
 
 ○ = función nativa documentada / △ = condicional o autoimplementado / − = sin esa función / TBV = se requiere verificación específica del S3 AP.
