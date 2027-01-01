@@ -334,6 +334,32 @@ This pattern uses the following services:
 - [ONTAP REST API Reference](https://docs.netapp.com/us-en/ontap-automation/)
 - [ECS Fargate Documentation](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html)
 - [EventBridge Custom Bus](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-create-event-bus.html)
+- [AWS Workshop: Event-Driven Processing (Module 15)](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
+- [Workshop EDA integration guide](../../../docs/workshop-eda-integration.md)
+
+## Workshop comparison: polling vs. event-driven
+
+> [AWS Workshop Module 15: Event-Driven Processing](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
+
+The Event-Driven Processing module of the Workshop uses **EventBridge Scheduler + Lambda** to read EDA simulation logs on an S3 AP periodically, detect UVM_FATAL errors, and send SNS alerts. An S3 AP offers no S3 Event Notifications, so this polling approach takes their place.
+
+This pattern (FPolicy) is a more advanced approach that detects file operations in real time.
+
+### Guide to choosing a trigger method
+
+| Method | Latency | Implementation complexity | Cost | Fits |
+|------|------|------|------|------|
+| **EventBridge Scheduler** (Workshop Module 15) | Minutes to hours | Low | Low (Lambda invocations only) | Batch analysis, daily/hourly reports, PoC |
+| **FPolicy → EventBridge** (this pattern) | Seconds to minutes | High (ECS + FPolicy setup) | Medium (ECS Fargate runs continuously) | Real-time security monitoring, immediate notification, compliance |
+| S3 Event Notifications | — | — | — | ❌ Not offered by S3 AP, so out of scope |
+
+### Recommended staged adoption
+
+1. **Phase 1 (PoC)**: Workshop method — poll logs with EventBridge Scheduler (TriggerMode=POLLING)
+2. **Phase 2 (production)**: FPolicy method — detect file writes in real time (TriggerMode=EVENT_DRIVEN)
+3. **Phase 3 (hybrid)**: use both — immediate processing with FPolicy + periodic batch aggregation with Scheduler (TriggerMode=HYBRID)
+
+> After trying the polling method in the Workshop, we recommend moving to the FPolicy method as production requirements dictate.
 
 ---
 

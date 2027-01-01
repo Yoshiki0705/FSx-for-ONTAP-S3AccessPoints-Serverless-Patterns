@@ -32,6 +32,27 @@ EventBridge (rate(1 min)) → Stream Producer → Kinesis Data Stream → Stream
 | **Fehlerbehandlung** | Step Functions Retry/Catch (deklarativ) | bisect-on-error + Dead-Letter-Tabelle |
 | **Skalierbarkeit** | Map State Parallelität (max. 40 parallel) | Proportional zur Shard-Anzahl (1 Shard = 1 MB/s Schreiben, 2 MB/s Lesen) |
 
+### Detaillierter Vergleich
+#### Latenz
+- **Polling**: Das minimale Intervall von EventBridge Scheduler ist `rate(1 minute)`. Tatsächliche Verarbeitungslatenz = Zeitplanintervall + Ausführungszeit von Discovery + Verarbeitungszeit
+- **Streaming**: Batch-Fenster des Kinesis Event Source Mapping (Standard: 0 Sekunden) + Verarbeitungszeit. Von der Erkennung einer Änderung bis zum Abschluss der Verarbeitung vergehen Sekunden bis einige zehn Sekunden
+
+#### Kosten
+- **Polling**: EventBridge Scheduler (Free Tier vorhanden) + Step Functions (Abrechnung pro Zustandsübergang) + Lambda-Ausführung
+- **Streaming**: Kinesis-Shard-Stunden (0,015 $/Shard/Stunde, je nach Region unterschiedlich) + DynamoDB (Zustandstabelle + DLQ-Tabelle) + Lambda-Ausführung
+
+#### Betriebskomplexität
+- **Polling**: Nur Step-Functions-Visualisierung, CloudWatch Logs und die Verwaltung der EventBridge-Zeitpläne
+- **Streaming**: Zusätzlich erforderlich sind die Optimierung der Shard-Anzahl, die Überwachung des Iterator Age, die Wiederverarbeitung von DLQ-Datensätzen und die Konsistenzpflege der DynamoDB-Zustandstabelle
+
+#### Fehlerbehandlung
+- **Polling**: Deklarative Fehlerbehandlung mit Retry/Catch von Step Functions. Bei einem Fehler automatische Wiederherstellung bei der nächsten geplanten Ausführung
+- **Streaming**: bisect-on-error identifiziert fehlgeschlagene Datensätze innerhalb eines Batches. Nicht verarbeitbare Datensätze werden in eine DynamoDB-Dead-Letter-Tabelle verschoben; eine manuelle oder Batch-Wiederverarbeitung ist erforderlich
+
+#### Skalierbarkeit
+- **Polling**: Die Parallelität wird über MaxConcurrency des Map State gesteuert. Die Paginierung im Map State bewältigt große Dateimengen
+- **Streaming**: Schreib-/Lesedurchsatz skaliert linear mit der Shard-Anzahl. Enhanced Fan-Out ermöglicht die parallele Verarbeitung durch mehrere Consumer
+
 ## Kostenschätzungen
 
 Kostenvergleich für drei repräsentative Arbeitslastgrößen (Basis ap-northeast-1, monatliche Schätzungen).
@@ -41,6 +62,39 @@ Kostenvergleich für drei repräsentative Arbeitslastgrößen (Basis ap-northeas
 | **100 Dateien/Stunde** | ~5 $/Monat | ~15 $/Monat | ✅ Polling |
 | **1.000 Dateien/Stunde** | ~15 $/Monat | ~25 $/Monat | Beide geeignet |
 | **10.000 Dateien/Stunde** | ~50 $/Monat | ~40 $/Monat | ✅ Streaming |
+
+### Aufschlüsselung
+#### 100 files/hour (Polling empfohlen)
+| Posten | Polling | Streaming |
+|------|---------|-----------|
+| Zeitplanung | EventBridge: ~$0 | EventBridge: ~$0 |
+| Orchestrierung | Step Functions: ~$2 | — |
+| Stream | — | Kinesis (1 Shard): ~$11 |
+| Zustandsverwaltung | — | DynamoDB: ~$1 |
+| Lambda | ~$3 | ~$3 |
+| **Gesamt** | **~$5** | **~$15** |
+
+#### 1,000 files/hour (beides möglich)
+| Posten | Polling | Streaming |
+|------|---------|-----------|
+| Zeitplanung | EventBridge: ~$0 | EventBridge: ~$0 |
+| Orchestrierung | Step Functions: ~$8 | — |
+| Stream | — | Kinesis (1 Shard): ~$11 |
+| Zustandsverwaltung | — | DynamoDB: ~$5 |
+| Lambda | ~$7 | ~$9 |
+| **Gesamt** | **~$15** | **~$25** |
+
+#### 10,000 files/hour (Streaming empfohlen)
+| Posten | Polling | Streaming |
+|------|---------|-----------|
+| Zeitplanung | EventBridge: ~$0 | EventBridge: ~$0 |
+| Orchestrierung | Step Functions: ~$30 | — |
+| Stream | — | Kinesis (2 Shards): ~$22 |
+| Zustandsverwaltung | — | DynamoDB: ~$8 |
+| Lambda | ~$20 | ~$10 |
+| **Gesamt** | **~$50** | **~$40** |
+
+> **Hinweis**: Dies sind Näherungswerte. Die tatsächlichen Kosten hängen von Anfragemustern, Lambda-Speichereinstellungen und dem DynamoDB-Kapazitätsmodus ab.
 
 ## Entscheidungsflussdiagramm
 

@@ -334,6 +334,32 @@ aws ecr delete-repository \
 - [ONTAP REST API 레퍼런스](https://docs.netapp.com/us-en/ontap-automation/)
 - [ECS Fargate 문서](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html)
 - [EventBridge 커스텀 버스](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-create-event-bus.html)
+- [AWS Workshop: Event-Driven Processing (Module 15)](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
+- [Workshop EDA 통합 가이드](../../../docs/workshop-eda-integration.md)
+
+## Workshop 비교: 폴링 vs 이벤트 드리븐
+
+> [AWS Workshop Module 15: Event-Driven Processing](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
+
+Workshop의 Event-Driven Processing 모듈은 **EventBridge Scheduler + Lambda**로 S3 AP 상의 EDA 시뮬레이션 로그를 주기적으로 읽고, UVM_FATAL 오류를 감지하여 SNS 알림을 보냅니다. 이는 S3 AP가 S3 Event Notifications를 지원하지 않기 때문에 사용하는 대체 접근 방식입니다.
+
+이 패턴(FPolicy)은 파일 작업을 실시간으로 감지하는 보다 고도화된 접근 방식입니다.
+
+### 트리거 방식 선택 가이드
+
+| 방식 | 지연 시간 | 구현 복잡도 | 비용 | 적합한 유스케이스 |
+|------|------|------|------|------|
+| **EventBridge Scheduler** (Workshop Module 15) | 분~시간 | 낮음 | 낮음 (Lambda 실행 횟수만) | 배치 분석, 일/시간 단위 리포트, PoC |
+| **FPolicy → EventBridge** (이 패턴) | 초~분 | 높음 (ECS + FPolicy 설정) | 중간 (ECS Fargate 상시 가동) | 실시간 보안 모니터링, 즉시 알림, 컴플라이언스 |
+| S3 Event Notifications | — | — | — | ❌ S3 AP 미지원 (사용 불가) |
+
+### 단계적 도입 권장
+
+1. **Phase 1 (PoC)**: Workshop 방식 — EventBridge Scheduler로 로그 폴링 (TriggerMode=POLLING)
+2. **Phase 2 (운영)**: FPolicy 방식 — 파일 쓰기를 실시간으로 감지 (TriggerMode=EVENT_DRIVEN)
+3. **Phase 3 (하이브리드)**: 둘 다 병행 — FPolicy로 즉시 처리 + Scheduler로 정기 배치 집계 (TriggerMode=HYBRID)
+
+> Workshop에서 폴링 방식을 경험한 뒤, 운영 요건에 따라 FPolicy 방식으로 이행하는 단계적 접근을 권장합니다.
 
 ---
 

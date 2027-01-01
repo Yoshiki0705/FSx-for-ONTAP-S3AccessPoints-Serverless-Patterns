@@ -23,23 +23,92 @@ Anforderungen) und liegt beim Kunden.
 | Objektgrößenlimit 50 GB | Einzelnes PUT auf 5 GB begrenzt | Rückschreibvorgänge über 5 GB benötigen Multipart |
 
 ## 2. Integrationsmechanismen (anbieterneutral)
+Die Wege, einen S3 AP mit einem Auslieferungsnetzwerk zu verbinden, lassen sich technisch in vier Kategorien einteilen.
 
-- **M1 — Natives SigV4-Origin-Pull**: Das CDN ruft das S3 AP direkt ab und signiert Origin-Anfragen mit
-  SigV4. Machbar, wenn das CDN SigV4-Origin-Signierung mitbringt. **Zu verifizieren**: Der
-  `accesspoint alias`-Host des S3 AP unterscheidet sich von einem Standard-Bucket; das SigV4-Verhalten muss
-  auf Hardware validiert werden.
-- **M2 — SigV4-Signierung per Edge-Compute**: SigV4 in der Edge-Laufzeit des CDN
-  (Workers/Compute/EdgeWorkers) selbst implementieren. Machbar, wenn keine native Origin-Signierung
-  vorhanden ist; Signierung/Schlüsselverwaltung in Eigenregie.
-- **M3 — Push in einen CDN-nativen S3-kompatiblen Speicher**: FSx als Master behalten, nur freigegebene
-  Renditions in den Objektspeicher des CDN replizieren. Umgeht die Origin-Auth-Frage; anbieterneutral;
-  risikoärmster erster Schritt.
-- **M4 — Selbstverwalteter SigV4-Signierungsproxy**: Einen Signierungs-Zwischendienst (Lambda Function URL /
-  ALB) als Origin platzieren. Funktioniert mit fast jedem CDN; der Proxy wird zum Verfügbarkeits-/Skalierungspunkt.
+### M1: Natives SigV4-Origin-Pull (das CDN ruft den S3 AP direkt ab)
+```
+Betrachter → CDN Edge ──(SigV4-signiert)──> S3 AP (Internet origin) → FSx for ONTAP
+```
 
-> Gilt für alle Mechanismen: Presigned URLs nicht an Zuschauer weitergeben — sie umgehen das CDN. CDN-native Tokens
-> verwenden. Öffentliche Auslieferung umgeht NFS/SMB-ACLs, daher nur freigegebene Renditions ausliefern
-> (siehe Abschnitt 4).
+- Gilt, wenn das CDN die Signierung von Origin-Anfragen mit AWS SigV4 bei einem Cache-Miss **integriert mitbringt**.
+- **Machbar**: Artefakte auf FSx for ONTAP direkt ausliefern, ohne Daten zu verschieben.
+- **Nicht machbar / zu prüfen**: Ein S3 AP verwendet eine **andere Adressierung (den Hostnamen `accesspoint alias`)**
+  als ein Standard-S3-Bucket. Ob die SigV4-Implementierung des jeweiligen CDN für die Kombination aus
+  AP-Alias-Host + Region + Dienstname `s3` korrekt signiert, **erfordert eine praktische Überprüfung**
+  (Erfahrungen mit Standard-Buckets übertragen sich nicht automatisch auf einen AP).
+
+### M2: SigV4-Signierung über Edge-Compute
+```
+Betrachter → CDN Edge (SigV4-Signierung in Worker/Compute) → S3 AP → FSx for ONTAP
+```
+
+- SigV4 selbst in der Edge-Laufzeitumgebung implementieren, wenn das CDN keine integrierte Origin-Signierung hat.
+- **Machbar**: das Äquivalent zu M1 auch bei CDNs ohne native Origin-Signierung, mit voller Kontrolle über die Signierlogik.
+- **Nicht machbar / zu prüfen**: Signierimplementierung, Schlüsselverwaltung und Cache-Key-Design müssen selbst gepflegt werden.
+  Wie AWS-Anmeldedaten an den Edge gelangen (langlebige Schlüssel vermeiden, kurzlebige Anmeldedaten nutzen),
+  ist eine Designfrage.
+
+### M3: Veröffentlichung in einen CDN-nativen S3-kompatiblen Speicher (Push)
+```
+FSx for ONTAP ─(S3-AP-Lesen)→ Verarbeitung ─push→ S3-kompatibler Speicher auf CDN-Seite → CDN Edge → Betrachter
+```
+
+- FSx for ONTAP bleibt der Master; in den Objektspeicher des CDN werden **nur die freigegebenen, transkodierten Artefakte** geschrieben.
+- **Machbar**: **umgeht** die Frage der Origin-Authentifizierung des S3 AP. CDN-unabhängig.
+  Master und Auslieferungsebene können physisch getrennt werden.
+- **Nicht machbar / zu prüfen**: Der Auslieferungsspeicher ist eine Kopie von FSx for ONTAP; Replikationsverzug,
+  Konsistenz und doppelte Aufbewahrung müssen entworfen werden. Nicht geeignet für Auslieferung mit Echtzeitanforderungen.
+
+### M4: Selbst verwalteter SigV4-Signierproxy als generischer HTTP-Origin
+```
+Betrachter → CDN Edge → Signierproxy (fügt SigV4 hinzu) → S3 AP → FSx for ONTAP
+```
+
+- Auch ein CDN ohne SigV4-Origin-Signierung und ohne Edge-Compute lässt sich integrieren, wenn eine signierende
+  Zwischenschicht (Lambda + Function URL / ALB usw.) als Origin dient.
+- **Machbar**: das Äquivalent zu M1 auf nahezu jedem CDN.
+- **Nicht machbar / zu prüfen**: Die Zwischenschicht wird zum Single Point of Failure und zum Skalierungsziel.
+  Der Proxy braucht ein eigenes Verfügbarkeitsdesign.
+
+> **Gilt für jeden Mechanismus**: S3-Presigned-URLs nicht an Betrachter weitergeben. Sie werden seit der
+> Dokumentationskorrektur von 2026-09 unterstützt, aber die URL adressiert den Access Point direkt; ein Betrachter,
+> der sie verwendet, umgeht das CDN, dessen Cache und die Edge-Autorisierung. Die Betrachter-Authentifizierung
+> mit dem nativen Token- / Signed-URL-Mechanismus des jeweiligen CDN umsetzen.
+> Da die öffentliche Auslieferung nicht über ONTAP-NFS/SMB-ACLs läuft, **nur freigegebene Artefakte ausliefern** (siehe Abschnitt 4).
+
+---
+
+## 2.5 Überlegungen zu Leistung und Durchsatz (Speicherdesign)
+Die CDN-Integration beeinflusst das Design des gemeinsam genutzten Durchsatzes von FSx for ONTAP. Die Leselastmerkmale jedes Auslieferungsmechanismus müssen bekannt sein.
+
+| Aspekt | ORIGIN_PULL (M1/M2/M4) | PUBLISH_PUSH (M3) |
+|--------|------------------------|-------------------|
+| Leselast auf FSx for ONTAP | Bei jedem Cache-Miss (dauerhaft) | Nur bei der Erstreplikation (im Beharrungszustand null) |
+| Cache Stampede | Gleichzeitige Origin-Abrufe können sich auf FSx for ONTAP konzentrieren | Vom Auslieferungsspeicher aufgefangen (unabhängig von FSx for ONTAP) |
+| Bandbreitenkonkurrenz mit produktivem NFS/SMB | Ja (S3 AP/NFS/SMB teilen sich den Durchsatz) | Nur bei der Erstreplikation |
+| Teilabruf großer Medien | Range GET wirksam (abhängig von der Range-Unterstützung CDN→S3 AP) | Abhängig von der Range-Auslieferung des Speichers |
+
+### Was machbar ist / Designüberlegungen (faktenbasiert)
+- Der bereitgestellte Durchsatz von FSx for ONTAP wird von NFS/SMB/S3 AP gemeinsam genutzt. Origin-Abrufe bei ORIGIN_PULL
+  teilen sich die Bandbreite mit produktiven Workloads; daher sind **Cache-Miss-Rate und gleichzeitige Verbindungen abzuschätzen**.
+- **Origin Shield / hohe TTL / gestuftes Caching** auf CDN-Seite können die Zahl der Origin-Abrufe senken (Funktion des jeweiligen CDN).
+- Eine Option ist **FlexCache**, um ein Cache-Volume für Auslieferungslesezugriffe von den Produktiv-Volumes zu trennen
+  (ONTAP-nativ; Details im FlexCache-Muster-Set). Das ist eine Designentscheidung nach Anforderungen und Kosten.
+- PUBLISH_PUSH erzeugt nach der Erstreplikation in der Auslieferung im Beharrungszustand keine Lesezugriffe auf FSx for ONTAP;
+  die Auswirkung auf produktive Workloads ist daher gering.
+
+> Alle quantitativen Werte hängen von der FSx-for-ONTAP-Konfiguration (Durchsatzkapazität), der Dateigröße und der Cache-Trefferquote ab;
+> **Produktionsschätzungen müssen daher auf Messungen beruhen** (allgemeine Hinweise nicht als Zahlen für eine konkrete Umgebung darstellen).
+
+## 2.6 Kostenüberlegungen (qualitativ)
+| Mechanismus | Wesentliche Kostenfaktoren |
+|-------------|---------------------------|
+| ORIGIN_PULL | FSx-Lesezugriffe (Anteil der Cache-Misses) + AWS-Datenübertragung nach außen (S3 AP → CDN) + CDN-Auslieferung |
+| PUBLISH_PUSH | Speicher des Auslieferungsspeichers (nur freigegebene Artefakte) + Übertragung der Erstreplikation + CDN-Auslieferung |
+
+> Dies ist eine **qualitative Aufstellung der Kostenfaktoren**, keine Beträge. Die tatsächlichen Kosten hängen von Verkehrsvolumen,
+> Objektgrößen, Cache-Trefferquoten und den aktuellen Preisen des jeweiligen Anbieters ab. Mit realen Verkehrsprognosen und aktuellen
+> Preisen berechnen; Kosten eines Beispieldurchlaufs nicht auf die Produktion hochrechnen.
 
 ## 3. Mechanismus-Unterstützung je Auslieferungsnetzwerk (faktenbasiert)
 

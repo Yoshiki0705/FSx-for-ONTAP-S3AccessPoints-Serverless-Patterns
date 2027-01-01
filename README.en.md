@@ -34,6 +34,18 @@ New here? Start with **[Start here — from checking prerequisites to tearing it
 | Build a hands-on lab environment | [Hands-on Lab IaC](infrastructure/handson-lab/) | 60 min |
 | Demo the portal from another machine (provision a URL and an account) | [Handover & Support Guide](solutions/amplify-portal/docs/portal-handover-guide.en.md) | 15 min |
 
+### File Portal — entry points by role
+This is the path for browsing and processing files from a web UI. First choose an approach in [UI options (Amplify Gen2 / Nextcloud / custom)](docs/file-portal-amplify-gen2.en.md); if you have already chosen, go to the guide for your role below.
+
+| Role | Read first | Then | Time |
+|---|---|---|---|
+| **User (invited to use it)** | [User Guide](docs/en/portal-user-guide.md) | [Smartphone](docs/en/portal-mobile-guide.md) / [Quick reference](docs/en/portal-quick-reference.md) / [Section layout](solutions/amplify-portal/docs/portal-tabs-guide.en.md) / [Accessibility](docs/en/portal-accessibility.md) | 10 min |
+| **Infrastructure owner (deploy and operate)** | [Getting Started](solutions/amplify-portal/docs/GETTING-STARTED.en.md) | [Deployment Runbook](docs/en/portal-deployment-runbook.md) / [ONTAP connection](solutions/amplify-portal/docs/ONTAP-CONNECTION-GUIDE.en.md) / [Authorization design](docs/en/portal-authorization-design.md) / [Handover](solutions/amplify-portal/docs/portal-handover-guide.en.md) / [Cleanup](solutions/amplify-portal/docs/cleanup-guide.en.md) | 15 min |
+| **Amplify developer (extend it)** | [Extending the portal UI](solutions/amplify-portal/docs/CONTRIBUTING-UI.en.md) | [Gen2 + CDK design decisions](solutions/amplify-portal/docs/amplify-gen2-cdk-patterns.en.md) / [Implementation guide](solutions/amplify-portal/docs/IMPLEMENTATION.en.md) / [CDK quality gates](docs/agent/portal-cdk-quality-gates.md) / [8-language UI](docs/agent/portal-i18n.md) | 20 min |
+| **Evaluator (wants to see it run first)** | [Portal Demo Guide](docs/en/portal-demo-guide.md) | [Verification results (how far it is confirmed on real systems)](solutions/amplify-portal/docs/verification-results.en.md) / [From PoC to production](docs/en/portal-poc-to-production.md) | 5 min |
+
+> A list of all guides is in [File Portal UI Options](docs/file-portal-amplify-gen2.en.md#already-decided-on-amplify-gen2-guides-by-audience).
+
 ---
 
 <details>
@@ -110,12 +122,12 @@ New here? Start with **[Start here — from checking prerequisites to tearing it
 | Directory | Summary |
 |---|---|
 | [`shared/`](shared/) | Common Python modules (S3ApHelper, OntapClient, Observability) |
-| [`operations/`](operations/) | 7 operational optimization patterns |
+| [`operations/`](operations/) | 7 operational optimization patterns (capacity / efficiency / tiering / snapshots / cost / QoS / ONTAP catalog) |
 | [`infrastructure/handson-lab/`](infrastructure/handson-lab/) | Hands-on Lab IaC (VPC/AD/FSx/EC2/S3AP) |
 | [`infrastructure/s3ap-data-collection/`](infrastructure/s3ap-data-collection/) | S3 AP data collection infra (design tips embedded template) |
 | [`docs/`](docs/) | Design guides & benchmarks (40+ docs) |
 | [`scripts/`](scripts/) | Deploy, benchmark, utilities |
-| [`.github/workflows/`](.github/workflows/) | CI/CD (lint → test → security → deploy) |
+| [`.github/workflows/`](.github/workflows/) | CI (lint → test → security → report) and guardrail checks. It does not deploy |
 
 </details>
 
@@ -160,6 +172,46 @@ Detailed architecture diagrams for each category:
 - [Event-Driven FPolicy](solutions/event-driven/fpolicy/README.md)
 - [Edge / CDN](solutions/edge/content-delivery/docs/architecture.md)
 - [File Portal (Amplify Gen2)](solutions/amplify-portal/README.md)
+
+</details>
+
+---
+
+<details>
+<summary><strong>📖 Documentation guide (security, operations, design)</strong></summary>
+
+### File Portal
+| Document | Contents |
+|---|---|
+| **[User Guide](docs/en/portal-user-guide.md)** | For invited users. Sign-in, browsing, preview, download, and **use from a smartphone**. Also available in ja / ko / zh-CN / zh-TW / fr / de / es |
+| [Portal Demo Guide](docs/en/portal-demo-guide.md) | Demo flow with screenshots (15 min) |
+| [Deployment Runbook](docs/en/portal-deployment-runbook.md) | Deployment and deletion procedures + troubleshooting |
+| [Portal Authorization Design](docs/en/portal-authorization-design.md) | RBAC design (Viewer/Contributor/Storage Admin/Auditor) |
+| [File Portal UI Options](docs/file-portal-amplify-gen2.en.md) | How to choose between Amplify / Nextcloud / a custom build |
+| [Architecture Diagram Index](docs/architecture-diagrams.en.md) | List of all 13 diagrams (light theme = default / dark theme) |
+| [Portal README](solutions/amplify-portal/README.md) | Full setup procedure + Known Pitfalls |
+
+### Security & Data Protection
+| Document | Contents |
+|---|---|
+| [S3 AP Authorization Model](docs/s3ap-authorization-model.en.md) | Dual authorization model: IAM + File System Identity |
+| [SaaS Gap Analysis](docs/aws-feature-requests/file-portal-service-gap.en.md) | Feature comparison with 15 SaaS products + protocol accessibility |
+| [AD-Joined SVM Prerequisites](docs/en/ad-joined-svm-s3ap-prerequisites.md) | Prerequisites and constraints for S3 AP on an AD-joined SVM |
+| [Incident Response Playbook](docs/incident-response-playbook.md) | Security incident response procedure |
+
+### S3 AP Technical Details
+| Document | Contents |
+|---|---|
+| [S3AP Compatibility Notes](docs/s3ap-compatibility-notes.en.md) | API compatibility, presigned URLs, constraints |
+| [S3AP Performance Considerations](docs/s3ap-performance-considerations.en.md) | Throughput design and use of FlexCache |
+| [ONTAP Integration Notes](docs/ontap-integration-notes.en.md) | Multiprotocol coexistence and ID mapping |
+
+### Operations
+| Document | Contents |
+|---|---|
+| [Demo Mode Guide](docs/demo-mode-guide.en.md) | How to validate without FSx for ONTAP |
+| [Cost Calculator](docs/cost-calculator.md) | Monthly estimate per pattern |
+| [Local Testing Quick Start](docs/local-testing-quick-start.md) | Local pytest + sam local |
 
 </details>
 
@@ -236,13 +288,41 @@ Seven parts. The mapping from article to source document is in [File Portal arti
 <details>
 <summary><strong>🔧 For Developers (testing & contributing)</strong></summary>
 
-### Testing
-
+### Setup
 ```bash
-pytest shared/tests/ -v                    # Unit tests
-ruff check . && ruff format --check .      # Python linter
-cfn-lint solutions/industry/*/template.yaml # CloudFormation validation
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
 ```
+
+### Testing
+```bash
+# Unit tests + property-based tests (1223 tests)
+pytest shared/tests/ -v
+# Amplify portal CDK harness + components (177 tests)
+cd solutions/amplify-portal && npx vitest run
+# S3 integration tests (floci, 9 tests / 0.26s)
+docker run -d -p 4566:4566 floci/floci:latest
+pytest shared/tests/integration/ -v
+docker stop floci-test
+# Python linter
+ruff check . && ruff format --check .
+# CloudFormation validation
+cfn-lint solutions/industry/*/template.yaml
+# IAM policy validation (AWS credentials required)
+python scripts/validate-iam-policies.py solutions/industry/*/template.yaml
+```
+
+### CDK / IaC Quality Gates (6 layers of defense)
+| Layer | Tool | What it checks |
+|:---:|------|---------|
+| 1 | cfn-lint | Template syntax |
+| 2 | cdk-nag (AwsSolutionsChecks) | AWS compliance |
+| 3 | gitleaks + zizmor | Secrets + Actions security |
+| 4 | IAM Access Analyzer | Excessive-permission detection |
+| 5 | CDK harness tests | Structural regression |
+| 6 | floci integration tests | S3 API behavior verification |
+
+Details: [IaC Governance Patterns](solutions/amplify-portal/docs/iac-governance-patterns.en.md)
 
 ### Tech Stack
 

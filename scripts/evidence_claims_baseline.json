@@ -260,12 +260,6 @@
     "docs/flexcache-anycast-design-guide.md": [
       "e806f02ad3"
     ],
-    "docs/guides/fpolicy-setup-guide-en.md": [
-      "76cd97a02b"
-    ],
-    "docs/guides/fpolicy-setup-guide-fr.md": [
-      "5683e58de3"
-    ],
     "docs/guides/fpolicy-setup-guide.md": [
       "dad68e2fdd"
     ],
@@ -483,9 +477,6 @@
     ],
     "infrastructure/handson-lab/README.md": [
       "5235999922"
-    ],
-    "infrastructure/knfsd-file-cache/docs/fsid-backend-options.en.md": [
-      "4951ee1361"
     ],
     "infrastructure/knfsd-file-cache/docs/fsid-backend-options.md": [
       "b72784c886"

@@ -18,17 +18,31 @@
 ---
 
 ## 快速入門
+初次使用請先閱讀 **[Start here — 從確認前提到清理的順序](docs/en/start-here.md)**。它將確認前提 → 參數 → 部署 → 驗證 → 清理這五個步驟，分別只列出每一步要讀的內容與要執行的指令。如果目標已經明確，請直接從下表進入。
 
-| 我想要... | 指南 | 所需時間 |
+| 想做的事 | 指南 | 所需時間 |
 |---|---|---|
-| 無需 FSx 體驗展示 | [Demo Mode Guide](docs/demo-mode-guide.md) | 5 分鐘 |
-| 透過 Web 入口瀏覽檔案 | [File Portal UI (Amplify / Nextcloud)](docs/file-portal-amplify-gen2.en.md) | 10 分鐘 |
-| **使用**入口（登入 → 瀏覽 → 手機） | [使用者指南](docs/zh-TW/portal-user-guide.md) | 10 分鐘 |
-| 將模式部署到 AWS | [Deployment Guide](docs/guides/deployment-guide.md) | 30 分鐘 |
-| 為我的工作負載選擇合適的模式 | [Pattern Selection Guide](docs/pattern-selection-guide.md) | 15 分鐘 |
-| 估算成本 | [Cost Calculator](docs/cost-calculator.md) | 5 分鐘 |
-| 建置動手實驗室環境 | [Hands-on Lab IaC](infrastructure/handson-lab/) | 60 分鐘 |
-| 在其他終端上示範入口網站（發放 URL 與帳戶） | [交接與支援指南](solutions/amplify-portal/docs/portal-handover-guide.en.md) | 15 分鐘 |
+| 不需 FSx 即可體驗示範 | [Demo Mode Guide](docs/demo-mode-guide.en.md) | 5分鐘 |
+| 檢視架構圖（淺色 / 深色） | [Architecture Diagram Index](docs/architecture-diagrams.en.md) | 5分鐘 |
+| 瞭解 S3 AP 的目錄設計與效能特性 | [Design Considerations](docs/design-considerations-en.md) | 15分鐘 |
+| 比較儲存方式（S3 AP / EFS / NFS / DataSync） | [Alternative Architecture Comparison](docs/comparison-alternatives.md) | 15分鐘 |
+| 將模式部署到 AWS | [Deployment Guide](docs/guides/deployment-guide.md) | 30分鐘 |
+| 尋找適合自身工作負載的模式 | [Pattern Selection Guide](docs/pattern-selection-guide.en.md) | 15分鐘 |
+| 估算成本 | [Cost Calculator](docs/cost-calculator.md) | 5分鐘 |
+| 建置動手實作環境 | [Hands-on Lab IaC](infrastructure/handson-lab/) | 60分鐘 |
+| 在其他裝置上示範入口網站（發放 URL 與帳號） | [Portal Handover Guide](solutions/amplify-portal/docs/portal-handover-guide.en.md) | 15分鐘 |
+
+### 檔案入口網站 — 依角色劃分的入口
+這是透過 Web UI 瀏覽與處理檔案時的動線。請先在 [UI 選項（Amplify Gen2 / Nextcloud / 自建）](docs/file-portal-amplify-gen2.en.md)中決定方式；已經決定的話，請從下方進入與自己角色對應的指南。
+
+| 角色 | 首先閱讀 | 後續閱讀 | 所需時間 |
+|---|---|---|---|
+| **使用者（受邀使用）** | [使用者指南](docs/zh-TW/portal-user-guide.md) / [EN](docs/en/portal-user-guide.md) | [智慧型手機](docs/en/portal-mobile-guide.md) / [速查表](docs/zh-TW/portal-quick-reference.md) / [頁面區塊結構](solutions/amplify-portal/docs/portal-tabs-guide.en.md) / [無障礙](docs/en/portal-accessibility.md) | 10分鐘 |
+| **基礎設施負責人（部署與維運）** | [Getting Started](solutions/amplify-portal/docs/GETTING-STARTED.en.md) | [Deployment Runbook](docs/en/portal-deployment-runbook.md) / [ONTAP 連線](solutions/amplify-portal/docs/ONTAP-CONNECTION-GUIDE.en.md) / [授權設計](docs/en/portal-authorization-design.md) / [交接](solutions/amplify-portal/docs/portal-handover-guide.en.md) / [清理](solutions/amplify-portal/docs/cleanup-guide.en.md) | 15分鐘 |
+| **Amplify 開發者（擴充）** | [擴充入口網站 UI](solutions/amplify-portal/docs/CONTRIBUTING-UI.en.md) | [Gen2 + CDK 設計決策](solutions/amplify-portal/docs/amplify-gen2-cdk-patterns.en.md) / [實作指南](solutions/amplify-portal/docs/IMPLEMENTATION.en.md) / [CDK 品質關卡](docs/agent/portal-cdk-quality-gates.md) / [8 種語言 UI](docs/agent/portal-i18n.md) | 20分鐘 |
+| **評估者（想先看實際運作）** | [Portal Demo Guide](docs/en/portal-demo-guide.md) | [驗證結果（已在實機確認到哪一步）](solutions/amplify-portal/docs/verification-results.en.md) / [從 PoC 到正式環境](docs/en/portal-poc-to-production.md) | 5分鐘 |
+
+> 全部指南的列表見 [File Portal UI Options](docs/file-portal-amplify-gen2.en.md#already-decided-on-amplify-gen2-guides-by-audience)。
 
 ---
 
@@ -69,7 +83,7 @@
 | UC28 | [`chemical-sds-management/`](solutions/industry/chemical-sds-management/) | 化學 | SDS 與實驗筆記 |
 | SAP | [`sap/erp-adjacent/`](solutions/sap/erp-adjacent/) | SAP/ERP | IDoc 與 EDI 處理 |
 
-### FlexCache / FlexClone (FC1-FC7)
+### FlexCache / FlexClone / SnapMirror (FC1-FC10)
 
 | # | 目錄 | 模式 |
 |---|---|---|
@@ -80,6 +94,9 @@
 | FC5 | [`flexcache/life-sciences-research/`](solutions/flexcache/life-sciences-research/) | 研究資料分類 |
 | FC6 | [`flexcache/gaming-build-pipeline/`](solutions/flexcache/gaming-build-pipeline/) | 遊戲素材品質檢查 |
 | FC7 | [`flexcache/devops-cicd/`](solutions/flexcache/devops-cicd/) | FlexClone Dev/Test 與 CI/CD |
+| FC8 | [`flexcache/same-region-s3ap/`](solutions/flexcache/same-region-s3ap/) | S3 AP + FlexCache 同區域讀取加速 |
+| FC9 | [`flexcache/cross-region-s3ap/`](solutions/flexcache/cross-region-s3ap/) | S3 AP + FlexCache 跨區域傳遞（<3 秒） |
+| FC10 | [`flexcache/snapmirror-cross-region-dr/`](solutions/flexcache/snapmirror-cross-region-dr/) | S3 AP + SnapMirror 跨區域 DR（RTO 約 3 分鐘） |
 
 ### GenAI / HA / 事件驅動 / 邊緣 / File Portal
 
@@ -96,18 +113,19 @@
 ### 資料生命週期
 | 目錄 | 概要 |
 |---|---|
-| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | 將存取頻率低的檔案複製到 S3 Glacier 類儲存的儲存貯體，經核對與核准後從磁碟區中移除。反向地，將 S3 儲存貯體中的物件複製到 FSx for ONTAP 磁碟區的匯入功能，也包含在同一個 AWS SAM 範本中 |
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | 「無封存」（讓使用者無須在意已封存資料所在位置與資源的理念）的實作。將存取頻率低的檔案複製到 S3 Glacier 系列儲存貯體，經過一致性檢查與核准後從磁碟區移除。另有一套獨立處理，把 S3 中的資料以檔案形式匯入 FSx for ONTAP 磁碟區，置於存取權限與稽核日誌之下，同樣包含在同一個 AWS SAM 範本中。已移除的檔案無法以原路徑開啟，還原需要等待數分鐘到 48 小時 |
 
 ### 基礎設施與共用模組
 
 | 目錄 | 摘要 |
 |---|---|
 | [`shared/`](shared/) | 通用 Python 模組 (S3ApHelper, OntapClient, Observability) |
-| [`operations/`](operations/) | 7 個維運最佳化模式 |
+| [`operations/`](operations/) | 7 個維運最佳化模式（容量/效率/分層/快照/成本/QoS/ONTAP 目錄） |
 | [`infrastructure/handson-lab/`](infrastructure/handson-lab/) | 動手實驗室 IaC (VPC/AD/FSx/EC2/S3AP) |
+| [`infrastructure/s3ap-data-collection/`](infrastructure/s3ap-data-collection/) | S3 AP 資料收集基礎設施（內建設計技巧的範本） |
 | [`docs/`](docs/) | 設計指南與效能基準 (40+ 文件) |
 | [`scripts/`](scripts/) | 部署、基準測試、工具 |
-| [`.github/workflows/`](.github/workflows/) | CI/CD (lint → test → security → deploy) |
+| [`.github/workflows/`](.github/workflows/) | CI（lint → test → security → report）與護欄檢查。不執行部署 |
 
 </details>
 
@@ -157,6 +175,46 @@ graph TB
 
 ---
 
+<details>
+<summary><strong>📖 文件指南（安全、維運、設計）</strong></summary>
+
+### 檔案入口網站
+| 文件 | 內容 |
+|---|---|
+| **[User Guide](docs/zh-TW/portal-user-guide.md) / [EN](docs/en/portal-user-guide.md)** | 給受邀使用者。登入、瀏覽、預覽、下載、**智慧型手機使用**。另有 ja / en / ko / zh-CN / fr / de / es |
+| [Portal Demo Guide](docs/en/portal-demo-guide.md) | 附截圖的示範流程（15 分鐘） |
+| [Deployment Runbook](docs/en/portal-deployment-runbook.md) | 部署與刪除的維運步驟 + 疑難排解 |
+| [Portal Authorization Design](docs/en/portal-authorization-design.md) | RBAC 設計（Viewer/Contributor/Storage Admin/Auditor） |
+| [File Portal UI Options](docs/file-portal-amplify-gen2.en.md) | Amplify / Nextcloud / 自建的選擇方式 |
+| [Architecture Diagram Index](docs/architecture-diagrams.en.md) | 全部 13 張圖的列表（淺色主題 = 預設 / 深色主題） |
+| [Portal README](solutions/amplify-portal/README.md) | 完整設定步驟 + Known Pitfalls |
+
+### 安全與資料保護
+| 文件 | 內容 |
+|---|---|
+| [S3 AP Authorization Model](docs/s3ap-authorization-model.en.md) | IAM + File System Identity 的雙重授權模型 |
+| [SaaS Gap Analysis](docs/aws-feature-requests/file-portal-service-gap.en.md) | 與 15 種 SaaS 的功能比較 + 協定可存取性 |
+| [AD-Joined SVM Prerequisites](docs/en/ad-joined-svm-s3ap-prerequisites.md) | AD 整合 S3 AP 的前提條件與限制 |
+| [Incident Response Playbook](docs/incident-response-playbook.md) | 資安事件應變步驟 |
+
+### S3 AP 技術詳情
+| 文件 | 內容 |
+|---|---|
+| [S3AP Compatibility Notes](docs/s3ap-compatibility-notes.en.md) | API 相容性、Presigned URL、限制 |
+| [S3AP Performance Considerations](docs/s3ap-performance-considerations.en.md) | 輸送量設計、FlexCache 的運用 |
+| [ONTAP Integration Notes](docs/ontap-integration-notes.en.md) | 多協定共存、ID 對應 |
+
+### 維運
+| 文件 | 內容 |
+|---|---|
+| [Demo Mode Guide](docs/demo-mode-guide.en.md) | 不需 FSx for ONTAP 即可驗證的方法 |
+| [Cost Calculator](docs/cost-calculator.md) | 依模式估算的月費用 |
+| [Local Testing Quick Start](docs/local-testing-quick-start.md) | 本機 pytest + sam local |
+
+</details>
+
+---
+
 ## 關鍵 S3 Access Point 限制
 
 > 本表列出限制。**如何將每項限制轉化為設計決策**見 [FSx for ONTAP Adoption Playbook](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook)。
@@ -176,6 +234,8 @@ graph TB
 <summary><strong>📚 相關文章與儲存庫</strong></summary>
 
 ### 文章系列
+
+dev.to 上**把系列分成了兩個**，因為讀者不同（S3 AP 面向設計資料處理管線的人，檔案入口網站面向為使用者提供 Web UI 的人）。系列名稱與標籤的規範見 [dev.to 系列結構與標籤規範](docs/devto-series-cleanup-guide.en.md)。
 
 #### 系列 1: FSx for ONTAP S3 Access Points（無伺服器模式集）
 
@@ -207,27 +267,66 @@ graph TB
 
 | 儲存庫 | 摘要 |
 |---|---|
+| [FSx-for-ONTAP-Adoption-Playbook](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook) | **做判斷的地方。** 儲存方式、遷移方式、監控路徑的決策樹。本儲存庫處理的是「已經決定採用 FSx for ONTAP 之後」的內容，尚未決定時請從這裡開始 |
+| [FSx-for-ONTAP-App-Modernization-Patterns](https://github.com/Yoshiki0705/FSx-for-ONTAP-App-Modernization-Patterns/blob/main/docs/ja/stage-3-s3-access-points.md) | 在第 3 階段，把應用程式的一部分處理透過 FSx for ONTAP S3 Access Points 遷移到 AWS Lambda（規劃階段，未量測）。此後的處理模式在本儲存庫中 |
+| [FSx-for-ONTAP-Observability-integrations](https://github.com/Yoshiki0705/FSx-for-ONTAP-Observability-integrations) | 可觀測性整合（ARP/AI 自動回應、指標、警示） |
 | [FSx-for-ONTAP-Agentic-Access-Aware-RAG](https://github.com/Yoshiki0705/FSx-for-ONTAP-Agentic-Access-Aware-RAG) | 支援存取控制的 Agentic RAG (CDK + Amazon Bedrock) |
 | [FSx-for-ONTAP-Lakehouse-Integrations](https://github.com/Yoshiki0705/FSx-for-ONTAP-Lakehouse-Integrations) | 湖倉整合 (Databricks, Snowflake, Athena, Glue, EMR) |
 | [S3-Burst-on-ONTAP-Files](https://github.com/Yoshiki0705/S3-Burst-on-ONTAP-Files) | 透過 S3 API 收集的資料在 FSx for ONTAP 上作為正本管理，並經 FlexCache 提供給 NFS / SMB 站點（吞吐量實測數據的來源） |
 | [VMware-Migration-EC2-ONTAP](https://github.com/Yoshiki0705/VMware-Migration-EC2-ONTAP) | VMware → EC2 + FSx for ONTAP 遷移 |
+
+### AWS 官方資源
+| 資源 | 概要 |
+|---|---|
+| [AWS Workshop: Amazon Quick + FSx for ONTAP S3 AP](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/08-quicksuite/61-setup) | Quick Suite 與 S3 AP 整合的動手實作 |
+| [AWS Storage Blog: AI-powered analytics on enterprise file data](https://aws.amazon.com/blogs/storage/enabling-ai-powered-analytics-on-enterprise-file-data-configuring-s3-access-points-for-amazon-fsx-for-netapp-ontap-with-active-directory/) | AD 組態 S3 AP + Amazon Quick 整合步驟 |
+| [Guidance: Scaling EDA on AWS](https://aws.amazon.com/solutions/guidance/scaling-electronic-design-automation-on-aws/) | 半導體 EDA 工作流程的雲端擴展 |
+| [Semiconductor Design on AWS (Whitepaper)](https://docs.aws.amazon.com/whitepapers/latest/semiconductor-design-on-aws/semiconductor-design-on-aws.pdf) | 半導體設計工作流程的參考架構 |
 
 </details>
 
 <details>
 <summary><strong>🔧 開發者指南（測試與貢獻）</strong></summary>
 
-### 測試
-
+### 設定
 ```bash
-pytest shared/tests/ -v                    # Unit tests
-ruff check . && ruff format --check .      # Python linter
-cfn-lint solutions/industry/*/template.yaml # CloudFormation validation
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
 ```
+
+### 測試
+```bash
+# 單元測試 + 基於屬性的測試 (1223 tests)
+pytest shared/tests/ -v
+# Amplify 入口網站 CDK 測試框架 + 元件 (177 tests)
+cd solutions/amplify-portal && npx vitest run
+# S3 整合測試 (floci, 9 tests / 0.26s)
+docker run -d -p 4566:4566 floci/floci:latest
+pytest shared/tests/integration/ -v
+docker stop floci-test
+# Python Linter
+ruff check . && ruff format --check .
+# CloudFormation 驗證
+cfn-lint solutions/industry/*/template.yaml
+# IAM 政策驗證（需要 AWS 憑證）
+python scripts/validate-iam-policies.py solutions/industry/*/template.yaml
+```
+
+### CDK / IaC 品質關卡（6 層防禦）
+| 層 | 工具 | 檢查對象 |
+|:---:|------|---------|
+| 1 | cfn-lint | 範本語法 |
+| 2 | cdk-nag (AwsSolutionsChecks) | AWS 合規性 |
+| 3 | gitleaks + zizmor | 密鑰 + Actions 安全 |
+| 4 | IAM Access Analyzer | 過度權限偵測 |
+| 5 | CDK 測試框架測試 | 結構回歸 |
+| 6 | floci 整合測試 | S3 API 行為驗證 |
+
+詳情： [IaC Governance Patterns](solutions/amplify-portal/docs/iac-governance-patterns.en.md)
 
 ### 技術堆疊
 
-Python 3.13 | CloudFormation + SAM | Lambda (ARM64) | Step Functions | EventBridge | Bedrock / Textract / Comprehend / Rekognition | Secrets Manager | Athena + Glue
+Python 3.13 | CloudFormation + SAM | Lambda (ARM64) | Step Functions | EventBridge | Bedrock / Textract / Comprehend / Rekognition | Secrets Manager | Athena + Glue | Amplify Gen2 (React + AppSync + Cognito) | cdk-nag | floci
 
 ### 貢獻
 

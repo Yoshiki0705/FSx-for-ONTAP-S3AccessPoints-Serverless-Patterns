@@ -334,6 +334,32 @@ Ce modèle utilise les services suivants :
 - [Référence API REST ONTAP](https://docs.netapp.com/us-en/ontap-automation/)
 - [Documentation ECS Fargate](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html)
 - [Bus personnalisé EventBridge](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-create-event-bus.html)
+- [AWS Workshop: Event-Driven Processing (Module 15)](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
+- [Guide d'intégration EDA du Workshop](../../../docs/workshop-eda-integration.md)
+
+## Comparaison avec le Workshop : polling et événementiel
+
+> [AWS Workshop Module 15: Event-Driven Processing](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
+
+Le module Event-Driven Processing du Workshop utilise **EventBridge Scheduler + Lambda** pour lire périodiquement les journaux de simulation EDA sur un S3 AP, détecter les erreurs UVM_FATAL et envoyer des alertes SNS. C'est une approche de remplacement, car S3 AP ne prend pas en charge S3 Event Notifications.
+
+Ce pattern (FPolicy) est une approche plus avancée, qui détecte les opérations sur fichiers en temps réel.
+
+### Guide de choix du mode de déclenchement
+
+| Méthode | Latence | Complexité de mise en œuvre | Coût | Cas d'usage adaptés |
+|------|------|------|------|------|
+| **EventBridge Scheduler** (Workshop Module 15) | Minutes à heures | Faible | Faible (nombre d'invocations Lambda uniquement) | Analyse par lots, rapports quotidiens/horaires, PoC |
+| **FPolicy → EventBridge** (ce pattern) | Secondes à minutes | Élevée (ECS + configuration FPolicy) | Moyen (ECS Fargate en fonctionnement continu) | Surveillance de sécurité en temps réel, notification immédiate, conformité |
+| S3 Event Notifications | — | — | — | ❌ Non pris en charge par S3 AP (inutilisable) |
+
+### Adoption progressive recommandée
+
+1. **Phase 1 (PoC)** : méthode du Workshop — interroger les journaux avec EventBridge Scheduler (TriggerMode=POLLING)
+2. **Phase 2 (production)** : méthode FPolicy — détecter les écritures de fichiers en temps réel (TriggerMode=EVENT_DRIVEN)
+3. **Phase 3 (hybride)** : utiliser les deux — traitement immédiat avec FPolicy + agrégation périodique par lots avec Scheduler (TriggerMode=HYBRID)
+
+> Après avoir expérimenté la méthode par polling dans le Workshop, nous recommandons de passer à la méthode FPolicy selon les exigences de production.
 
 ---
 

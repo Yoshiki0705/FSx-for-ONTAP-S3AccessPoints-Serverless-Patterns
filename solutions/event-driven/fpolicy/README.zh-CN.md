@@ -334,6 +334,32 @@ aws ecr delete-repository \
 - [ONTAP REST API 参考](https://docs.netapp.com/us-en/ontap-automation/)
 - [ECS Fargate 文档](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html)
 - [EventBridge 自定义总线](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-create-event-bus.html)
+- [AWS Workshop: Event-Driven Processing (Module 15)](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
+- [Workshop EDA 集成指南](../../../docs/workshop-eda-integration.md)
+
+## Workshop 对比：轮询 vs 事件驱动
+
+> [AWS Workshop Module 15: Event-Driven Processing](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
+
+Workshop 的 Event-Driven Processing 模块使用 **EventBridge Scheduler + Lambda** 定期读取 S3 AP 上的 EDA 仿真日志，检测 UVM_FATAL 错误并发送 SNS 告警。由于 S3 AP 不支持 S3 Event Notifications，这是一种替代方法。
+
+本模式（FPolicy）是实时检测文件操作的更高级方法。
+
+### 触发方式选择指南
+
+| 方式 | 延迟 | 实现复杂度 | 成本 | 适用场景 |
+|------|------|------|------|------|
+| **EventBridge Scheduler** (Workshop Module 15) | 分钟到小时 | 低 | 低（仅 Lambda 调用次数） | 批量分析、每日/每小时报告、PoC |
+| **FPolicy → EventBridge**（本模式） | 秒到分钟 | 高（ECS + FPolicy 设置） | 中（ECS Fargate 持续运行） | 实时安全监控、即时通知、合规 |
+| S3 Event Notifications | — | — | — | ❌ S3 AP 不支持（无法使用） |
+
+### 推荐的分阶段引入
+
+1. **Phase 1 (PoC)**：Workshop 方式 — 用 EventBridge Scheduler 轮询日志（TriggerMode=POLLING）
+2. **Phase 2 (生产)**：FPolicy 方式 — 实时检测文件写入（TriggerMode=EVENT_DRIVEN）
+3. **Phase 3 (混合)**：两者并用 — FPolicy 即时处理 + Scheduler 定期批量汇总（TriggerMode=HYBRID）
+
+> 建议在 Workshop 中体验轮询方式之后，根据生产要求逐步迁移到 FPolicy 方式。
 
 ---
 

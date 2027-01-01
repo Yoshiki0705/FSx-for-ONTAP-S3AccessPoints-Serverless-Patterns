@@ -334,6 +334,32 @@ Este patrón utiliza los siguientes servicios:
 - [Referencia de API REST de ONTAP](https://docs.netapp.com/us-en/ontap-automation/)
 - [Documentación de ECS Fargate](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html)
 - [Bus personalizado de EventBridge](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-create-event-bus.html)
+- [AWS Workshop: Event-Driven Processing (Module 15)](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
+- [Guía de integración EDA del Workshop](../../../docs/workshop-eda-integration.md)
+
+## Comparación con el Workshop: polling frente a basado en eventos
+
+> [AWS Workshop Module 15: Event-Driven Processing](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
+
+El módulo Event-Driven Processing del Workshop usa **EventBridge Scheduler + Lambda** para leer periódicamente los registros de simulación EDA de un S3 AP, detectar errores UVM_FATAL y enviar alertas por SNS. Es un enfoque alternativo, porque S3 AP no admite S3 Event Notifications.
+
+Este patrón (FPolicy) es un enfoque más avanzado que detecta las operaciones sobre archivos en tiempo real.
+
+### Guía para elegir el método de activación
+
+| Método | Latencia | Complejidad de implementación | Costo | Casos de uso adecuados |
+|------|------|------|------|------|
+| **EventBridge Scheduler** (Workshop Module 15) | De minutos a horas | Baja | Bajo (solo invocaciones de Lambda) | Análisis por lotes, informes diarios/por hora, PoC |
+| **FPolicy → EventBridge** (este patrón) | De segundos a minutos | Alta (ECS + configuración de FPolicy) | Medio (ECS Fargate en ejecución continua) | Supervisión de seguridad en tiempo real, notificación inmediata, cumplimiento |
+| S3 Event Notifications | — | — | — | ❌ No admitido por S3 AP (no se puede usar) |
+
+### Adopción gradual recomendada
+
+1. **Phase 1 (PoC)**: método del Workshop — sondear los registros con EventBridge Scheduler (TriggerMode=POLLING)
+2. **Phase 2 (producción)**: método FPolicy — detectar las escrituras de archivos en tiempo real (TriggerMode=EVENT_DRIVEN)
+3. **Phase 3 (híbrido)**: usar ambos — procesamiento inmediato con FPolicy + agregación periódica por lotes con Scheduler (TriggerMode=HYBRID)
+
+> Tras probar el método de polling en el Workshop, recomendamos pasar al método FPolicy según los requisitos de producción.
 
 ---
 
