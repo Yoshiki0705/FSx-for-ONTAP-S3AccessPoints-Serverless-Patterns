@@ -82,8 +82,12 @@ FENCE = re.compile(r"^\s*```")
 #   English twin already had, and 270 -> 269 when GETTING-STARTED.md's duplicated and
 #   truncated "next steps" sections were merged into the one the English has. The number
 #   only ratchets down: raising it admits a new mismatch, which is what this stops.
+#
+#   264 -> 240 when the six non-English, non-Japanese translations of the root README,
+#   the FPolicy setup guide, the streaming-vs-polling guide and the CDN comparison were
+#   brought up to the Japanese source (four documents, six locales each).
 DEFAULT_MAX_MISSING = 0
-DEFAULT_MAX_STRUCTURE = 264
+DEFAULT_MAX_STRUCTURE = 240
 
 
 def tracked() -> set[str]:
