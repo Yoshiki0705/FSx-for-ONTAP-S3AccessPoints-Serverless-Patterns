@@ -13,6 +13,8 @@
 | 無効化が `disable_in_progress` のまま数分続く | 遷移中は「まだ要求した状態ではない」として扱う。`disabled` と同じ表示にしない |
 | EMS の `fields=severity` が 262197 で拒否 | `message.severity` を使う |
 | EMS の `severity=` フィルタが「Unexpected argument」 | フィルタも `message.severity=` |
+| 誤検知の判定で REST の `DELETE /security/anti-ransomware/suspects/{volume.uuid}?false_positive=true` が「Unexpected argument」（HTTP 400、ONTAP 9.19.1P4D3） | CLI パススルーの `POST /api/private/cli/security/anti-ransomware/volume/attack/clear-suspect` に `false_positive: true` を渡す（[Hub の実測](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/observability/notes/arp-detection-can-be-polled-from-any-subnet.md)） |
+| EMS の通知（メール、Syslog、Webhook）が別のサブネットの受け手に届かない | 通知は優先サブネットの外へ出ない。受け手を優先サブネットに置くか、`GET /api/support/ems/events` で読みに行く（[Hub の実測](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/observability/notes/arp-detection-can-be-polled-from-any-subnet.md)） |
 
 ## ARP/AI では `dry_run` を要求しても `enabled` になる（2026-08-15 実測）
 
