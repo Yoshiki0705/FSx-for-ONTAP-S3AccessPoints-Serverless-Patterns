@@ -364,7 +364,6 @@ Este patrón (FPolicy) es un enfoque más avanzado que detecta las operaciones s
 ---
 
 <!-- playbook-reading:start -->
-
 ## Lectura previa al paso a producción
 
 Cómo se traducen en decisiones de diseño las restricciones que aparecen después del despliegue está documentado en el [FSx for ONTAP Adoption Playbook](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook). El mismo contenido en dos lugares hace que la copia que deja de actualizarse sobreviva a la corregida.
@@ -372,5 +371,4 @@ Cómo se traducen en decisiones de diseño las restricciones que aparecen despu�
 - [Aprovechamiento de datos](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/tree/main/docs/en/domains/data-utilization) — restricciones del acceso a través de un access point (todos los patrones)
 - [Rendimiento](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/tree/main/docs/en/domains/performance) — donde se concentran las decisiones de este patrón
 - [Construir](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/tree/main/docs/en/playbooks/04-build) — revisar antes de producción (todos los patrones)
-
 <!-- playbook-reading:end -->

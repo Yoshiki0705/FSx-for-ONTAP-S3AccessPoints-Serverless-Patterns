@@ -364,7 +364,6 @@ Ce pattern (FPolicy) est une approche plus avancée, qui détecte les opération
 ---
 
 <!-- playbook-reading:start -->
-
 ## À lire avant la mise en production
 
 La façon de traduire en décisions de conception les contraintes qui apparaissent après le déploiement est documentée dans le [FSx for ONTAP Adoption Playbook](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook). Un même contenu présent à deux endroits laisse survivre la copie qui a cessé d'être mise à jour.
@@ -372,5 +371,4 @@ La façon de traduire en décisions de conception les contraintes qui apparaisse
 - [Exploitation des données](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/tree/main/docs/en/domains/data-utilization) — contraintes de l'accès via un access point (tous les patterns)
 - [Performance](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/tree/main/docs/en/domains/performance) — là où se concentrent les décisions pour ce pattern
 - [Construire](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/tree/main/docs/en/playbooks/04-build) — à parcourir avant la production (tous les patterns)
-
 <!-- playbook-reading:end -->
