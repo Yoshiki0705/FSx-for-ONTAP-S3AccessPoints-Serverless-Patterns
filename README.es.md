@@ -18,18 +18,27 @@
 ---
 
 ## Primeros pasos
-
-| Quiero... | Guía | Tiempo |
+Si es su primera vez, empiece por **[Start here — desde la comprobación de requisitos hasta la limpieza](docs/en/start-here.md)**. Muestra cinco pasos (comprobar requisitos → parámetros → desplegar → verificar el funcionamiento → limpiar), indicando en cada uno solo lo que hay que leer y los comandos que se ejecutan. Si ya tiene claro su objetivo, vaya directamente desde la tabla siguiente.
+| Lo que quiere hacer | Guía | Duración |
 |---|---|---|
-| Probar una demo sin FSx | [Demo Mode Guide](docs/demo-mode-guide.md) | 5 min |
-| Navegar archivos mediante un portal web | [File Portal UI (Amplify / Nextcloud)](docs/file-portal-amplify-gen2.en.md) | 10 min |
-| **Usar** el portal (inicio de sesión, navegación, teléfono) | [Guía del usuario](docs/es/portal-user-guide.md) | 10 min |
+| Probar la demo sin FSx | [Demo Mode Guide](docs/demo-mode-guide.en.md) | 5 min |
+| Ver los diagramas de arquitectura (claro / oscuro) | [Architecture Diagram Index](docs/architecture-diagrams.en.md) | 5 min |
+| Entender el diseño de directorios y las características de rendimiento de S3 AP | [Design Considerations](docs/design-considerations-en.md) | 15 min |
+| Comparar enfoques de almacenamiento (S3 AP / EFS / NFS / DataSync) | [Alternative Architecture Comparison](docs/comparison-alternatives.md) | 15 min |
 | Desplegar un patrón en AWS | [Deployment Guide](docs/guides/deployment-guide.md) | 30 min |
-| Encontrar el patrón adecuado para mi carga | [Pattern Selection Guide](docs/pattern-selection-guide.md) | 15 min |
+| Encontrar el patrón adecuado para su carga de trabajo | [Pattern Selection Guide](docs/pattern-selection-guide.en.md) | 15 min |
 | Estimar costos | [Cost Calculator](docs/cost-calculator.md) | 5 min |
-| Construir un entorno de laboratorio | [Hands-on Lab IaC](infrastructure/handson-lab/) | 60 min |
-| Demostrar el portal desde otra máquina (URL y cuenta) | [Guía de entrega y soporte](solutions/amplify-portal/docs/portal-handover-guide.en.md) | 15 min |
-
+| Montar el entorno del laboratorio práctico | [Hands-on Lab IaC](infrastructure/handson-lab/) | 60 min |
+| Hacer la demo del portal en otro equipo (entrega de URL y cuentas) | [Portal Handover Guide](solutions/amplify-portal/docs/portal-handover-guide.en.md) | 15 min |
+### Portal de archivos — puntos de entrada por rol
+Es el recorrido para examinar y procesar archivos desde una interfaz web. Primero decida el enfoque en las [opciones de interfaz (Amplify Gen2 / Nextcloud / a medida)](docs/file-portal-amplify-gen2.en.md); si ya está decidido, pase a la guía de su rol más abajo.
+| Rol | Leer primero | Después | Duración |
+|---|---|---|---|
+| **Usuario (invitado)** | [Guía del usuario](docs/es/portal-user-guide.md) / [EN](docs/en/portal-user-guide.md) | [Smartphone](docs/en/portal-mobile-guide.md) / [Referencia rápida](docs/es/portal-quick-reference.md) / [Estructura de secciones](solutions/amplify-portal/docs/portal-tabs-guide.en.md) / [Accesibilidad](docs/en/portal-accessibility.md) | 10 min |
+| **Responsable de infraestructura (despliegue y operación)** | [Getting Started](solutions/amplify-portal/docs/GETTING-STARTED.en.md) | [Deployment Runbook](docs/en/portal-deployment-runbook.md) / [Conexión con ONTAP](solutions/amplify-portal/docs/ONTAP-CONNECTION-GUIDE.en.md) / [Diseño de autorización](docs/en/portal-authorization-design.md) / [Entrega](solutions/amplify-portal/docs/portal-handover-guide.en.md) / [Limpieza](solutions/amplify-portal/docs/cleanup-guide.en.md) | 15 min |
+| **Desarrollador de Amplify (ampliación)** | [Ampliar la interfaz del portal](solutions/amplify-portal/docs/CONTRIBUTING-UI.en.md) | [Decisiones de diseño de Gen2 + CDK](solutions/amplify-portal/docs/amplify-gen2-cdk-patterns.en.md) / [Guía de implementación](solutions/amplify-portal/docs/IMPLEMENTATION.en.md) / [Controles de calidad de CDK](docs/agent/portal-cdk-quality-gates.md) / [Interfaz en 8 idiomas](docs/agent/portal-i18n.md) | 20 min |
+| **Evaluador (quiere ver primero cómo funciona)** | [Portal Demo Guide](docs/en/portal-demo-guide.md) | [Resultados de verificación (hasta dónde está confirmado en entorno real)](solutions/amplify-portal/docs/verification-results.en.md) / [Del PoC a producción](docs/en/portal-poc-to-production.md) | 5 min |
+> La lista de todas las guías está en [File Portal UI Options](docs/file-portal-amplify-gen2.en.md#already-decided-on-amplify-gen2-guides-by-audience).
 ---
 
 <details>
@@ -69,7 +78,7 @@
 | UC28 | [`chemical-sds-management/`](solutions/industry/chemical-sds-management/) | Química | HDS y notas de laboratorio |
 | SAP | [`sap/erp-adjacent/`](solutions/sap/erp-adjacent/) | SAP/ERP | Procesamiento IDoc y EDI |
 
-### FlexCache / FlexClone (FC1-FC7)
+### FlexCache / FlexClone / SnapMirror (FC1-FC10)
 
 | # | Directorio | Patrón |
 |---|---|---|
@@ -80,6 +89,9 @@
 | FC5 | [`flexcache/life-sciences-research/`](solutions/flexcache/life-sciences-research/) | Clasificación de datos de investigación |
 | FC6 | [`flexcache/gaming-build-pipeline/`](solutions/flexcache/gaming-build-pipeline/) | Control de calidad de assets de juegos |
 | FC7 | [`flexcache/devops-cicd/`](solutions/flexcache/devops-cicd/) | FlexClone Dev/Test y CI/CD |
+| FC8 | [`flexcache/same-region-s3ap/`](solutions/flexcache/same-region-s3ap/) | S3 AP + FlexCache: aceleración de lectura en la misma región |
+| FC9 | [`flexcache/cross-region-s3ap/`](solutions/flexcache/cross-region-s3ap/) | S3 AP + FlexCache: distribución entre regiones (<3 s) |
+| FC10 | [`flexcache/snapmirror-cross-region-dr/`](solutions/flexcache/snapmirror-cross-region-dr/) | S3 AP + SnapMirror: DR entre regiones (RTO de unos 3 min) |
 
 ### GenAI / HA / Event-Driven / Edge / File Portal
 
@@ -96,18 +108,19 @@
 ### Ciclo de vida de los datos
 | Directorio | Resumen |
 |---|---|
-| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | Copia los archivos de acceso poco frecuente a un bucket con clase de almacenamiento S3 Glacier y los retira del volumen tras la verificación y la aprobación. En sentido inverso, la misma plantilla de AWS SAM también ingiere objetos de un bucket de S3 en el volumen de FSx for ONTAP |
+| [`data-lifecycle/archive-verify-delete/`](solutions/data-lifecycle/archive-verify-delete/) | Implementación de «archive-less» (la idea de que el usuario no tenga que preocuparse por dónde están ni con qué recursos se guardan los datos archivados). Copia los archivos de baja frecuencia de acceso a un bucket de la familia S3 Glacier y los retira del volumen tras la comprobación de integridad y la aprobación. Como proceso aparte, la misma plantilla de AWS SAM incluye también una importación que trae datos de S3 como archivos a un volumen de FSx for ONTAP, bajo permisos de acceso y registro de auditoría. Un archivo retirado no puede abrirse por su ruta original; restaurarlo exige esperar de unos minutos a 48 horas |
 
 ### Infraestructura y módulos compartidos
 
 | Directorio | Resumen |
 |---|---|
 | [`shared/`](shared/) | Módulos Python comunes (S3ApHelper, OntapClient, Observability) |
-| [`operations/`](operations/) | 7 patrones de optimización operativa |
+| [`operations/`](operations/) | 7 patrones de optimización operativa (capacidad/eficiencia/niveles/snapshots/costos/QoS/catálogo de ONTAP) |
 | [`infrastructure/handson-lab/`](infrastructure/handson-lab/) | IaC de laboratorio práctico (VPC/AD/FSx/EC2/S3AP) |
+| [`infrastructure/s3ap-data-collection/`](infrastructure/s3ap-data-collection/) | Infraestructura de recopilación de datos de S3 AP (plantilla con consejos de diseño incorporados) |
 | [`docs/`](docs/) | Guías de diseño y benchmarks (40+ documentos) |
 | [`scripts/`](scripts/) | Despliegue, benchmarks, utilidades |
-| [`.github/workflows/`](.github/workflows/) | CI/CD (lint → test → security → deploy) |
+| [`.github/workflows/`](.github/workflows/) | CI (lint → test → security → report) y comprobaciones de barreras de protección. No despliega |
 
 </details>
 
@@ -157,6 +170,39 @@ Diagramas de arquitectura detallados por categoría:
 
 ---
 
+<details>
+<summary><strong>📖 Guía de documentación (seguridad, operación, diseño)</strong></summary>
+### Portal de archivos
+| Documento | Contenido |
+|---|---|
+| **[User Guide](docs/es/portal-user-guide.md) / [EN](docs/en/portal-user-guide.md)** | Para usuarios invitados. Inicio de sesión, exploración, vista previa, descarga, **uso en smartphone**. También disponible en ja / en / ko / zh-CN / zh-TW / fr / de |
+| [Portal Demo Guide](docs/en/portal-demo-guide.md) | Flujo de demo con capturas de pantalla (15 min) |
+| [Deployment Runbook](docs/en/portal-deployment-runbook.md) | Procedimientos de despliegue y eliminación + resolución de problemas |
+| [Portal Authorization Design](docs/en/portal-authorization-design.md) | Diseño de RBAC (Viewer/Contributor/Storage Admin/Auditor) |
+| [File Portal UI Options](docs/file-portal-amplify-gen2.en.md) | Cómo elegir entre Amplify / Nextcloud / desarrollo a medida |
+| [Architecture Diagram Index](docs/architecture-diagrams.en.md) | Lista de los 13 diagramas (tema claro = predeterminado / tema oscuro) |
+| [Portal README](solutions/amplify-portal/README.md) | Procedimiento de configuración completo + Known Pitfalls |
+### Seguridad y protección de datos
+| Documento | Contenido |
+|---|---|
+| [S3 AP Authorization Model](docs/s3ap-authorization-model.en.md) | Modelo de doble autorización de IAM + File System Identity |
+| [SaaS Gap Analysis](docs/aws-feature-requests/file-portal-service-gap.en.md) | Comparación de funciones con 15 SaaS + accesibilidad de protocolos |
+| [AD-Joined SVM Prerequisites](docs/en/ad-joined-svm-s3ap-prerequisites.md) | Requisitos previos y restricciones de un S3 AP unido a AD |
+| [Incident Response Playbook](docs/incident-response-playbook.md) | Procedimientos de respuesta a incidentes de seguridad |
+### Detalles técnicos de S3 AP
+| Documento | Contenido |
+|---|---|
+| [S3AP Compatibility Notes](docs/s3ap-compatibility-notes.en.md) | Compatibilidad de API, Presigned URL, restricciones |
+| [S3AP Performance Considerations](docs/s3ap-performance-considerations.en.md) | Diseño del caudal, uso de FlexCache |
+| [ONTAP Integration Notes](docs/ontap-integration-notes.en.md) | Coexistencia multiprotocolo, asignación de identidades |
+### Operación
+| Documento | Contenido |
+|---|---|
+| [Demo Mode Guide](docs/demo-mode-guide.en.md) | Cómo validar sin FSx for ONTAP |
+| [Cost Calculator](docs/cost-calculator.md) | Estimación mensual por patrón |
+| [Local Testing Quick Start](docs/local-testing-quick-start.md) | pytest local + sam local |
+</details>
+---
 ## Restricciones clave de S3 Access Points
 
 > Esta tabla enumera las restricciones. **Cómo se traduce cada una en una decisión de diseño** está en el [FSx for ONTAP Adoption Playbook](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook).
@@ -178,6 +224,7 @@ Detalles: [S3AP Compatibility Notes](docs/s3ap-compatibility-notes.en.md) | [Com
 
 ### Serie de artículos
 
+En dev.to **la serie se divide en dos**, porque los lectores son distintos (S3 AP, para quien diseña canalizaciones de procesamiento de datos; portal de archivos, para quien ofrece una interfaz web a los usuarios). Las convenciones de nombres de series y etiquetas están en [Estructura de las series de dev.to y convenciones de etiquetado](docs/devto-series-cleanup-guide.en.md).
 #### Serie 1: FSx for ONTAP S3 Access Points (colección de patrones serverless)
 
 | Tema | Japonés | Inglés |
@@ -208,27 +255,61 @@ Siete partes. La correspondencia entre artículo y documento fuente está en [Se
 
 | Repositorio | Resumen |
 |---|---|
+| [FSx-for-ONTAP-Adoption-Playbook](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook) | **El lugar de la decisión.** Árboles de decisión para el método de almacenamiento, el método de migración y la ruta de monitorización. Este repositorio trata lo que viene «después de decidir FSx for ONTAP»; si aún no está decidido, empiece aquí |
+| [FSx-for-ONTAP-App-Modernization-Patterns](https://github.com/Yoshiki0705/FSx-for-ONTAP-App-Modernization-Patterns/blob/main/docs/ja/stage-3-s3-access-points.md) | En la etapa 3, traslada parte del procesamiento de la aplicación a AWS Lambda a través de FSx for ONTAP S3 Access Points (fase de planificación, sin medir). Los patrones de procesamiento posteriores están en este repositorio |
+| [FSx-for-ONTAP-Observability-integrations](https://github.com/Yoshiki0705/FSx-for-ONTAP-Observability-integrations) | Integraciones de observabilidad (respuesta automática de ARP/AI, métricas, alertas) |
 | [FSx-for-ONTAP-Agentic-Access-Aware-RAG](https://github.com/Yoshiki0705/FSx-for-ONTAP-Agentic-Access-Aware-RAG) | RAG agéntico con control de acceso (CDK + Amazon Bedrock) |
 | [FSx-for-ONTAP-Lakehouse-Integrations](https://github.com/Yoshiki0705/FSx-for-ONTAP-Lakehouse-Integrations) | Integración Lakehouse (Databricks, Snowflake, Athena, Glue, EMR) |
 | [S3-Burst-on-ONTAP-Files](https://github.com/Yoshiki0705/S3-Burst-on-ONTAP-Files) | Datos recogidos mediante la API de S3 mantenidos como referencia en FSx for ONTAP y servidos a sitios NFS / SMB mediante FlexCache (fuente de las mediciones de rendimiento) |
 | [VMware-Migration-EC2-ONTAP](https://github.com/Yoshiki0705/VMware-Migration-EC2-ONTAP) | Migración VMware → EC2 + FSx for ONTAP |
+### Recursos oficiales de AWS
+| Recurso | Resumen |
+|---|---|
+| [AWS Workshop: Amazon Quick + FSx for ONTAP S3 AP](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/08-quicksuite/61-setup) | Laboratorio práctico de integración de Quick Suite y S3 AP |
+| [AWS Storage Blog: AI-powered analytics on enterprise file data](https://aws.amazon.com/blogs/storage/enabling-ai-powered-analytics-on-enterprise-file-data-configuring-s3-access-points-for-amazon-fsx-for-netapp-ontap-with-active-directory/) | Procedimiento de integración de un S3 AP configurado con AD y Amazon Quick |
+| [Guidance: Scaling EDA on AWS](https://aws.amazon.com/solutions/guidance/scaling-electronic-design-automation-on-aws/) | Escalado en la nube de flujos de trabajo EDA de semiconductores |
+| [Semiconductor Design on AWS (Whitepaper)](https://docs.aws.amazon.com/whitepapers/latest/semiconductor-design-on-aws/semiconductor-design-on-aws.pdf) | Arquitectura de referencia de flujos de trabajo de diseño de semiconductores |
 
 </details>
 
 <details>
 <summary><strong>🔧 Guía para desarrolladores (pruebas y contribución)</strong></summary>
 
-### Pruebas
-
+### Configuración
 ```bash
-pytest shared/tests/ -v                    # Unit tests
-ruff check . && ruff format --check .      # Python linter
-cfn-lint solutions/industry/*/template.yaml # CloudFormation validation
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements-dev.txt
 ```
-
+### Pruebas
+```bash
+# Pruebas unitarias + pruebas basadas en propiedades (1223 tests)
+pytest shared/tests/ -v
+# Arnés CDK del portal de Amplify + componentes (177 tests)
+cd solutions/amplify-portal && npx vitest run
+# Pruebas de integración de S3 (floci, 9 tests / 0.26s)
+docker run -d -p 4566:4566 floci/floci:latest
+pytest shared/tests/integration/ -v
+docker stop floci-test
+# Linter de Python
+ruff check . && ruff format --check .
+# Validación de CloudFormation
+cfn-lint solutions/industry/*/template.yaml
+# Validación de políticas de IAM (requiere credenciales de AWS)
+python scripts/validate-iam-policies.py solutions/industry/*/template.yaml
+```
+### Controles de calidad de CDK / IaC (defensa en 6 capas)
+| Capa | Herramienta | Objeto de la comprobación |
+|:---:|------|---------|
+| 1 | cfn-lint | Sintaxis de plantillas |
+| 2 | cdk-nag (AwsSolutionsChecks) | Cumplimiento de AWS |
+| 3 | gitleaks + zizmor | Secretos + seguridad de Actions |
+| 4 | IAM Access Analyzer | Detección de permisos excesivos |
+| 5 | Pruebas del arnés CDK | Regresión estructural |
+| 6 | Pruebas de integración con floci | Verificación del comportamiento de la API de S3 |
+Detalles: [IaC Governance Patterns](solutions/amplify-portal/docs/iac-governance-patterns.en.md)
 ### Stack tecnológico
 
-Python 3.13 | CloudFormation + SAM | Lambda (ARM64) | Step Functions | EventBridge | Bedrock / Textract / Comprehend / Rekognition | Secrets Manager | Athena + Glue
+Python 3.13 | CloudFormation + SAM | Lambda (ARM64) | Step Functions | EventBridge | Bedrock / Textract / Comprehend / Rekognition | Secrets Manager | Athena + Glue | Amplify Gen2 (React + AppSync + Cognito) | cdk-nag | floci
 
 ### Contribuir
 
