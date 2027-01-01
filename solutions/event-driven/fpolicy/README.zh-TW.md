@@ -334,10 +334,37 @@ aws ecr delete-repository \
 - [ONTAP REST API 參考](https://docs.netapp.com/us-en/ontap-automation/)
 - [ECS Fargate 文件](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html)
 - [EventBridge 自訂匯流排](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-create-event-bus.html)
+- [AWS Workshop: Event-Driven Processing (Module 15)](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
+- [Workshop EDA 整合指南](../../../docs/workshop-eda-integration.md)
+
+## Workshop 比較：輪詢 vs 事件驅動
+
+> [AWS Workshop Module 15: Event-Driven Processing](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
+
+Workshop 的 Event-Driven Processing 模組使用 **EventBridge Scheduler + Lambda** 定期讀取 S3 AP 上的 EDA 模擬日誌，偵測 UVM_FATAL 錯誤並傳送 SNS 警示。由於 S3 AP 不支援 S3 Event Notifications，這是一種替代方法。
+
+本模式（FPolicy）是即時偵測檔案操作的更進階方法。
+
+### 觸發方式選擇指南
+
+| 方式 | 延遲 | 實作複雜度 | 成本 | 適用情境 |
+|------|------|------|------|------|
+| **EventBridge Scheduler** (Workshop Module 15) | 分鐘到小時 | 低 | 低（僅 Lambda 呼叫次數） | 批次分析、每日/每小時報告、PoC |
+| **FPolicy → EventBridge**（本模式） | 秒到分鐘 | 高（ECS + FPolicy 設定） | 中（ECS Fargate 持續運作） | 即時安全監控、即時通知、合規 |
+| S3 Event Notifications | — | — | — | ❌ S3 AP 不支援（無法使用） |
+
+### 建議的分階段導入
+
+1. **Phase 1 (PoC)**：Workshop 方式 — 以 EventBridge Scheduler 輪詢日誌（TriggerMode=POLLING）
+2. **Phase 2 (正式環境)**：FPolicy 方式 — 即時偵測檔案寫入（TriggerMode=EVENT_DRIVEN）
+3. **Phase 3 (混合)**：兩者並用 — FPolicy 即時處理 + Scheduler 定期批次彙總（TriggerMode=HYBRID）
+
+> 建議在 Workshop 中體驗輪詢方式之後，依正式環境的需求逐步遷移到 FPolicy 方式。
 
 ---
 
 <!-- playbook-reading:start -->
+
 ## 上線前需要閱讀的內容
 
 部署後才會遇到的限制如何轉化為設計決策，記錄在 [FSx for ONTAP Adoption Playbook](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook)。同一內容放在兩處時，停止更新的那份會比已修正的那份留存更久。
@@ -345,4 +372,5 @@ aws ecr delete-repository \
 - [資料活用](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/tree/main/docs/en/domains/data-utilization) — 透過存取點存取資料的限制（所有模式通用）
 - [效能](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/tree/main/docs/en/domains/performance) — 該模式的決策集中之處
 - [建置](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/tree/main/docs/en/playbooks/04-build) — 上線前通讀（所有模式通用）
+
 <!-- playbook-reading:end -->

@@ -100,35 +100,48 @@ Check in order:
 
 ---
 
-## Performance Tuning
-
-| Bottleneck | Check | Fix |
-|-----------|-------|-----|
-| FSx throughput saturated | CloudWatch `DataReadBytes` | Increase throughput capacity or improve cache hit ratio |
-| NFS thread exhaustion | `cat /proc/fs/nfsd/threads` | Increase `nfs_threads` (64-128 for production) |
-| Client network bandwidth | Instance type | Use higher-bandwidth compute instances |
+## Performance Problems
+### Throughput Lower Than Expected
+| Bottleneck | How to check | Fix |
+|------------|--------------|-----|
+| FSx throughput limit | CloudWatch `DataReadBytes` | Increase throughput capacity or improve the KNFSD hit ratio |
+| Network bandwidth of the KNFSD instance | `sar -n DEV 1 5` (SSM) | Scale up to a larger instance |
+| Not enough NFS threads | `cat /proc/fs/nfsd/threads` | Increase `nfs_threads` to 64-128 |
+| More clients than NFS threads | Same as above | Add threads or add proxies |
+| NVMe IOPS limit | `iostat -x 1 5` (SSM) | Consider i8g (the latest NVMe) |
 
 ---
 
 ## Known Limitations (Preview)
-
 | Item | Details |
 |------|---------|
-| SLA | No SLA during Preview |
-| File locks | Not supported on re-exported NFS (kernel limitation) |
-| NVMe encryption | Hardware-level only. Instance termination triggers wipe |
-| Stale handles | Proxy restart requires all clients to remount |
-| NFS version | v3 recommended. v4.x works but less tested for re-export |
+| SLA | No SLA, because it is in Preview |
+| Feature changes | The API and configuration may change before GA |
+| Support | GitHub Issues (knfsd-file-cache@amazon.com) |
+| NFS version | v3 recommended (re-export stability). v4.x also works but has had less verification |
+| Official module | Has an internal path reference problem (the local path of `module.fsid_database`). Use as a Terraform remote source is limited (as of 2026-07) |
+| NVMe encryption | Instance store NVMe has hardware-level encryption only. Software-level encryption (dm-crypt) needs an AMI customization. The hardware is wiped when the instance terminates |
+| Cache residue | Data stays in the cache after a job ends. For regulated data, terminate the instance to erase the NVMe |
 
 ---
 
 ## NFS Version Selection
-
 | Aspect | NFSv3 | NFSv4.1 |
 |--------|-------|---------|
 | Re-export stability | ✅ Mature | △ Edge cases |
-| File locking | statd/lockd (separate daemon) | Built-in |
+| File locking | statd/lockd (separate daemons) | Built into the protocol |
 | Ports needed | 111 + 2049 + 20048 (TCP+UDP) | 2049 only (TCP) |
+| Performance | Sufficient | Session overhead |
 | Encryption | None | krb5p (Kerberos) available |
 
-**Recommendation**: Use NFSv3 for KNFSD re-export. For environments requiring encryption, deploy within VPC only and consider NFSv4.1 + krb5p.
+**Recommendation**: Choose **NFSv3** for KNFSD re-export. If encryption is required, operate only inside the VPC and consider NFSv4.1 + krb5p according to the regulatory requirements.
+
+---
+
+## NFS Thread Tuning
+| Number of clients | Recommended threads | Terraform setting |
+|:---:|:---:|------|
+| 1-10 | 16 | `nfs_threads = 16` (default) |
+| 10-50 | 64 | `nfs_threads = 64` |
+| 50-200 | 128 | `nfs_threads = 128` |
+| 200+ | 256 | `nfs_threads = 256` + add proxies |

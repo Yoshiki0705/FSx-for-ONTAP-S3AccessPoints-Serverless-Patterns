@@ -85,9 +85,11 @@ FENCE = re.compile(r"^\s*```")
 #
 #   264 -> 240 when the six non-English, non-Japanese translations of the root README,
 #   the FPolicy setup guide, the streaming-vs-polling guide and the CDN comparison were
-#   brought up to the Japanese source (four documents, six locales each).
+#   brought up to the Japanese source (four documents, six locales each). 240 -> 228 when
+#   the English twins of those documents, the impact assessment, the KNFSD FSID and
+#   troubleshooting guides, and the event-driven FPolicy README (all locales) followed.
 DEFAULT_MAX_MISSING = 0
-DEFAULT_MAX_STRUCTURE = 240
+DEFAULT_MAX_STRUCTURE = 228
 
 
 def tracked() -> set[str]:

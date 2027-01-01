@@ -334,10 +334,37 @@ Dieses Muster verwendet die folgenden Dienste:
 - [ONTAP REST API-Referenz](https://docs.netapp.com/us-en/ontap-automation/)
 - [ECS Fargate-Dokumentation](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/AWS_Fargate.html)
 - [EventBridge Benutzerdefinierter Bus](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-create-event-bus.html)
+- [AWS Workshop: Event-Driven Processing (Module 15)](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
+- [Workshop-EDA-Integrationsleitfaden](../../../docs/workshop-eda-integration.md)
+
+## Workshop-Vergleich: Polling vs. ereignisgesteuert
+
+> [AWS Workshop Module 15: Event-Driven Processing](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
+
+Das Modul Event-Driven Processing des Workshops liest mit **EventBridge Scheduler + Lambda** regelmäßig EDA-Simulationslogs auf einem S3 AP, erkennt UVM_FATAL-Fehler und sendet SNS-Alarme. Das ist ein Ersatzansatz, weil S3 AP S3 Event Notifications nicht unterstützt.
+
+Dieses Muster (FPolicy) ist ein fortgeschrittenerer Ansatz, der Dateioperationen in Echtzeit erkennt.
+
+### Leitfaden zur Wahl der Auslösemethode
+
+| Methode | Latenz | Implementierungsaufwand | Kosten | Geeignete Anwendungsfälle |
+|------|------|------|------|------|
+| **EventBridge Scheduler** (Workshop Module 15) | Minuten bis Stunden | Gering | Gering (nur Lambda-Aufrufe) | Batch-Analyse, tägliche/stündliche Berichte, PoC |
+| **FPolicy → EventBridge** (dieses Muster) | Sekunden bis Minuten | Hoch (ECS + FPolicy-Einrichtung) | Mittel (ECS Fargate läuft dauerhaft) | Echtzeit-Sicherheitsüberwachung, sofortige Benachrichtigung, Compliance |
+| S3 Event Notifications | — | — | — | ❌ Von S3 AP nicht unterstützt (nicht nutzbar) |
+
+### Empfohlene schrittweise Einführung
+
+1. **Phase 1 (PoC)**: Workshop-Methode — Logs per EventBridge Scheduler abfragen (TriggerMode=POLLING)
+2. **Phase 2 (Produktion)**: FPolicy-Methode — Dateischreibvorgänge in Echtzeit erkennen (TriggerMode=EVENT_DRIVEN)
+3. **Phase 3 (Hybrid)**: beides kombinieren — sofortige Verarbeitung mit FPolicy + periodische Batch-Aggregation mit Scheduler (TriggerMode=HYBRID)
+
+> Nachdem Sie im Workshop die Polling-Methode kennengelernt haben, empfehlen wir den schrittweisen Übergang zur FPolicy-Methode entsprechend den Produktionsanforderungen.
 
 ---
 
 <!-- playbook-reading:start -->
+
 ## Vor dem Produktivbetrieb lesen
 
 Wie sich die nach der Bereitstellung auftretenden Einschränkungen in Entwurfsentscheidungen übersetzen, steht im [FSx for ONTAP Adoption Playbook](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook) beschrieben. Liegt derselbe Inhalt an zwei Stellen, überlebt die nicht mehr gepflegte Kopie die korrigierte.
@@ -345,4 +372,5 @@ Wie sich die nach der Bereitstellung auftretenden Einschränkungen in Entwurfsen
 - [Datennutzung](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/tree/main/docs/en/domains/data-utilization) — Einschränkungen des Zugriffs über einen Access Point (alle Patterns)
 - [Performance](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/tree/main/docs/en/domains/performance) — wo sich die Entscheidungen für dieses Pattern häufen
 - [Aufbauen](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/tree/main/docs/en/playbooks/04-build) — vor dem Produktivbetrieb durchgehen (alle Patterns)
+
 <!-- playbook-reading:end -->

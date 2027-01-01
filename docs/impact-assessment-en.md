@@ -32,10 +32,24 @@ Design principles:
 | EnableCloudWatchAlarms | "false" | CloudWatch | New alarms created (no impact on existing) |
 
 ### Considerations
+#### ⚠ Parameters That Need Attention
+1. **EnableS3GatewayEndpoint**: Set to `false` if an S3 Gateway Endpoint already exists in the same VPC. Creating a duplicate fails.
+   - How to check: `aws ec2 describe-vpc-endpoints --filters "Name=vpc-id,Values=<vpc-id>" "Name=service-name,Values=com.amazonaws.<region>.s3"`
+   - Fix: if an endpoint exists, deploy with `EnableS3GatewayEndpoint=false`
+2. **VpcId / PrivateSubnetIds**: Lambda ENIs are created in the specified subnets. Watch for IP address exhaustion in the subnets.
+   - How to check: `aws ec2 describe-subnets --subnet-ids <subnet-id> --query 'Subnets[*].AvailableIpAddressCount'`
+   - Guideline: one ENI per Lambda function (Lambda functions in the same security group and subnet share ENIs)
+3. **ScheduleExpression**: Scheduled execution starts immediately after deployment. For testing, disable the schedule after deployment.
 
-1. **EnableS3GatewayEndpoint**: Set to `false` if existing S3 Gateway Endpoint exists in same VPC.
-2. **VpcId / PrivateSubnetIds**: Watch for IP address exhaustion in specified subnets.
-3. **ScheduleExpression**: Scheduled execution starts immediately after deployment.
+### No Impact on Existing Environments (New Resources Only)
+- S3 output bucket (SSE-KMS encryption)
+- Step Functions state machine
+- Lambda functions
+- IAM roles (stack-specific)
+- Glue Data Catalog (UC1, UC3)
+- Athena Workgroup (UC1, UC3)
+- SNS Topic
+- CloudWatch Log Groups
 
 ---
 
@@ -226,9 +240,32 @@ aws cloudformation delete-stack --stack-name <billing-alarm-stack>
 aws sagemaker delete-endpoint --endpoint-name <serverless-endpoint>
 ```
 
+
+### Complete Rollback (Code Removal)
+**Phase 3 files to remove:**
+- `shared/streaming/`, `shared/observability.py`
+- `shared/cfn/observability-dashboard.yaml`, `shared/cfn/alert-automation.yaml`
+- `solutions/industry/retail-catalog/functions/stream_producer/`, `solutions/industry/retail-catalog/functions/stream_consumer/`
+- `solutions/industry/autonomous-driving/functions/sagemaker_invoke/`, `solutions/industry/autonomous-driving/functions/sagemaker_callback/`
+
+**Phase 4 files to remove:**
+- `shared/task_token_store.py`
+- `shared/cfn/cross-account-*.yaml`, `shared/cfn/ram-resource-share.yaml`, `shared/cfn/stacksets-admin.yaml`
+- `use-cases/uc09-solutions/industry/autonomous-driving/lambdas/realtime_invoke/`, `use-cases/uc09-solutions/industry/autonomous-driving/lambdas/inference_comparison/`
+- `solutions/event-driven/prototype/`, `scripts/register_model.py`, `scripts/compare_polling_vs_event.py`
+- `docs/multi-account/`, `docs/event-driven/`
+
+**Phase 5 files to remove:**
+- `shared/routing.py`, `shared/cost_validation.py`, `shared/lambdas/auto_stop/`
+- `shared/cfn/scheduled-scaling.yaml`, `shared/cfn/billing-alarm.yaml`, `shared/cfn/auto-stop-resources.yaml`
+- `shared/cfn/global-task-token-store.yaml`, `shared/cfn/multi-region-base.yaml`
+- `.github/workflows/ci.yml`
+- `security/cfn-guard-rules/`
+
 ---
 
 ## Safe Enablement Order
+### Recommended Order (All Phases Combined)
 
 | Order | Feature | Phase | Risk | Notes |
 |-------|---------|-------|------|-------|
