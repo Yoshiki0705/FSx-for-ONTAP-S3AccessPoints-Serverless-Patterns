@@ -32,6 +32,22 @@ EventBridge (rate(1 min)) → Stream Producer → Kinesis Data Stream → Stream
 | **故障處理** | Step Functions Retry/Catch（宣告式） | bisect-on-error + dead-letter 表 |
 | **可擴展性** | Map State 並行（最大 40 並行） | 與分片數成正比（1 分片 = 1 MB/s 寫入，2 MB/s 讀取） |
 
+### 詳細比較
+#### 延遲
+- **輪詢**：EventBridge Scheduler 的最小間隔為 `rate(1 minute)`。實際處理延遲 = 排程間隔 + Discovery 執行時間 + 處理時間
+- **串流**：Kinesis Event Source Mapping 的批次視窗（預設：0 秒）+ 處理時間。從偵測到變更到處理完成為數秒到數十秒
+#### 成本
+- **輪詢**：EventBridge Scheduler（有免費額度）+ Step Functions（依狀態轉換計費）+ Lambda 執行費用
+- **串流**：Kinesis 碎片小時（$0.015/碎片/小時，依區域而異）+ DynamoDB（狀態資料表 + DLQ 資料表）+ Lambda 執行費用
+#### 維運複雜度
+- **輪詢**：只需管理 Step Functions 視覺化、CloudWatch Logs 與 EventBridge 排程
+- **串流**：另需最佳化碎片數量、監控 Iterator Age、重新處理 DLQ 記錄，並維護 DynamoDB 狀態資料表的一致性
+#### 故障處理
+- **輪詢**：以 Step Functions Retry/Catch 進行宣告式錯誤處理。失敗後於下次排程執行時自動復原
+- **串流**：bisect-on-error 可在批次內找出失敗記錄。無法處理的記錄會移入 DynamoDB 死信資料表，需要手動或批次重新處理
+#### 可擴展性
+- **輪詢**：以 Map State 的 MaxConcurrency 控制平行度。藉由 Map State 的分頁處理大量檔案
+- **串流**：增加碎片數量即可線性擴展寫入/讀取輸送量。Enhanced Fan-Out 支援多個消費者平行處理
 ## 成本估算
 
 三種代表性工作負載規模的成本比較（ap-northeast-1 基準，月度估算）。
@@ -42,6 +58,35 @@ EventBridge (rate(1 min)) → Stream Producer → Kinesis Data Stream → Stream
 | **1,000 files/hour** | ~$15/月 | ~$25/月 | 皆可 |
 | **10,000 files/hour** | ~$50/月 | ~$40/月 | ✅ 串流 |
 
+### 明細
+#### 100 files/hour（建議輪詢）
+| 項目 | 輪詢 | 串流 |
+|------|---------|-----------|
+| 排程 | EventBridge: ~$0 | EventBridge: ~$0 |
+| 編排 | Step Functions: ~$2 | — |
+| 串流 | — | Kinesis (1 碎片): ~$11 |
+| 狀態管理 | — | DynamoDB: ~$1 |
+| Lambda | ~$3 | ~$3 |
+| **合計** | **~$5** | **~$15** |
+#### 1,000 files/hour（兩者皆可）
+| 項目 | 輪詢 | 串流 |
+|------|---------|-----------|
+| 排程 | EventBridge: ~$0 | EventBridge: ~$0 |
+| 編排 | Step Functions: ~$8 | — |
+| 串流 | — | Kinesis (1 碎片): ~$11 |
+| 狀態管理 | — | DynamoDB: ~$5 |
+| Lambda | ~$7 | ~$9 |
+| **合計** | **~$15** | **~$25** |
+#### 10,000 files/hour（建議串流）
+| 項目 | 輪詢 | 串流 |
+|------|---------|-----------|
+| 排程 | EventBridge: ~$0 | EventBridge: ~$0 |
+| 編排 | Step Functions: ~$30 | — |
+| 串流 | — | Kinesis (2 碎片): ~$22 |
+| 狀態管理 | — | DynamoDB: ~$8 |
+| Lambda | ~$20 | ~$10 |
+| **合計** | **~$50** | **~$40** |
+> **註**：以上為估算值。實際成本會因請求模式、Lambda 記憶體設定與 DynamoDB 容量模式而異。
 ## 決策流程圖
 
 ```mermaid

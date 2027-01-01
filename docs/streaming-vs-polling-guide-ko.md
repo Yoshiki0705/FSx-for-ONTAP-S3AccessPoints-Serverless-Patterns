@@ -32,6 +32,22 @@ EventBridge (rate(1 min)) → Stream Producer → Kinesis Data Stream → Stream
 | **장애 처리** | Step Functions Retry/Catch (선언적) | bisect-on-error + dead-letter 테이블 |
 | **확장성** | Map State concurrency (최대 40 병렬) | 샤드 수에 비례 (1 샤드 = 1 MB/s 쓰기, 2 MB/s 읽기) |
 
+### 상세 비교
+#### 지연 시간
+- **폴링**: EventBridge Scheduler의 최소 간격은 `rate(1 minute)`입니다. 실제 처리 지연 = 스케줄 간격 + Discovery 실행 시간 + 처리 시간
+- **스트리밍**: Kinesis Event Source Mapping의 배치 윈도우(기본값: 0초) + 처리 시간. 변경 감지부터 처리 완료까지 수 초에서 수십 초
+#### 비용
+- **폴링**: EventBridge Scheduler(무료 티어 있음) + Step Functions(상태 전이 요금) + Lambda 실행 요금
+- **스트리밍**: Kinesis 샤드 시간($0.015/샤드/시간, 리전에 따라 다름) + DynamoDB(상태 테이블 + DLQ 테이블) + Lambda 실행 요금
+#### 운영 복잡성
+- **폴링**: Step Functions 시각화, CloudWatch Logs, EventBridge 스케줄 관리만 필요
+- **스트리밍**: 샤드 수 최적화, Iterator Age 모니터링, DLQ 레코드 재처리, DynamoDB 상태 테이블 정합성 관리가 추가로 필요
+#### 장애 처리
+- **폴링**: Step Functions Retry/Catch에 의한 선언적 오류 처리. 실패 시 다음 스케줄 실행에서 자동 복구
+- **스트리밍**: bisect-on-error로 배치 내 실패 레코드를 특정합니다. 처리할 수 없는 레코드는 DynamoDB dead-letter 테이블로 이동하며, 수동 또는 배치 재처리가 필요
+#### 확장성
+- **폴링**: Map State의 MaxConcurrency로 병렬도를 제어합니다. Map State의 페이지네이션으로 대량 파일 수를 처리
+- **스트리밍**: 샤드 수를 늘리면 쓰기/읽기 처리량이 선형으로 확장됩니다. Enhanced Fan-Out으로 여러 컨슈머의 병렬 처리 가능
 ## 비용 추정
 
 3가지 대표적인 워크로드 규모에서의 비용 비교입니다 (ap-northeast-1 기준, 월간 추정).
@@ -42,6 +58,35 @@ EventBridge (rate(1 min)) → Stream Producer → Kinesis Data Stream → Stream
 | **1,000 files/hour** | ~$15/월 | ~$25/월 | 둘 다 가능 |
 | **10,000 files/hour** | ~$50/월 | ~$40/월 | ✅ 스트리밍 |
 
+### 내역
+#### 100 files/hour（폴링 권장）
+| 항목 | 폴링 | 스트리밍 |
+|------|---------|-----------|
+| 스케줄링 | EventBridge: ~$0 | EventBridge: ~$0 |
+| 오케스트레이션 | Step Functions: ~$2 | — |
+| 스트림 | — | Kinesis (1 샤드): ~$11 |
+| 상태 관리 | — | DynamoDB: ~$1 |
+| Lambda | ~$3 | ~$3 |
+| **합계** | **~$5** | **~$15** |
+#### 1,000 files/hour（둘 다 가능）
+| 항목 | 폴링 | 스트리밍 |
+|------|---------|-----------|
+| 스케줄링 | EventBridge: ~$0 | EventBridge: ~$0 |
+| 오케스트레이션 | Step Functions: ~$8 | — |
+| 스트림 | — | Kinesis (1 샤드): ~$11 |
+| 상태 관리 | — | DynamoDB: ~$5 |
+| Lambda | ~$7 | ~$9 |
+| **합계** | **~$15** | **~$25** |
+#### 10,000 files/hour（스트리밍 권장）
+| 항목 | 폴링 | 스트리밍 |
+|------|---------|-----------|
+| 스케줄링 | EventBridge: ~$0 | EventBridge: ~$0 |
+| 오케스트레이션 | Step Functions: ~$30 | — |
+| 스트림 | — | Kinesis (2 샤드): ~$22 |
+| 상태 관리 | — | DynamoDB: ~$8 |
+| Lambda | ~$20 | ~$10 |
+| **합계** | **~$50** | **~$40** |
+> **참고**: 위 수치는 대략적인 값입니다. 실제 비용은 요청 패턴, Lambda 메모리 설정, DynamoDB 용량 모드에 따라 달라집니다.
 ## 판단 플로차트
 
 ```mermaid

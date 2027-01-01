@@ -32,6 +32,22 @@ EventBridge (rate(1 min)) → Stream Producer → Kinesis Data Stream → Stream
 | **Gestion des erreurs** | Step Functions Retry/Catch (déclaratif) | bisect-on-error + table dead-letter |
 | **Évolutivité** | Concurrence Map State (max 40 parallèles) | Proportionnelle au nombre de shards (1 shard = 1 Mo/s écriture, 2 Mo/s lecture) |
 
+### Comparaison détaillée
+#### Latence
+- **Polling** : l'intervalle minimal d'EventBridge Scheduler est `rate(1 minute)`. Latence de traitement réelle = intervalle de planification + durée d'exécution de Discovery + durée de traitement
+- **Streaming** : fenêtre de lot de Kinesis Event Source Mapping (par défaut : 0 seconde) + durée de traitement. De quelques secondes à quelques dizaines de secondes entre la détection d'un changement et la fin du traitement
+#### Coût
+- **Polling** : EventBridge Scheduler (niveau gratuit disponible) + Step Functions (facturation par transition d'état) + exécution Lambda
+- **Streaming** : heures-partition Kinesis (0,015 $/partition/heure, variable selon la région) + DynamoDB (table d'état + table DLQ) + exécution Lambda
+#### Complexité opérationnelle
+- **Polling** : seuls la visualisation Step Functions, CloudWatch Logs et la gestion des planifications EventBridge sont nécessaires
+- **Streaming** : il faut en plus optimiser le nombre de partitions, surveiller l'Iterator Age, retraiter les enregistrements de la DLQ et maintenir la cohérence de la table d'état DynamoDB
+#### Gestion des défaillances
+- **Polling** : gestion déclarative des erreurs avec Retry/Catch de Step Functions. Reprise automatique à la prochaine exécution planifiée en cas d'échec
+- **Streaming** : bisect-on-error identifie les enregistrements en échec au sein d'un lot. Les enregistrements impossibles à traiter sont déplacés vers une table dead-letter DynamoDB ; un retraitement manuel ou par lot est nécessaire
+#### Scalabilité
+- **Polling** : le parallélisme est contrôlé par MaxConcurrency du Map State. La pagination dans le Map State permet de traiter un grand nombre de fichiers
+- **Streaming** : le débit d'écriture/lecture évolue linéairement avec le nombre de partitions. Enhanced Fan-Out permet le traitement parallèle par plusieurs consommateurs
 ## Estimations de coûts
 
 Comparaison des coûts pour trois échelles de charge de travail représentatives (base ap-northeast-1, estimations mensuelles).
@@ -42,6 +58,35 @@ Comparaison des coûts pour trois échelles de charge de travail représentative
 | **1 000 fichiers/heure** | ~15 $/mois | ~25 $/mois | Les deux conviennent |
 | **10 000 fichiers/heure** | ~50 $/mois | ~40 $/mois | ✅ Streaming |
 
+### Détail
+#### 100 files/hour (polling recommandé)
+| Élément | Polling | Streaming |
+|------|---------|-----------|
+| Planification | EventBridge: ~$0 | EventBridge: ~$0 |
+| Orchestration | Step Functions: ~$2 | — |
+| Flux | — | Kinesis (1 partition): ~$11 |
+| Gestion d'état | — | DynamoDB: ~$1 |
+| Lambda | ~$3 | ~$3 |
+| **Total** | **~$5** | **~$15** |
+#### 1,000 files/hour (les deux conviennent)
+| Élément | Polling | Streaming |
+|------|---------|-----------|
+| Planification | EventBridge: ~$0 | EventBridge: ~$0 |
+| Orchestration | Step Functions: ~$8 | — |
+| Flux | — | Kinesis (1 partition): ~$11 |
+| Gestion d'état | — | DynamoDB: ~$5 |
+| Lambda | ~$7 | ~$9 |
+| **Total** | **~$15** | **~$25** |
+#### 10,000 files/hour (streaming recommandé)
+| Élément | Polling | Streaming |
+|------|---------|-----------|
+| Planification | EventBridge: ~$0 | EventBridge: ~$0 |
+| Orchestration | Step Functions: ~$30 | — |
+| Flux | — | Kinesis (2 partitions): ~$22 |
+| Gestion d'état | — | DynamoDB: ~$8 |
+| Lambda | ~$20 | ~$10 |
+| **Total** | **~$50** | **~$40** |
+> **Remarque** : ces valeurs sont approximatives. Les coûts réels varient selon les schémas de requêtes, les paramètres de mémoire Lambda et le mode de capacité DynamoDB.
 ## Diagramme de décision
 
 ```mermaid

@@ -32,6 +32,22 @@ EventBridge (rate(1 min)) → Stream Producer → Kinesis Data Stream → Stream
 | **故障处理** | Step Functions Retry/Catch（声明式） | bisect-on-error + dead-letter 表 |
 | **可扩展性** | Map State 并发（最大 40 并行） | 与分片数成正比（1 分片 = 1 MB/s 写入，2 MB/s 读取） |
 
+### 详细比较
+#### 延迟
+- **轮询**：EventBridge Scheduler 的最小间隔为 `rate(1 minute)`。实际处理延迟 = 调度间隔 + Discovery 执行时间 + 处理时间
+- **流式**：Kinesis Event Source Mapping 的批处理窗口（默认：0 秒）+ 处理时间。从检测到变更到处理完成为数秒到数十秒
+#### 成本
+- **轮询**：EventBridge Scheduler（有免费额度）+ Step Functions（按状态转换计费）+ Lambda 执行费用
+- **流式**：Kinesis 分片小时（$0.015/分片/小时，因区域而异）+ DynamoDB（状态表 + DLQ 表）+ Lambda 执行费用
+#### 运维复杂度
+- **轮询**：只需管理 Step Functions 可视化、CloudWatch Logs 和 EventBridge 调度
+- **流式**：另需优化分片数量、监控 Iterator Age、重处理 DLQ 记录，并维护 DynamoDB 状态表的一致性
+#### 故障处理
+- **轮询**：通过 Step Functions Retry/Catch 进行声明式错误处理。失败后在下一次调度执行时自动恢复
+- **流式**：bisect-on-error 可在批次内定位失败记录。无法处理的记录会移入 DynamoDB 死信表，需要手动或批量重处理
+#### 可扩展性
+- **轮询**：通过 Map State 的 MaxConcurrency 控制并行度。借助 Map State 的分页处理大量文件
+- **流式**：增加分片数量即可线性扩展写入/读取吞吐量。Enhanced Fan-Out 支持多个消费者并行处理
 ## 成本估算
 
 三种代表性工作负载规模的成本比较（ap-northeast-1 基准，月度估算）。
@@ -42,6 +58,35 @@ EventBridge (rate(1 min)) → Stream Producer → Kinesis Data Stream → Stream
 | **1,000 files/hour** | ~$15/月 | ~$25/月 | 均可 |
 | **10,000 files/hour** | ~$50/月 | ~$40/月 | ✅ 流式处理 |
 
+### 明细
+#### 100 files/hour（推荐轮询）
+| 项目 | 轮询 | 流式 |
+|------|---------|-----------|
+| 调度 | EventBridge: ~$0 | EventBridge: ~$0 |
+| 编排 | Step Functions: ~$2 | — |
+| 流 | — | Kinesis (1 分片): ~$11 |
+| 状态管理 | — | DynamoDB: ~$1 |
+| Lambda | ~$3 | ~$3 |
+| **合计** | **~$5** | **~$15** |
+#### 1,000 files/hour（两者皆可）
+| 项目 | 轮询 | 流式 |
+|------|---------|-----------|
+| 调度 | EventBridge: ~$0 | EventBridge: ~$0 |
+| 编排 | Step Functions: ~$8 | — |
+| 流 | — | Kinesis (1 分片): ~$11 |
+| 状态管理 | — | DynamoDB: ~$5 |
+| Lambda | ~$7 | ~$9 |
+| **合计** | **~$15** | **~$25** |
+#### 10,000 files/hour（推荐流式）
+| 项目 | 轮询 | 流式 |
+|------|---------|-----------|
+| 调度 | EventBridge: ~$0 | EventBridge: ~$0 |
+| 编排 | Step Functions: ~$30 | — |
+| 流 | — | Kinesis (2 分片): ~$22 |
+| 状态管理 | — | DynamoDB: ~$8 |
+| Lambda | ~$20 | ~$10 |
+| **合计** | **~$50** | **~$40** |
+> **注**：以上为估算值。实际成本会因请求模式、Lambda 内存设置和 DynamoDB 容量模式而异。
 ## 决策流程图
 
 ```mermaid
