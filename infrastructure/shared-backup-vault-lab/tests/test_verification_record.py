@@ -9,6 +9,7 @@ span, or a negation, because no tag can be satisfied yet.
 
 from __future__ import annotations
 
+import datetime
 import importlib.util
 import os
 import re
@@ -88,8 +89,14 @@ def _validate_record_row(row: dict[str, str], defined: set[str]) -> list[str]:
             problems.append(f"placeholder in {column}: {value!r}")
     if not DATE_RE.match(str(row.get("date", ""))):
         problems.append("date is not YYYY-MM-DD")
-    elif str(row["date"]) > _today():
-        problems.append("date is in the future")
+    else:
+        try:
+            datetime.date.fromisoformat(str(row["date"]))
+        except ValueError:
+            problems.append("date is not a real calendar date")
+        else:
+            if str(row["date"]) > _today():
+                problems.append("date is in the future")
     if not REGION_RE.match(str(row.get("region", ""))):
         problems.append("region shape")
     if not re.match(r"^aws-cli/\d+\.\d+\.\d+$", str(row.get("aws_cli", ""))):
