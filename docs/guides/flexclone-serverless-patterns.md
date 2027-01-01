@@ -12,6 +12,18 @@ AWS マネージドサービスと組み合わせることで、サーバーレ�
 
 ## Architecture: Serverless FlexClone Automation
 
+> **クローンを作る窓口は 2 通り**
+>
+> このガイドのコード例は、ONTAP REST API でクローンを作る形です。VPC 内の Lambda が、Secrets Manager にある `fsxadmin` の資格情報で ONTAP の管理エンドポイントを呼びます。
+>
+> 2026-11-23 以降は、Amazon FSx の API でもクローンを作れます。`CreateVolume` の `OntapConfiguration` にある `CloneConfiguration` を使います。`ParentVolumeId` は必須で、`SnapshotId` は任意です。`SnapshotId` を指定しないと、ONTAP が親ボリュームの新しい Snapshot を作り、そこからクローンを作ります。CloudFormation の `AWS::FSx::Volume` にも `CloneConfiguration` があります。この窓口では、ONTAP の資格情報が要らず、Lambda を VPC の外で動かせます。親は同じファイルシステムのボリュームで、クローンは親と同じ SVM に作られます。ユーザーガイドの「Volume clones」は、クローンがある間、親のボリュームとクローンの元の Snapshot は残しておく必要がある、と記載しています。
+>
+> 窓口による違いとして、実測（第 1 世代 `SINGLE_AZ_1`、`ap-northeast-1`、2026-12-20、別リポジトリ FSx-for-ONTAP-Adoption-Playbook）では、Amazon FSx の API で作ったクローンは、要求から 1.4 秒以内（6 回）に `CREATING` として Amazon FSx の API に現れました。ONTAP REST API で作ったクローンが Amazon FSx の API に現れるまでは、別リポジトリの 1 回の観測で 1,177 秒、別の回は 1,258 秒でも現れませんでした。比較は[実測のノート](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/data-utilization/notes/a-console-clone-attaches-s3-access-points-in-minutes.md)にあります。
+>
+> Step Functions の Amazon FSx 連携は、2026-11-29 の確認で `CloneConfiguration` を受け付けず（`SCHEMA_VALIDATION_FAILED`）、クローンを作る 1 呼び出しだけを Lambda にしました。経緯は [FSx for ONTAP 2026-11 の更新](../ja/fsx-ontap-2026-11-updates.md)にあります。
+>
+> このリポジトリの環境では、Amazon FSx の API でクローンを作る形を、このガイドの例としては試していません。理由は、このガイドの例を実機で動かす予定が範囲に入っていないためです。
+
 ```mermaid
 graph TD
     subgraph "Trigger Layer"
@@ -201,6 +213,8 @@ Parameters:
 ```
 
 ### Lambda: FlexClone 作成（VPC 内実行）
+
+この例は ONTAP REST API の形です。Amazon FSx の API の形は、[Architecture の引用ブロック](#architecture-serverless-flexclone-automation)にあります。
 
 ```python
 """Lambda: Create FlexClone volume via ONTAP REST API.
