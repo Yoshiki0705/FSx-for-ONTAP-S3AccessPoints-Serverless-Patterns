@@ -395,6 +395,164 @@ Physical Design Lead를 위한 일본어 리뷰 보고서를 생성함.
 
 ---
 
+## FlexClone 시나리오: 디자인 라이브러리의 병렬 시뮬레이션용 FlexClone
+
+### 개요
+
+반도체 설계에서는 동일한 디자인 라이브러리(수 TB)에 대해 여러 시뮬레이션 조건
+(코너: fast/slow/typical)을 병렬로 실행해야 한다. FlexClone으로
+각 시뮬레이션 작업에 독립적으로 쓰기 가능한 복사본을 즉시 제공한다.
+
+**FlexClone의 가치**:
+- 수 TB의 디자인 라이브러리를 각 코너에 즉시 복사(< 1초)
+- 각 시뮬레이션이 독립적으로 쓰기 가능(결과 파일 충돌 없음)
+- NFSv3 + nconnect=16으로 고처리량 접근
+- Step Functions Map 상태로 병렬 FlexClone 생성을 자동화
+
+### 아키텍처
+
+```
+Design Library (Parent Volume, 2TB)
+    │
+    ├── Snapshot: pre_sim_run_20260518
+    │
+    ├── FlexClone: sim_corner_fast    → NFSv3 Mount → Compute Farm (fast corner)
+    ├── FlexClone: sim_corner_slow    → NFSv3 Mount → Compute Farm (slow corner)
+    └── FlexClone: sim_corner_typical → NFSv3 Mount → Compute Farm (typical corner)
+                                              │
+                                              └── Results via S3AP → Lambda → Report
+```
+
+### 사전 요구 사항
+
+```bash
+# 환경 변수 설정
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export DESIGN_LIB_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-eda-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-eda-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:eda-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+```
+
+### Step 1: 파이프라인 배포
+
+```bash
+# 전제: AWS SAM CLI가 필요합니다. sam build가 코드와 공유 레이어를 자동으로 패키징합니다.
+sam build
+
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    SvmUuid="${SVM_UUID}" \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2: 병렬 코너 시뮬레이션용 FlexClone 생성
+
+```bash
+# 각 코너에 대해 Step Functions 실행
+CORNERS=("fast" "slow" "typical")
+SNAPSHOT_NAME="pre_sim_run_$(date +%Y%m%d_%H%M%S)"
+
+# 먼저 스냅샷을 생성(1회만)
+aws lambda invoke \
+  --function-name "fsxn-s3ap-flexclone-snapshot" \
+  --payload "$(echo '{"volume_uuid":"'"${DESIGN_LIB_VOLUME_UUID}"'","snapshot_name":"'"${SNAPSHOT_NAME}"'"}' | base64)" \
+  /tmp/snapshot_result.json
+
+# 각 코너의 FlexClone을 병렬로 생성
+for CORNER in "${CORNERS[@]}"; do
+  aws stepfunctions start-execution \
+    --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+    --input '{
+      "volume_uuid": "'"${DESIGN_LIB_VOLUME_UUID}"'",
+      "snapshot_name": "'"${SNAPSHOT_NAME}"'",
+      "clone_name": "sim_corner_'"${CORNER}"'",
+      "junction_path": "/sim/'"${CORNER}"'",
+      "security_style": "unix",
+      "s3ap_alias": "'"${S3AP_ALIAS}"'",
+      "file_prefix": "sim_results/'"${CORNER}"'/",
+      "output_prefix": "sim_results/'"${CORNER}"'/_report/",
+      "operation": "list_and_metadata",
+      "process_files": true,
+      "create_cifs_share": false
+    }' &
+done
+wait
+echo "All corner FlexClones created"
+```
+
+### Step 3: 컴퓨트 팜의 NFSv3 마운트
+
+```bash
+# 각 컴퓨트 노드에서 해당 코너를 마운트
+# 고처리량 설정: nconnect=16, rsize/wsize=1MB
+sudo mount -t nfs -o vers=3,hard,timeo=600,retrans=2,rsize=1048576,wsize=1048576,nconnect=16 \
+  "${ONTAP_MGMT_IP}:/sim/fast" /mnt/design_lib
+
+# 시뮬레이션 실행
+cd /mnt/design_lib
+# innovus -batch -file run_timing.tcl
+# calibre -drc -hier design.gds
+```
+
+### Step 4: 결과 확인
+
+```bash
+# S3 AP를 통해 시뮬레이션 결과 메타데이터 확인
+aws s3 ls "s3://${S3AP_ALIAS}/sim_results/fast/_report/"
+aws s3 cp "s3://${S3AP_ALIAS}/sim_results/fast/_report/manifest.json" -
+```
+
+### 기대 출력
+
+```json
+{
+  "clone_result": {
+    "clone_name": "sim_corner_fast",
+    "clone_uuid": "abc12345-...",
+    "junction_path": "/sim/fast",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 1523,
+    "processed": 1523,
+    "output_key": "sim_results/fast/_report/manifest.json"
+  }
+}
+```
+
+### 정리
+
+```bash
+# 모든 코너의 FlexClone 삭제
+for CORNER in "${CORNERS[@]}"; do
+  echo "Deleting FlexClone: sim_corner_${CORNER}"
+  # ONTAP REST API 또는 CLI로 삭제
+done
+
+# 스택 삭제
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### 참고
+
+- [FlexClone Serverless Patterns 가이드](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Guidance: Scaling Electronic Design Automation on AWS](https://aws.amazon.com/solutions/guidance/scaling-electronic-design-automation-on-aws/)
+
+---
+
 ## 관련 문서
 
 > 배포나 실행에서 문제가 발생하면 공통 [배포 가이드](../../../../docs/en/deployment-guide.md#troubleshooting)를 참조하십시오.

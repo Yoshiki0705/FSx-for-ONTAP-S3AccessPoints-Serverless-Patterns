@@ -257,6 +257,170 @@ Step Functions Graph view는 각 Lambda / Parallel / Map 상태의 실행 상황
 
 ---
 
+## FlexClone 시나리오: 임상 연구용 DICOM 데이터셋 FlexClone
+
+### 개요
+
+임상시험 데이터셋을 FlexClone으로 연구 스터디별로 분리하여 각 연구팀에
+독립적으로 쓰기 가능한 복사본을 제공한다. NFSv4.1 + Kerberos(sec=krb5p)로
+HIPAA 컴플라이언스를 확보하면서, S3 AP를 통한 서버리스 익명화 파이프라인과 통합한다.
+
+**FlexClone의 가치**:
+- 대규모 DICOM 데이터셋(수백 GB)을 연구 스터디별로 즉시 분리
+- 각 연구팀이 독립적으로 쓰기 가능(익명화 결과 저장 등)
+- NFSv4.1 + Kerberos로 HIPAA 준수 접근 제어
+- S3 AP를 통한 서버리스 익명화 파이프라인과의 통합
+
+### 아키텍처
+
+```
+Clinical Trial DICOM Dataset (Parent Volume)
+    │
+    ├── Snapshot: clinical_trial_2026_baseline
+    │
+    ├── FlexClone: study_cardiology → NFSv4.1 (sec=krb5p) → Cardiology Team
+    ├── FlexClone: study_oncology   → NFSv4.1 (sec=krb5p) → Oncology Team
+    └── FlexClone: study_neurology  → NFSv4.1 (sec=krb5p) → Neurology Team
+                                              │
+                                              └── S3AP → Lambda → Anonymization Pipeline
+```
+
+### 사전 요구 사항
+
+```bash
+# 환경 변수 설정
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export DICOM_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-dicom-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-dicom-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:healthcare-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+```
+
+### Step 1: 파이프라인 배포
+
+```bash
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2: 연구 스터디별 FlexClone 생성
+
+```bash
+# 연구 스터디 목록
+STUDIES=("cardiology" "oncology" "neurology")
+SNAPSHOT_NAME="clinical_trial_2026_baseline"
+
+# 각 스터디에 대해 FlexClone 생성
+for STUDY in "${STUDIES[@]}"; do
+  aws stepfunctions start-execution \
+    --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+    --input '{
+      "volume_uuid": "'"${DICOM_VOLUME_UUID}"'",
+      "snapshot_name": "'"${SNAPSHOT_NAME}"'",
+      "clone_name": "study_'"${STUDY}"'",
+      "junction_path": "/clinical/'"${STUDY}"'",
+      "security_style": "unix",
+      "s3ap_alias": "'"${S3AP_ALIAS}"'",
+      "file_prefix": "clinical/'"${STUDY}"'/",
+      "output_prefix": "clinical/'"${STUDY}"'/_anonymized/",
+      "operation": "list_and_metadata",
+      "process_files": true,
+      "create_cifs_share": false
+    }' &
+done
+wait
+echo "All study FlexClones created"
+```
+
+### Step 3: 연구팀의 NFSv4.1 + Kerberos 마운트
+
+```bash
+# NFSv4.1 + Kerberos 마운트(HIPAA 준수)
+# sec=krb5p: 인증 + 암호화 + 무결성 보호
+sudo mount -t nfs -o vers=4.1,hard,timeo=600,retrans=2,sec=krb5p \
+  "${ONTAP_MGMT_IP}:/clinical/cardiology" /mnt/dicom_study
+
+# DICOM 데이터 확인
+ls /mnt/dicom_study/
+# → patient_001/  patient_002/  ...  (익명화 전)
+
+# 연구팀 고유의 분석 결과를 기록
+mkdir -p /mnt/dicom_study/analysis_results/
+# dcm2niix -o /mnt/dicom_study/analysis_results/ /mnt/dicom_study/patient_001/
+```
+
+### Step 4: S3 AP를 통한 익명화 파이프라인 확인
+
+```bash
+# S3 AP를 통해 익명화 메타데이터 확인
+aws s3 ls "s3://${S3AP_ALIAS}/clinical/cardiology/_anonymized/"
+aws s3 cp "s3://${S3AP_ALIAS}/clinical/cardiology/_anonymized/manifest.json" - | python3 -m json.tool
+```
+
+### 기대 출력
+
+```json
+{
+  "clone_result": {
+    "clone_name": "study_cardiology",
+    "clone_uuid": "abc12345-...",
+    "junction_path": "/clinical/cardiology",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 12847,
+    "processed": 12847,
+    "output_key": "clinical/cardiology/_anonymized/manifest.json"
+  }
+}
+```
+
+### 보안 고려 사항
+
+| 항목 | 대책 |
+|------|------|
+| 접근 제어 | NFSv4.1 + Kerberos (sec=krb5p) |
+| 암호화(전송 중) | Kerberos에 의한 암호화 |
+| 암호화(저장 시) | FSx for ONTAP 볼륨 암호화 |
+| 감사 증적 | S3 AP 리니지 메타데이터 + CloudTrail |
+| 데이터 분리 | FlexClone에 의한 물리적 분리 |
+| 컴플라이언스 | HIPAA, 일본 개인정보 보호법 |
+
+### 정리
+
+```bash
+# 연구 완료 후 FlexClone 삭제
+# ※ IRB(임상시험심사위원회)의 승인과 데이터 보존 정책을 확인한 뒤에 삭제
+
+for STUDY in "${STUDIES[@]}"; do
+  echo "Deleting FlexClone: study_${STUDY}"
+done
+
+# 스택 삭제
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### 참고
+
+- [FlexClone Serverless Patterns 가이드](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Docs: Process files serverlessly using Lambda](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/tutorial-process-files-with-lambda.html)
+- [HIPAA on AWS](https://aws.amazon.com/compliance/hipaa-compliance/)
+
+---
+
 ## 관련 문서
 
 > 배포나 실행에서 문제가 발생하면 공통 [배포 가이드](../../../../docs/en/deployment-guide.md#troubleshooting)를 참조하십시오.

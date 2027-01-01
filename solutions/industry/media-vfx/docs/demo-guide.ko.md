@@ -247,6 +247,139 @@ Phase 7 UC15/16/17 및 UC6/11/14 데모와 동일한 방침으로, **최종 사�
 
 ---
 
+## FlexClone 시나리오: 렌더링 연번 프레임의 FlexClone + 서버리스 QC
+
+### 개요
+
+렌더 팜이 NFS 볼륨에 기록한 연번 EXR 프레임에 대해,
+FlexClone을 사용하여 렌더링 중 I/O 경합 없이 품질 검사(QC)를 실행한다.
+FPolicy가 렌더링 완료 마커를 감지하여 Step Functions 파이프라인을 자동으로 시작한다.
+
+**FlexClone의 가치**:
+- 렌더링 중인 볼륨에 영향을 주지 않고 QC 처리를 실행
+- 수천 프레임(수 TB)의 데이터를 즉시 복사(< 1초, 메타데이터만)
+- 아티스트별 독립 리뷰 환경을 즉시 제공
+
+### 아키텍처
+
+```
+Render Farm (NFS) → FSx for ONTAP Volume → FPolicy → SQS → Step Functions
+                                                            ├── Lambda: Snapshot
+                                                            ├── Lambda: FlexClone
+                                                            ├── Lambda: Process Frames (S3AP)
+                                                            └── SNS → Artist Notification
+```
+
+### 사전 요구 사항
+
+```bash
+# 환경 변수 설정
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export PARENT_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-render-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-render-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:render-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+```
+
+### Step 1: 파이프라인 배포
+
+```bash
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2: Step Functions 수동 실행(데모용)
+
+```bash
+# 렌더링 완료 후 파이프라인 실행
+aws stepfunctions start-execution \
+  --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+  --input '{
+    "volume_uuid": "'"${PARENT_VOLUME_UUID}"'",
+    "snapshot_name": "render_complete_shot001_'"$(date +%Y%m%d_%H%M%S)"'",
+    "clone_name": "render_qc_shot001",
+    "junction_path": "/render_qc/shot001",
+    "security_style": "unix",
+    "s3ap_alias": "'"${S3AP_ALIAS}"'",
+    "file_prefix": "shots/shot_001/",
+    "output_prefix": "shots/shot_001/_qc/",
+    "operation": "thumbnail",
+    "process_files": true,
+    "create_cifs_share": false
+  }'
+```
+
+### Step 3: 실행 결과 확인
+
+```bash
+# Step Functions 실행 상태 확인
+aws stepfunctions describe-execution \
+  --execution-arn "arn:aws:states:ap-northeast-1:123456789012:execution:fsxn-s3ap-flexclone-pipeline:xxxxx"
+
+# FlexClone 볼륨 확인(NFS 마운트)
+sudo mount -t nfs -o vers=3,hard,rsize=1048576,wsize=1048576,nconnect=16 \
+  "${ONTAP_MGMT_IP}:/render_qc/shot001" /mnt/render_qc
+
+ls /mnt/render_qc/
+# → shot_001.0001.exr ... shot_001.2400.exr
+
+# S3 AP를 통해 QC 메타데이터 확인
+aws s3 ls "s3://${S3AP_ALIAS}/shots/shot_001/_qc/"
+```
+
+### 기대 출력
+
+```json
+{
+  "snapshot_result": {
+    "snapshot_name": "render_complete_shot001_20260518_143022",
+    "snapshot_uuid": "abc12345-...",
+    "status": "created"
+  },
+  "clone_result": {
+    "clone_name": "render_qc_shot001",
+    "clone_uuid": "def67890-...",
+    "junction_path": "/render_qc/shot001",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 2400,
+    "processed": 2400,
+    "output_key": "shots/shot_001/_qc/"
+  }
+}
+```
+
+### 정리
+
+```bash
+# FlexClone 볼륨 삭제(ONTAP CLI 또는 REST API)
+# ※ FlexClone은 데이터 복사가 없으므로 삭제도 즉시 끝난다
+
+# 스택 삭제
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### 참고
+
+- [FlexClone Serverless Patterns 가이드](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Blog: Accelerate development refresh cycles with FSx for ONTAP cloning](https://aws.amazon.com/blogs/storage/accelerate-development-refresh-cycles-and-optimize-cost-with-amazon-fsx-for-netapp-ontap-cloning/)
+
+---
+
 ## 관련 문서
 
 > 배포나 실행에서 문제가 발생하면 공통 [배포 가이드](../../../../docs/en/deployment-guide.md#troubleshooting)를 참조하십시오.

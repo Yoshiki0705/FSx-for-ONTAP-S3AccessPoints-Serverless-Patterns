@@ -229,6 +229,157 @@ Redéployé après correction IAM S3AP. Tous les steps SUCCEEDED (3:03).
 
 ---
 
+## Scénario FlexClone : embranchement FlexClone par chercheur d'un jeu de données de référence
+
+### Vue d'ensemble
+
+Un grand jeu de données de génome de référence (plusieurs centaines de Go) est fourni à chaque chercheur sous forme de copie inscriptible indépendante.
+Avec FlexClone, une seule copie est conservée physiquement, et chaque chercheur peut exécuter ses analyses dans un environnement indépendant.
+
+**Intérêt de FlexClone** :
+- Fournir instantanément à chaque chercheur une copie d'un jeu de données de référence de plusieurs centaines de Go
+- Chaque chercheur peut écrire de manière indépendante (pas de conflit entre les résultats d'analyse)
+- Contrôle d'accès sécurisé avec NFSv4.1 (mappage UID/GID par chercheur)
+- Reproductibilité de la recherche grâce au suivi de la lignée des données
+
+### Architecture
+
+```
+Reference Genome Dataset (Parent Volume, 500GB)
+    │
+    ├── Snapshot: reference_v3.2
+    │
+    ├── FlexClone: genomics_study_a → NFSv4.1 Mount → Researcher A
+    ├── FlexClone: genomics_study_b → NFSv4.1 Mount → Researcher B
+    └── FlexClone: genomics_study_c → NFSv4.1 Mount → Researcher C
+                                              │
+                                              └── S3AP → Lambda → Lineage Tracking
+```
+
+### Prérequis
+
+```bash
+# Définir les variables d'environnement
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export REFERENCE_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-genomics-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-genomics-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:genomics-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+```
+
+### Step 1 : Déployer le pipeline
+
+```bash
+# Prérequis : AWS SAM CLI est nécessaire. sam build empaquette automatiquement le code et la couche partagée.
+sam build
+
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    SvmUuid="${SVM_UUID}" \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2 : Créer un FlexClone par chercheur
+
+```bash
+# Liste des chercheurs
+RESEARCHERS=("researcher_a" "researcher_b" "researcher_c")
+SNAPSHOT_NAME="reference_v3.2_$(date +%Y%m%d)"
+
+# Créer un FlexClone pour chaque chercheur
+for RESEARCHER in "${RESEARCHERS[@]}"; do
+  aws stepfunctions start-execution \
+    --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+    --input '{
+      "volume_uuid": "'"${REFERENCE_VOLUME_UUID}"'",
+      "snapshot_name": "'"${SNAPSHOT_NAME}"'",
+      "clone_name": "genomics_'"${RESEARCHER}"'",
+      "junction_path": "/genomics/'"${RESEARCHER}"'",
+      "security_style": "unix",
+      "s3ap_alias": "'"${S3AP_ALIAS}"'",
+      "file_prefix": "genomics/'"${RESEARCHER}"'/",
+      "output_prefix": "genomics/'"${RESEARCHER}"'/_lineage/",
+      "operation": "list_and_metadata",
+      "process_files": true,
+      "create_cifs_share": false
+    }' &
+done
+wait
+echo "All researcher FlexClones created"
+```
+
+### Step 3 : Montage NFSv4.1 par les chercheurs
+
+```bash
+# Montage NFSv4.1 (depuis le poste de travail d'un chercheur)
+sudo mount -t nfs -o vers=4.1,hard,timeo=600,retrans=2 \
+  "${ONTAP_MGMT_IP}:/genomics/researcher_a" /mnt/genomics_data
+
+# Vérifier les données de référence
+ls /mnt/genomics_data/
+# → hg38.fa  hg38.fa.fai  dbsnp_146.vcf  ...
+
+# Écrire les résultats d'analyse propres au chercheur (le volume parent n'est pas affecté)
+mkdir -p /mnt/genomics_data/results/
+# bwa mem hg38.fa sample.fastq > /mnt/genomics_data/results/aligned.sam
+```
+
+### Step 4 : Vérifier la lignée des données
+
+```bash
+# Vérifier les métadonnées de lignée via le S3 AP
+aws s3 cp "s3://${S3AP_ALIAS}/genomics/researcher_a/_lineage/manifest.json" - | python3 -m json.tool
+```
+
+### Sortie attendue
+
+```json
+{
+  "clone_result": {
+    "clone_name": "genomics_researcher_a",
+    "clone_uuid": "abc12345-...",
+    "junction_path": "/genomics/researcher_a",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 47,
+    "processed": 47,
+    "output_key": "genomics/researcher_a/_lineage/manifest.json"
+  }
+}
+```
+
+### Nettoyage
+
+```bash
+# Supprimer les FlexClone une fois la recherche terminée
+for RESEARCHER in "${RESEARCHERS[@]}"; do
+  echo "Deleting FlexClone: genomics_${RESEARCHER}"
+done
+
+# Supprimer la pile
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### Références
+
+- [Guide FlexClone Serverless Patterns](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Docs: Process files serverlessly using Lambda](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/tutorial-process-files-with-lambda.html)
+
+---
+
 ## Documentation associée
 
 > En cas de problème de déploiement ou d'exécution, consultez le [guide de déploiement](../../../../docs/en/deployment-guide.md#troubleshooting) commun.

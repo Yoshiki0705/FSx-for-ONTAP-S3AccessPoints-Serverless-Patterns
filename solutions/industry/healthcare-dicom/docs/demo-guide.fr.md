@@ -258,6 +258,170 @@ La vue graphique Step Functions visualise par couleur l'état d'exécution de ch
 
 ---
 
+## Scénario FlexClone : FlexClone de jeux de données DICOM pour la recherche clinique
+
+### Vue d'ensemble
+
+Un jeu de données d'essai clinique est séparé par étude de recherche avec FlexClone, et chaque équipe de recherche
+obtient une copie inscriptible indépendante. NFSv4.1 + Kerberos (sec=krb5p)
+garantit la conformité HIPAA, et l'ensemble s'intègre au pipeline d'anonymisation sans serveur via le S3 AP.
+
+**Intérêt de FlexClone** :
+- Séparer instantanément un grand jeu de données DICOM (plusieurs centaines de Go) par étude
+- Chaque équipe de recherche peut écrire de manière indépendante (par exemple pour stocker les résultats d'anonymisation)
+- Contrôle d'accès conforme à HIPAA avec NFSv4.1 + Kerberos
+- Intégration au pipeline d'anonymisation sans serveur via le S3 AP
+
+### Architecture
+
+```
+Clinical Trial DICOM Dataset (Parent Volume)
+    │
+    ├── Snapshot: clinical_trial_2026_baseline
+    │
+    ├── FlexClone: study_cardiology → NFSv4.1 (sec=krb5p) → Cardiology Team
+    ├── FlexClone: study_oncology   → NFSv4.1 (sec=krb5p) → Oncology Team
+    └── FlexClone: study_neurology  → NFSv4.1 (sec=krb5p) → Neurology Team
+                                              │
+                                              └── S3AP → Lambda → Anonymization Pipeline
+```
+
+### Prérequis
+
+```bash
+# Définir les variables d'environnement
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export DICOM_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-dicom-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-dicom-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:healthcare-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+```
+
+### Step 1 : Déployer le pipeline
+
+```bash
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2 : Créer un FlexClone par étude de recherche
+
+```bash
+# Liste des études de recherche
+STUDIES=("cardiology" "oncology" "neurology")
+SNAPSHOT_NAME="clinical_trial_2026_baseline"
+
+# Créer un FlexClone pour chaque étude
+for STUDY in "${STUDIES[@]}"; do
+  aws stepfunctions start-execution \
+    --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+    --input '{
+      "volume_uuid": "'"${DICOM_VOLUME_UUID}"'",
+      "snapshot_name": "'"${SNAPSHOT_NAME}"'",
+      "clone_name": "study_'"${STUDY}"'",
+      "junction_path": "/clinical/'"${STUDY}"'",
+      "security_style": "unix",
+      "s3ap_alias": "'"${S3AP_ALIAS}"'",
+      "file_prefix": "clinical/'"${STUDY}"'/",
+      "output_prefix": "clinical/'"${STUDY}"'/_anonymized/",
+      "operation": "list_and_metadata",
+      "process_files": true,
+      "create_cifs_share": false
+    }' &
+done
+wait
+echo "All study FlexClones created"
+```
+
+### Step 3 : Montage NFSv4.1 + Kerberos par les équipes de recherche
+
+```bash
+# Montage NFSv4.1 + Kerberos (conforme à HIPAA)
+# sec=krb5p : authentification + chiffrement + protection de l'intégrité
+sudo mount -t nfs -o vers=4.1,hard,timeo=600,retrans=2,sec=krb5p \
+  "${ONTAP_MGMT_IP}:/clinical/cardiology" /mnt/dicom_study
+
+# Vérifier les données DICOM
+ls /mnt/dicom_study/
+# → patient_001/  patient_002/  ...  (avant anonymisation)
+
+# Écrire les résultats d'analyse propres à l'équipe de recherche
+mkdir -p /mnt/dicom_study/analysis_results/
+# dcm2niix -o /mnt/dicom_study/analysis_results/ /mnt/dicom_study/patient_001/
+```
+
+### Step 4 : Vérifier le pipeline d'anonymisation via le S3 AP
+
+```bash
+# Vérifier les métadonnées d'anonymisation via le S3 AP
+aws s3 ls "s3://${S3AP_ALIAS}/clinical/cardiology/_anonymized/"
+aws s3 cp "s3://${S3AP_ALIAS}/clinical/cardiology/_anonymized/manifest.json" - | python3 -m json.tool
+```
+
+### Sortie attendue
+
+```json
+{
+  "clone_result": {
+    "clone_name": "study_cardiology",
+    "clone_uuid": "abc12345-...",
+    "junction_path": "/clinical/cardiology",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 12847,
+    "processed": 12847,
+    "output_key": "clinical/cardiology/_anonymized/manifest.json"
+  }
+}
+```
+
+### Considérations de sécurité
+
+| Élément | Mesure |
+|------|------|
+| Contrôle d'accès | NFSv4.1 + Kerberos (sec=krb5p) |
+| Chiffrement (en transit) | Chiffrement par Kerberos |
+| Chiffrement (au repos) | Chiffrement du volume FSx for ONTAP |
+| Piste d'audit | Métadonnées de lignée du S3 AP + CloudTrail |
+| Isolation des données | Isolation physique par FlexClone |
+| Conformité | HIPAA, loi japonaise sur la protection des informations personnelles |
+
+### Nettoyage
+
+```bash
+# Supprimer les FlexClone une fois la recherche terminée
+# Remarque : confirmer l'approbation de l'IRB (comité d'éthique) et la politique de conservation des données avant de supprimer
+
+for STUDY in "${STUDIES[@]}"; do
+  echo "Deleting FlexClone: study_${STUDY}"
+done
+
+# Supprimer la pile
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### Références
+
+- [Guide FlexClone Serverless Patterns](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Docs: Process files serverlessly using Lambda](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/tutorial-process-files-with-lambda.html)
+- [HIPAA on AWS](https://aws.amazon.com/compliance/hipaa-compliance/)
+
+---
+
 ## Documentation associée
 
 > En cas de problème de déploiement ou d'exécution, consultez le [guide de déploiement](../../../../docs/en/deployment-guide.md#troubleshooting) commun.

@@ -257,6 +257,170 @@ Step Functions Graph view 通过颜色可视化各 Lambda / Parallel / Map 状�
 
 ---
 
+## FlexClone 场景：临床研究用 DICOM 数据集 FlexClone
+
+### 概述
+
+用 FlexClone 把临床试验数据集按研究分开，为每个研究团队
+提供独立的可写副本。通过 NFSv4.1 + Kerberos（sec=krb5p）
+确保符合 HIPAA，同时通过 S3 AP 与无服务器匿名化流水线集成。
+
+**FlexClone 的价值**：
+- 立即按研究分离大规模 DICOM 数据集（数百 GB）
+- 每个研究团队都可独立写入（例如保存匿名化结果）
+- 通过 NFSv4.1 + Kerberos 实现符合 HIPAA 的访问控制
+- 通过 S3 AP 与无服务器匿名化流水线集成
+
+### 架构
+
+```
+Clinical Trial DICOM Dataset (Parent Volume)
+    │
+    ├── Snapshot: clinical_trial_2026_baseline
+    │
+    ├── FlexClone: study_cardiology → NFSv4.1 (sec=krb5p) → Cardiology Team
+    ├── FlexClone: study_oncology   → NFSv4.1 (sec=krb5p) → Oncology Team
+    └── FlexClone: study_neurology  → NFSv4.1 (sec=krb5p) → Neurology Team
+                                              │
+                                              └── S3AP → Lambda → Anonymization Pipeline
+```
+
+### 前提条件
+
+```bash
+# 设置环境变量
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export DICOM_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-dicom-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-dicom-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:healthcare-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+```
+
+### Step 1: 部署流水线
+
+```bash
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2: 为每项研究创建 FlexClone
+
+```bash
+# 研究列表
+STUDIES=("cardiology" "oncology" "neurology")
+SNAPSHOT_NAME="clinical_trial_2026_baseline"
+
+# 为每项研究创建 FlexClone
+for STUDY in "${STUDIES[@]}"; do
+  aws stepfunctions start-execution \
+    --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+    --input '{
+      "volume_uuid": "'"${DICOM_VOLUME_UUID}"'",
+      "snapshot_name": "'"${SNAPSHOT_NAME}"'",
+      "clone_name": "study_'"${STUDY}"'",
+      "junction_path": "/clinical/'"${STUDY}"'",
+      "security_style": "unix",
+      "s3ap_alias": "'"${S3AP_ALIAS}"'",
+      "file_prefix": "clinical/'"${STUDY}"'/",
+      "output_prefix": "clinical/'"${STUDY}"'/_anonymized/",
+      "operation": "list_and_metadata",
+      "process_files": true,
+      "create_cifs_share": false
+    }' &
+done
+wait
+echo "All study FlexClones created"
+```
+
+### Step 3: 研究团队的 NFSv4.1 + Kerberos 挂载
+
+```bash
+# NFSv4.1 + Kerberos 挂载（符合 HIPAA）
+# sec=krb5p：认证 + 加密 + 完整性保护
+sudo mount -t nfs -o vers=4.1,hard,timeo=600,retrans=2,sec=krb5p \
+  "${ONTAP_MGMT_IP}:/clinical/cardiology" /mnt/dicom_study
+
+# 确认 DICOM 数据
+ls /mnt/dicom_study/
+# → patient_001/  patient_002/  ...  (匿名化前)
+
+# 写入研究团队专属的分析结果
+mkdir -p /mnt/dicom_study/analysis_results/
+# dcm2niix -o /mnt/dicom_study/analysis_results/ /mnt/dicom_study/patient_001/
+```
+
+### Step 4: 通过 S3 AP 确认匿名化流水线
+
+```bash
+# 通过 S3 AP 确认匿名化元数据
+aws s3 ls "s3://${S3AP_ALIAS}/clinical/cardiology/_anonymized/"
+aws s3 cp "s3://${S3AP_ALIAS}/clinical/cardiology/_anonymized/manifest.json" - | python3 -m json.tool
+```
+
+### 预期输出
+
+```json
+{
+  "clone_result": {
+    "clone_name": "study_cardiology",
+    "clone_uuid": "abc12345-...",
+    "junction_path": "/clinical/cardiology",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 12847,
+    "processed": 12847,
+    "output_key": "clinical/cardiology/_anonymized/manifest.json"
+  }
+}
+```
+
+### 安全注意事项
+
+| 项目 | 对策 |
+|------|------|
+| 访问控制 | NFSv4.1 + Kerberos (sec=krb5p) |
+| 加密（传输中） | 通过 Kerberos 加密 |
+| 加密（静态） | FSx for ONTAP 卷加密 |
+| 审计留痕 | S3 AP 血缘元数据 + CloudTrail |
+| 数据隔离 | 通过 FlexClone 实现物理隔离 |
+| 合规 | HIPAA、日本《个人信息保护法》 |
+
+### 清理
+
+```bash
+# 研究完成后删除 FlexClone
+# ※ 请先确认 IRB（伦理审查委员会）的批准和数据保留策略，再进行删除
+
+for STUDY in "${STUDIES[@]}"; do
+  echo "Deleting FlexClone: study_${STUDY}"
+done
+
+# 删除堆栈
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### 参考
+
+- [FlexClone Serverless Patterns 指南](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Docs: Process files serverlessly using Lambda](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/tutorial-process-files-with-lambda.html)
+- [HIPAA on AWS](https://aws.amazon.com/compliance/hipaa-compliance/)
+
+---
+
 ## 相关文档
 
 > 部署或运行出现问题时，请参阅通用[部署指南](../../../../docs/en/deployment-guide.md#troubleshooting)。
