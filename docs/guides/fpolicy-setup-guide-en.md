@@ -342,7 +342,7 @@ aws sqs receive-message --queue-url <QUEUE_URL> --max-number-of-messages 5
 
 ### SMB-specific notes
 
-- **AD configuration is required when creating the SVM**: in FSx for ONTAP, the CIFS protocol cannot be added later to an existing NFS-only SVM
+- **AD configuration is required when creating the SVM**: in FSx for ONTAP, CIFS is enabled on an SVM only when the SVM is created, so an existing NFS-only SVM stays NFS-only
 - **OU**: with AWS Managed AD, use `OU=Computers,OU=<domain>,DC=<domain>,DC=local`
 - **SMB port 445**: opened only when the SVM includes the CIFS protocol
 - **Authentication**: authenticate as an AD user (`DOMAIN\username`). SMB authentication is not possible with `fsxadmin`

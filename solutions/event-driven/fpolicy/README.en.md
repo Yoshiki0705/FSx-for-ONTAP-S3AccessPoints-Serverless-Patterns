@@ -341,7 +341,7 @@ This pattern uses the following services:
 
 > [AWS Workshop Module 15: Event-Driven Processing](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/15-event-processing)
 
-The Event-Driven Processing module of the Workshop uses **EventBridge Scheduler + Lambda** to read EDA simulation logs on an S3 AP periodically, detect UVM_FATAL errors, and send SNS alerts. This is an alternative approach, because S3 AP does not support S3 Event Notifications.
+The Event-Driven Processing module of the Workshop uses **EventBridge Scheduler + Lambda** to read EDA simulation logs on an S3 AP periodically, detect UVM_FATAL errors, and send SNS alerts. An S3 AP offers no S3 Event Notifications, so this polling approach takes their place.
 
 This pattern (FPolicy) is a more advanced approach that detects file operations in real time.
 
@@ -351,7 +351,7 @@ This pattern (FPolicy) is a more advanced approach that detects file operations 
 |------|------|------|------|------|
 | **EventBridge Scheduler** (Workshop Module 15) | Minutes to hours | Low | Low (Lambda invocations only) | Batch analysis, daily/hourly reports, PoC |
 | **FPolicy → EventBridge** (this pattern) | Seconds to minutes | High (ECS + FPolicy setup) | Medium (ECS Fargate runs continuously) | Real-time security monitoring, immediate notification, compliance |
-| S3 Event Notifications | — | — | — | ❌ Not supported by S3 AP (cannot be used) |
+| S3 Event Notifications | — | — | — | ❌ Not offered by S3 AP, so out of scope |
 
 ### Recommended staged adoption
 

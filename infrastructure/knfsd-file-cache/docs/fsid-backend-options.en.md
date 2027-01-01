@@ -121,7 +121,7 @@ fsid_mode = "local"
 **Limitations**:
 
 - SQLite handles concurrent writes poorly → choose A or B if several nodes add new exports at the same time
-- If the source FSx for ONTAP is unreachable, fsidd cannot work either (with the source unreachable the cache is pointless anyway, so there is no practical harm)
+- fsidd stops together with the source FSx for ONTAP when the source is unreachable (the cache is pointless in that state anyway, so there is no practical harm)
 - Customizing the SQLite path requires editing `/etc/nfs.conf` (via user_data or a custom AMI)
 
 ---
@@ -159,4 +159,4 @@ Validate Option D (SQLite on FSx for ONTAP) with the following steps:
 - KNFSD source: the `[reexport]` section of `/etc/nfs.conf`
 - kernel fsidd: introduced in Linux 5.16+, available in 7.1.3-knfsd
 - SQLite schema: FSID auto-increment + unique path
-- knfsd-fsidd (Go): supports PostgreSQL (pgx) only; DynamoDB and SQLite are not supported
+- knfsd-fsidd (Go): PostgreSQL (pgx) is the only backend it implements; it has no DynamoDB or SQLite backend

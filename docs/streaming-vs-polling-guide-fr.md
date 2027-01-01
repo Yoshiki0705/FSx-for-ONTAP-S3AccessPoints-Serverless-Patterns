@@ -47,7 +47,7 @@ EventBridge (rate(1 min)) → Stream Producer → Kinesis Data Stream → Stream
 
 #### Gestion des défaillances
 - **Polling** : gestion déclarative des erreurs avec Retry/Catch de Step Functions. Reprise automatique à la prochaine exécution planifiée en cas d'échec
-- **Streaming** : bisect-on-error identifie les enregistrements en échec au sein d'un lot. Les enregistrements impossibles à traiter sont déplacés vers une table dead-letter DynamoDB ; un retraitement manuel ou par lot est nécessaire
+- **Streaming** : bisect-on-error identifie les enregistrements en échec au sein d'un lot. Les enregistrements dont le traitement échoue sont déplacés vers une table dead-letter DynamoDB ; un retraitement manuel ou par lot est nécessaire
 
 #### Scalabilité
 - **Polling** : le parallélisme est contrôlé par MaxConcurrency du Map State. La pagination dans le Map State permet de traiter un grand nombre de fichiers
