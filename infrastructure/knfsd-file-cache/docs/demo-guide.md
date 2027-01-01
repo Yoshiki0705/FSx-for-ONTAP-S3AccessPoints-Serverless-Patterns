@@ -134,6 +134,7 @@ terraform apply    # "yes" で実行
 ```
 
 **出力例**:
+
 ```
 knfsd_private_ips = ["10.0.8.66"]
 nfs_mount_commands = ["sudo mount -t nfs -o vers=4.1 10.0.8.66:/vol1 /mnt/knfsd/vol1"]
@@ -205,6 +206,56 @@ aws ec2 deregister-image --image-id ami-0xxx... --region ap-northeast-1
 
 ---
 
+## オプション: Dual-Path テスト (S3 AP + KNFSD)
+同じ FSx for ONTAP ボリューム上に S3 Access Point がある場合は、双方向のデータフローを確認できます。
+
+```bash
+# 1. S3 AP 経由で書き込む
+echo "dual-path-test-$(date +%s)" > /tmp/s3ap-test.txt
+aws s3 cp /tmp/s3ap-test.txt "s3://arn:aws:s3:ap-northeast-1:$(aws sts get-caller-identity --query Account --output text):accesspoint/YOUR-AP-NAME/dual-path-test.txt"
+# 2. KNFSD の NFS 経由で読む（すぐに見えるはず）
+cat /mnt/knfsd/dual-path-test.txt
+# → 同じ内容が表示される ✅
+# 3. NFS 経由で書き込み、S3 AP 経由で読む
+echo "nfs-write-$(date +%s)" > /mnt/knfsd/nfs-roundtrip.txt
+aws s3 cp "s3://arn:aws:s3:ap-northeast-1:ACCOUNT:accesspoint/YOUR-AP-NAME/nfs-roundtrip.txt" -
+# → 同じ内容が表示される ✅
+```
+
+> S3 AP の作成: `aws fsx create-and-attach-s3-access-point --name my-ap --type ONTAP --ontap-configuration '{"VolumeId":"fsvol-xxx","FileSystemIdentity":{"Type":"UNIX","UnixUser":{"Name":"root"}}}'`
+
+---
+
+## 得られた知見（2026-07-22〜23 の検証から）
+### 重大
+| 発見 | 影響 | 対処 |
+|------|------|------|
+| FSx for ONTAP では **NFSv4.1 が必須** | NFSv3 で書き込むと Stale file handle | `nfs_version = "4.1"` を設定 |
+| **パブリック IP または NAT が必要** | proxy-startup.sh が無言で失敗する | `assign_public_ip = true` |
+| **IAM にパス単位の ARN が必要** | GetParametersByPath が拒否される | `/*` 付きと無しの両方の ARN を含める |
+| **`FSID_MODE=static` は動作しない** | すべての書き込みが失敗する | `local` または `external` を使う |
+
+### 性能
+| 発見 | 数値 |
+|------|------|
+| KNFSD L1 (RAM) キャッシュ | 5.0-9.1 GB/s |
+| KNFSD プロキシ → クライアント (L1 配信) | 422-619 MB/s |
+| 再起動後の FS-Cache L2 (NVMe) | 106 MB/s (ソースの 5.6 倍) |
+| ソース FSx for ONTAP からの NFS 取得 | 18-19 MB/s |
+| 小さいインスタンスでの nconnect=16 | 逆効果 (619 → 184 MB/s) |
+| S3 AP で 50 ファイルを書き込み → NFS で読む | 107 ms (1 ファイルあたり 2.1 ms) |
+| マルチパートアップロード → NFS で読む | MD5 一致、即時に読める |
+
+### 運用
+| 発見 | 内容 |
+|------|------|
+| プロキシ再起動でもクライアントは影響なし | NFSv4.1 の grace period で復旧する |
+| FS-Cache は再起動後も残る | NVMe のデータが保持され、起動後に `CaRdOps` が有効 |
+| FSx for ONTAP 上の SQLite は永続する | 再起動をまたいで FSID が失われない |
+| `CACHEFILESD_DISK_TYPE` | `local-nvme`（ハイフン）にすること。`local_nvme` は不可 |
+
+---
+
 ## コスト目安
 
 | フェーズ | リソース | コスト |
@@ -215,6 +266,7 @@ aws ec2 deregister-image --image-id ami-0xxx... --region ap-northeast-1
 | **合計** | | **< $1 (KNFSD 増分のみ)** |
 
 > **前提条件のコスト**: 上記は既存の FSx for ONTAP 環境 (~$194/月) + VPC が稼働中であることを前提としています。ゼロから検証環境を構築する場合、FSx for ONTAP の最小構成 (128 MBps / 1 TB SSD) で ~$194/月が別途必要です。
+
 | 本番 (月額) | im4gn.16xlarge × 24h × 30d | ~$4,190 |
 
 ---

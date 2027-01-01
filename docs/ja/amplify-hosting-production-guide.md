@@ -14,6 +14,37 @@ FSx for ONTAP ファイルポータルを、ブランチベース CI/CD・カス
 | GitHub リポジトリ | Fork またはクローン（push 権限あり） |
 | FSx for ONTAP S3 AP | AVAILABLE、Internet origin |
 | カスタムドメイン（任意） | Route53 ホストゾーンまたは外部 DNS |
+| Cognito User Pool | Amplify sandbox または手動で作成済み |
+
+---
+
+## デプロイアーキテクチャ
+```
+┌──────────────────────────────────────────────────────────────────┐
+│ Amplify Hosting (ブランチベースの CI/CD)                           │
+│ ┌──────────────────────────┐  ┌──────────────────────────────┐  │
+│ │ main ブランチ             │  │ dev ブランチ                  │  │
+│ │ → 本番環境               │  │ → プレビュー環境              │  │
+│ │ → カスタムドメイン        │  │ → Amplify 生成 URL           │  │
+│ └──────────────────────────┘  └──────────────────────────────┘  │
+└──────────────────────────────────────────────────────────────────┘
+          │                              │
+          ▼                              ▼
+┌──────────────────────────────────────────────────────────────────┐
+│ Amplify Gen2 バックエンド (ブランチごと)                           │
+│ - Cognito User Pool (認証)                                       │
+│ - AppSync API (データ)                                           │
+│ - Lambda: ListFiles, GetPresignedUrl                             │
+│ - DynamoDB: JobExecution                                         │
+└─────────────────────────────┬────────────────────────────────────┘
+                              │
+                              ▼
+┌──────────────────────────────────────────────────────────────────┐
+│ FSx for ONTAP                                                    │
+│ - S3 Access Point (Internet origin)                              │
+│ - ボリューム: /your-data (NFS/SMB/S3 同時アクセス)                 │
+└──────────────────────────────────────────────────────────────────┘
+```
 
 ---
 
@@ -81,6 +112,7 @@ npx ampx pipeline-deploy --branch main --app-id <YOUR_APP_ID>
 | `AMPLIFY_PORTAL_REGION` | `ap-northeast-1` | FSx for ONTAP と同じリージョン |
 | `AMPLIFY_PORTAL_S3AP_ALIAS` | `your-ap-alias-ext-s3alias` | `aws fsx describe-s3-access-point-attachments` |
 | `AMPLIFY_PORTAL_SFN_ARN` | `arn:aws:states:...` | `aws stepfunctions list-state-machines` |
+| `AMPLIFY_PORTAL_SFN_SCOPE` | `arn:aws:states:...:stateMachine:uc*` | SFn 権限の IAM スコープ |
 
 設定場所: Amplify コンソール → アプリ設定 → 環境変数
 
@@ -92,7 +124,9 @@ npx ampx pipeline-deploy --branch main --app-id <YOUR_APP_ID>
 
 1. Amplify コンソール → ドメイン管理 → ドメインを追加
 2. Route53 ホストゾーンを選択
-3. サブドメイン設定: `portal.example.com` → `main`
+3. サブドメイン設定:
+   - `portal.example.com` → `main` ブランチ
+   - `dev-portal.example.com` → `dev` ブランチ
 4. SSL 証明書は自動プロビジョニング
 
 ### 外部 DNS の場合
@@ -126,6 +160,23 @@ externalProviders: {
 },
 ```
 
+### OIDC 連携（Google Workspace 等）
+```typescript
+externalProviders: {
+  oidc: [{
+    name: "GoogleWorkspace",
+    clientId: "xxx.apps.googleusercontent.com",
+    clientSecret: "your-secret", // Secrets Manager の参照を使うこと
+    issuerUrl: "https://accounts.google.com",
+    attributeMapping: {
+      email: { attributeName: "email" },
+    },
+  }],
+  callbackUrls: ["https://portal.example.com/"],
+  logoutUrls: ["https://portal.example.com/"],
+},
+```
+
 ---
 
 ## Step 6: 本番チェックリスト
@@ -139,6 +190,7 @@ externalProviders: {
 | WAF（任意） | CloudFront に AWS WAF アタッチ |
 | モニタリング | Lambda エラーの CloudWatch アラーム |
 | コスト通知 | AWS Budgets でアラート設定 |
+| CORS | S3 AP が自分のドメインからのリクエストを許可していることを確認 |
 
 ---
 
@@ -167,6 +219,17 @@ feat/* → プレビュー環境（PR 作成時に自動デプロイ）
 
 ---
 
+## ロールバック
+デプロイで問題が起きた場合:
+
+```bash
+# Amplify Console → Deployments → 直前に成功したビルドを選択 → Redeploy
+# または CLI から:
+npx ampx pipeline-deploy --branch main --app-id <APP_ID> --commit-id <PREVIOUS_COMMIT>
+```
+
+---
+
 ## トラブルシューティング
 
 | 問題 | 原因 | 解決策 |
@@ -175,6 +238,7 @@ feat/* → プレビュー環境（PR 作成時に自動デプロイ）
 | ListFiles で AccessDenied | S3 AP alias 未設定 or IAM 不足 | `AMPLIFY_PORTAL_S3AP_ALIAS` 環境変数を確認 |
 | Presigned URL エラー | Lambda に S3:GetObject 権限なし | `s3ApResourceArns` に AP ARN + `/object/*` を含めること |
 | Cognito "redirect_mismatch" | コールバック URL 不一致 | auth 設定の `callbackUrls` を更新 |
+| 初回ロードが遅い | Lambda のコールドスタート | 正常（初回リクエストで約 2 秒）。企業利用では Provisioned Concurrency を検討 |
 
 ---
 

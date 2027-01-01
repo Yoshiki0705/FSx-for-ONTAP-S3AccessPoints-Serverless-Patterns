@@ -223,6 +223,7 @@ VPC、サブネット、Security Group に加え、追加コンピュート（EC
 ### DemoMode — FSx for ONTAP なしでの動作確認
 
 多くのパターンは `DemoMode=true` をサポートしており、S3 AP エイリアスの代わりに通常の S3 バケット名を受け付け、ONTAP API 呼び出しをスキップします。用途は次の 3 つです。
+
 - FSx for ONTAP なしでの機能検証
 - パートナーデモンストレーション
 - CI/CD パイプラインテスト
@@ -282,6 +283,7 @@ sam deploy --guided
 ```
 
 初回の `--guided` デプロイ後、以降の更新は次の 1 行で完了します。
+
 ```bash
 sam build && sam deploy
 ```
@@ -505,6 +507,7 @@ aws cloudformation list-stacks --stack-status-filter DELETE_FAILED \
 ### マルチスタックデプロイのクリーンアップ順序
 
 スタックはデプロイの逆順に削除します。
+
 1. アプリケーションスタック（UC パターン、FPolicy コンシューマ）
 2. FPolicy Event-Driven スタック（デプロイ済みの場合）
 3. VPC Endpoints を所有するスタック（最後 — 他のスタックが依存）
@@ -611,6 +614,7 @@ aws fsx create-and-attach-s3-access-point ...
 | `Access Denied` (S3 AP 操作) | Layer 1（IAM ポリシー、ARN 形式、AP ポリシーの明示的な `Deny`）または Layer 2（AP に固定した ID のファイル権限） | まず `HeadBucket` を投げる。成功してデータ操作が失敗するなら Layer 2。同一アカウントでは IAM ポリシーと AP ポリシーは**結合**して評価されるため、AP ポリシーが無いことは原因にならない（[認可モデル](../s3ap-authorization-model.md)） |
 | `Secret not found` | シークレット名のタイポまたはリージョン間違い | `aws secretsmanager describe-secret --secret-id <NAME>` で確認 |
 | `ONTAP S3 server exists on SVM` | ONTAP ネイティブ S3 が FSx for ONTAP S3 AP と競合 | 別の SVM を使用するか、ONTAP S3 サーバーを削除（既知の制約事項を参照） |
+| `Template size exceeds 51200 bytes` | テンプレートが `--template-body` には大きすぎる | `sam deploy`（S3 へのアップロードを内部で行う）を使うか、先にテンプレートを S3 へアップロードする |
 | `Bedrock InvokeModel AccessDenied` | リージョンでモデルアクセスが有効化されていない | Bedrock コンソールでモデルアクセスを有効化; クロスリージョン推論プロファイル ID を使用 |
 | WINDOWS S3 AP のデータ操作が **503 ServiceUnavailable**（`HeadBucket` も失敗） | `WindowsUser.Name` に AD ドメインプレフィクスが含まれている | AD ドメインプレフィクスを削除 — `"DOMAIN\\Admin"` ではなく `"Admin"` を使用。実測では `AccessDenied` ではなく 503 で、`HeadBucket` も失敗する（AD DC 到達不能との判別点）|
 | S3 AP 作成失敗（WINDOWS タイプ） | SVM が AD ドメインに未参加 | 先に SVM を AD に参加: `./scripts/demo-ad-join-svm.sh` |
@@ -717,6 +721,92 @@ aws cloudformation execute-change-set \
   --stack-name fsxn-s3ap-legal-compliance \
   --change-set-name update-XXXXXXXX
 ```
+
+---
+
+## Amplify Gen2 ファイルポータル
+Amplify Gen2 ファイルポータルは、上記の SAM/CloudFormation パターンスタックとは別にデプロイします。同じ FSx for ONTAP S3 Access Points に対して、ファイル閲覧・AI 処理・ワークフロー管理をブラウザ UI から行えます。
+
+### デプロイされるもの
+| リソース | 用途 |
+|----------|------|
+| Cognito User Pool + Identity Pool | 認証 + S3 API の認証情報 |
+| AppSync GraphQL API | フロントエンドとバックエンドの通信 |
+| Lambda x28（インライン、Python 3.13 ARM64） | ファイル一覧、Presigned URL、AI サービス |
+| DynamoDB テーブル | ジョブ実行履歴 |
+
+### デプロイ手順
+```bash
+cd solutions/amplify-portal
+make install
+cp amplify/portal-config.example.ts amplify/portal-config.ts
+# portal-config.ts を編集: region と s3ApAlias（自分の S3 AP のもの）を設定
+# Upload タブも、生成される amplify_outputs.json から同じ alias を読む
+make sandbox       # 初回 ~10-15 分、コードのみの変更 ~7 秒、インフラ変更 ~3 分
+make dev           # ローカル開発サーバーを起動 → http://localhost:5173
+```
+
+### パラメータ値の調べ方
+```bash
+# S3 AP Alias
+aws fsx describe-s3-access-point-attachments \
+  --query "S3AccessPointAttachments[?Lifecycle=='AVAILABLE'].S3AccessPoint.Alias" \
+  --region ap-northeast-1 --output text
+# Step Functions ARN（UC パターンをデプロイ済みの場合）
+aws stepfunctions list-state-machines --region ap-northeast-1 \
+  --query "stateMachines[*].[name,stateMachineArn]" --output table
+```
+
+### デプロイ所要時間（2026-07-20 検証）
+| 手順 | 所要時間 | 備考 |
+|------|---------|------|
+| `npm install` | ~1 分 | 初回のみ（lockfile キャッシュ済み） |
+| `make sandbox`（初回） | 4-5 分 | CDK bootstrap + スタック全体の作成 |
+| `make sandbox`（差分） | 20-40 秒 | 変更したリソースだけを再デプロイ |
+| `make sandbox-delete` | ~2 分 | リソースを全削除 |
+
+### テストユーザーの作成（CLI）
+sandbox のデプロイ後、メール検証なしでテストユーザーを作成します。
+
+```bash
+USER_POOL_ID=$(jq -r '.auth.user_pool_id' amplify_outputs.json)
+aws cognito-idp admin-create-user \
+  --user-pool-id $USER_POOL_ID \
+  --username demo@example.com \
+  --user-attributes Name=email,Value=demo@example.com Name=email_verified,Value=true \
+  --temporary-password 'Demo1234!' \
+  --region ap-northeast-1
+aws cognito-idp admin-set-user-password \
+  --user-pool-id $USER_POOL_ID \
+  --username demo@example.com \
+  --password 'Demo1234!' \
+  --permanent \
+  --region ap-northeast-1
+```
+
+### ポータルのタブ（6 つ）
+| タブ | 機能 |
+|-----|------|
+| Files | ファイル閲覧、画像プレビュー、共有リンク生成、AI Q&A |
+| Upload | Storage Browser — ドラッグ＆ドロップのアップロード、削除、コピー（S3 AP 直接） |
+| Process | UC パターンを選択 → Step Functions ワークフローを起動 |
+| Results | 実行状況のリアルタイム表示 + 出力の表示 |
+| History | 過去のジョブ一覧（DynamoDB、ユーザー単位） |
+| Analytics | Glue Data Catalog に対する Athena SQL クエリ |
+
+### クリーンアップ
+```bash
+cd solutions/amplify-portal
+make sandbox-delete   # Cognito、AppSync、Lambda、DynamoDB を削除
+make sfn-test-delete  # テスト用ステートマシンを作成した場合
+```
+
+> **コストに関する補足**: sandbox のリソースは明示的に削除するまで残ります。定期的に発生するコストはありません（すべてサーバーレス/オンデマンド）が、スタックが有効な間は Cognito User Pool と AppSync API が存在し続けます。テスト後は必ず `make sandbox-delete` を実行してください。
+
+### 詳細ドキュメント
+- [ポータルのタブガイド（スクリーンショット付き）](../../solutions/amplify-portal/docs/portal-tabs-guide.md)
+- [ポータル README](../../solutions/amplify-portal/README.md)
+- [Amplify Hosting 本番ガイド](amplify-hosting-production-guide.md)
 
 ---
 
