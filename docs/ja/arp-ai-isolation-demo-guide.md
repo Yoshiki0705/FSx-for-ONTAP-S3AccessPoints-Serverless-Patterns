@@ -258,4 +258,5 @@ PROTECTED_ACCOUNTS_EXTRA="svc-backup,svc-ml-pipeline,app-service"
 - [ONTAP Anti-Ransomware REST API](https://docs.netapp.com/us-en/ontap-restapi/)
 - [FSx-for-ONTAP-Observability-integrations（移植元の実装）](https://github.com/Yoshiki0705/FSx-for-ONTAP-Observability-integrations)
 - [DII Storage Workload Security のリファレンス](https://docs.netapp.com/us-en/cloudinsights/cs_restrict_user_access.html)
+- [EMS を読みに行く Lambda による ARP/AI の検知の通知（Adoption Playbook）](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/observability/notes/arp-detection-can-be-polled-from-any-subnet.md) — 実際の検知の通知、AWS Ops Agent の調査、誤検知の判定とボリュームの削除の実測
 - [English version](../en/arp-ai-isolation-demo-guide.md)

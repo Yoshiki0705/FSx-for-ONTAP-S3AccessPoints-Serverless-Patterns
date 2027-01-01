@@ -269,4 +269,5 @@ Snapshot creation includes a 15-minute cooldown to prevent snapshot storms durin
 - [ONTAP Anti-Ransomware REST API](https://docs.netapp.com/us-en/ontap-restapi/)
 - [FSx-for-ONTAP-Observability-integrations (source implementation)](https://github.com/Yoshiki0705/FSx-for-ONTAP-Observability-integrations)
 - [DII Storage Workload Security reference](https://docs.netapp.com/us-en/cloudinsights/cs_restrict_user_access.html)
+- [ARP/AI detection notice by a Lambda function that reads EMS (Adoption Playbook, Japanese)](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/main/docs/ja/domains/observability/notes/arp-detection-can-be-polled-from-any-subnet.md) — measured notification of a real detection, the AWS Ops Agent investigation, and the false-positive and volume-deletion steps
 - [日本語版](../ja/arp-ai-isolation-demo-guide.md)
