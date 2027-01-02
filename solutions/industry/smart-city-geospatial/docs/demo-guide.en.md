@@ -1,33 +1,94 @@
-# UC17 Demo Script (30-minute slot)
+# Smart City — Geospatial Data Analysis Pipeline Demo Guide
 
 🌐 **Language / 言語**: [日本語](demo-guide.md) | English | [한국어](demo-guide.ko.md) | [简体中文](demo-guide.zh-CN.md) | [繁體中文](demo-guide.zh-TW.md) | [Français](demo-guide.fr.md) | [Deutsch](demo-guide.de.md) | [Español](demo-guide.es.md)
 
-> Note: This translation is produced by Amazon Bedrock Claude. Contributions to improve translation quality are welcome.
+## Executive Summary
 
-## Prerequisites
+GIS data use is growing in urban planning, disaster response and infrastructure maintenance by local governments, but analysis centered on specialist software such as ArcGIS / QGIS has been hard to automate. This demo uses FSx for ONTAP S3 AP + serverless to automate CRS normalization, land use classification, disaster risk assessment and urban planning report generation with Bedrock. Analysts can keep using the GIS data on the file server as it is, and still get advanced geospatial analysis with AI.
 
-- AWS account, ap-northeast-1
-- FSx for ONTAP + S3 Access Point
-- Bedrock Nova Lite v1:0 model enabled
+## Target Audience & Persona
 
-## Timeline
+| Item | Details |
+|------|------|
+| **Use case ID** | UC17 |
+| **Industry** | Smart city / local government |
+| **Main persona** | Municipal urban planner / smart city promotion office |
+| **Role** | Urban planning, disaster risk assessment, infrastructure renewal planning |
+| **Challenge** | GIS analysis is highly specialized, and writing urban planning reports takes time |
+| **Expected outcome** | Automatic risk assessment with AI and report generation with Bedrock speed up data-driven urban planning |
+| **Technical level** | Basic operation of GIS tools (such as QGIS), beginner level in cloud |
 
-### 0:00 - 0:05 Intro (5 min)
+## Demo Scenario
 
-- Municipal challenges: increasing use of GIS data for urban planning, disaster response, infrastructure maintenance
-- Traditional challenges: GIS analysis centered on specialized software like ArcGIS / QGIS
-- Proposal: automation with FSx for ONTAP S3 AP + serverless
+```mermaid
+graph LR
+    A[Aerial photos/GIS data] --> B[FSx for ONTAP S3 AP]
+    B --> C[Step Functions workflow]
+    C --> D[Preprocessing<br/>CRS normalization]
+    D --> E[Land Use<br/>land use classification]
+    E --> F[Infrastructure<br/>infrastructure assessment]
+    F --> G[Risk Map<br/>disaster risk calculation]
+    G --> H[Report Generation<br/>Bedrock]
+    H --> I[S3 output bucket]
+    E --> J[DynamoDB<br/>landuse-history]
+    G --> K[SNS notification]
+```
 
-### 0:05 - 0:10 Architecture (5 min)
+**Workflow overview**:
 
-- Importance of CRS normalization (mixed data sources)
-- Urban planning report generation with Bedrock
-- Risk model calculation formulas (flood, earthquake, landslide)
+1. Place aerial photos (GeoTIFF) on the FSx for ONTAP volume (accessed through the S3 AP)
+2. Unify mixed data sources by normalizing the CRS (coordinate reference system)
+3. Land use classification (residential, commercial, farmland, forest and so on)
+4. Infrastructure condition assessment
+5. Calculate disaster risk scores for floods, earthquakes and landslides
+6. Generate an urban planning report (Markdown) automatically with Bedrock (Nova Lite)
+7. Store the land use history in DynamoDB as a time series
 
-### 0:10 - 0:15 Deployment (5 min)
+## Step-by-Step Deployment and Validation
+
+### Step 1: Check the prerequisites
+
+Confirm that the following environment is in place:
+
+- AWS account, ap-northeast-1 Region
+- FSx for ONTAP + S3 Access Point already configured
+- Enable the Bedrock Nova Lite v1:0 model (enable model access in the Bedrock console)
+- AWS CLI v2 installed
+- Appropriate IAM permissions (CloudFormation, Step Functions, S3, Lambda, Bedrock)
 
 ```bash
-# Prerequisite: AWS SAM CLI. `sam build` packages the code and the shared layer automatically.
+# Check the AWS CLI
+aws --version
+aws sts get-caller-identity
+
+# Check the Bedrock model access
+aws bedrock list-foundation-models \
+  --query "modelSummaries[?modelId=='amazon.nova-lite-v1:0'].modelId" \
+  --output text
+
+# Check connectivity to the S3 Access Point
+aws s3 ls s3://<your-ap-ext-s3alias>/ --max-items 5
+```
+
+### Step 2: Clone the repository and change directory
+
+```bash
+git clone https://github.com/Yoshiki0705/FSx-for-ONTAP-S3AccessPoints-Serverless-Patterns.git fsxn-s3ap-serverless-patterns
+cd fsxn-s3ap-serverless-patterns/solutions/industry/smart-city-geospatial
+```
+
+### Step 3: Place the sample data for testing
+
+```bash
+# Upload a sample aerial photo (a part of Sendai City)
+aws s3 cp sendai_district.tif \
+  s3://<s3-ap-arn>/gis/2026/05/sendai.tif
+```
+
+### Step 4: SAM build and deploy
+
+```bash
+# Prerequisite: AWS SAM CLI is required. sam build packages the code and the shared layer automatically.
 sam build
 
 sam deploy \
@@ -42,60 +103,107 @@ sam deploy \
   --resolve-s3
 ```
 
-### 0:15 - 0:22 Execution (7 min)
+Deployment takes about 5 minutes. Confirm in the CloudFormation console that the stack status becomes `CREATE_COMPLETE`.
+
+### Step 5: Run the workflow manually
 
 ```bash
-# Upload sample aerial photo (Sendai city district)
-aws s3 cp sendai_district.tif \
-  s3://<s3-ap-arn>/gis/2026/05/sendai.tif
-
-# Execute Step Functions
+# Run Step Functions
 aws stepfunctions start-execution \
   --state-machine-arn <uc17-StateMachineArn> \
   --input '{}'
 ```
 
-Verify results:
-- `s3://<out>/preprocessed/gis/2026/05/sendai.tif.metadata.json` (CRS information)
-- `s3://<out>/landuse/gis/2026/05/sendai.tif.json` (land use distribution)
-- `s3://<out>/risk-maps/gis/2026/05/sendai.tif.json` (disaster risk scores)
-- `s3://<out>/reports/2026/05/10/gis/2026/05/sendai.tif.md` (Bedrock-generated report)
+- Check the Step Functions graph in the AWS console (Preprocessing → LandUse → Infrastructure → RiskMap → ReportGeneration)
+- Check the time to SUCCEEDED (usually 3-5 minutes, including Bedrock report generation)
 
-### 0:22 - 0:27 Risk Map Explanation (5 min)
+### Step 6: Check the output
 
-- Check time-series changes in DynamoDB `landuse-history` table
-- Display Bedrock-generated report markdown
-- Visualize flood, earthquake, and landslide risk scores
+```bash
+# CRS normalization metadata
+aws s3 ls s3://<output-bucket>/preprocessed/
 
-### 0:27 - 0:30 Wrap-up (3 min)
+# Land use classification result
+aws s3 ls s3://<output-bucket>/landuse/
 
-- Potential integration with Amazon Location Service
-- Point cloud processing for production use (LAS Layer deployment)
-- Next steps: MapServer integration, citizen-facing portal
+# Disaster risk map
+aws s3 ls s3://<output-bucket>/risk-maps/
 
-## FAQ
+# Report generated by Bedrock
+aws s3 ls s3://<output-bucket>/reports/
+```
 
-**Q. Is CRS conversion actually performed?**  
-A. Only when rasterio / pyproj Layer is deployed. Fallback with `PYPROJ_AVAILABLE` check.
+Output structure:
+- `preprocessed/gis/2026/05/sendai.tif.metadata.json` (CRS information)
+- `landuse/gis/2026/05/sendai.tif.json` (land use distribution)
+- `risk-maps/gis/2026/05/sendai.tif.json` (disaster risk scores)
+- `reports/2026/05/10/gis/2026/05/sendai.tif.md` (report generated by Bedrock)
 
-**Q. What are the criteria for selecting a Bedrock model?**  
-A. Nova Lite offers good cost/accuracy balance. Claude Sonnet recommended for long documents.
-A. Nova Lite is cost-efficient for Japanese report generation. Claude 3 Haiku is an alternative when accuracy is prioritized.
+Additional checks:
+- Check the time-series change in the DynamoDB `landuse-history` table
+- Display the Markdown of the report generated by Bedrock
+- Visualize the flood, earthquake and landslide risk scores (CRITICAL/HIGH/MEDIUM/LOW)
+
+## Validation Checklist
+
+| # | Item | Expected result | How to check |
+|---|----------|----------|----------|
+| 1 | CloudFormation stack creation | `CREATE_COMPLETE` | AWS console |
+| 2 | Step Functions execution | `SUCCEEDED` | Execution history |
+| 3 | CRS normalization | metadata.json under `preprocessed/` | S3 bucket |
+| 4 | Land use classification | JSON under `landuse/` | S3 bucket |
+| 5 | Risk map generation | JSON (with scores) under `risk-maps/` | S3 bucket |
+| 6 | Bedrock report | .md file under `reports/` | S3 bucket |
+| 7 | Land use history | A record is added to DynamoDB | DynamoDB console |
+| 8 | Risk alert notification | SNS email received (for CRITICAL/HIGH) | Check the email |
+
+## Frequently Asked Questions
+
+**Q. Is the CRS conversion actually performed?**
+A. Only when the rasterio / pyproj Layer is deployed. It falls back through the `PYPROJ_AVAILABLE` check.
+
+**Q. What are the criteria for choosing a Bedrock model?**
+A. Nova Lite balances cost and accuracy well. For longer text, Claude Sonnet is recommended.
+A. Nova Lite is cost-efficient for generating Japanese reports. Claude 3 Haiku is the alternative when accuracy comes first.
+
+**Q. How does it work with Amazon Location Service?**
+A. Integration with the Geofence / Tracker of Location Service is planned for the future, to analyze location information in real time.
+
+**Q. Can point cloud data (LAS) be processed?**
+A. Yes, if you deploy a LAS Layer for full operation. The current prototype supports only GeoTIFF.
+
+**Q. What is the formula for the risk score?**
+A. A composite score of flood (distance to rivers, elevation), earthquake (distance to active faults, ground type) and landslide (slope angle, rainfall).
+
+## Troubleshooting
+
+| Symptom | Cause | Resolution |
+|------|------|--------|
+| Bedrock returns `AccessDeniedException` | Model access is not enabled | Enable model access for `amazon.nova-lite-v1:0` in the Bedrock console |
+| CRS normalization is skipped | The rasterio / pyproj Lambda Layer is not deployed | It runs in the fallback mode with `PYPROJ_AVAILABLE=false` (the CRS is kept as is) |
+| `AccessDenied` from the S3 AP | Wrong ARN format in the IAM policy | Use the format `arn:aws:s3:{region}:{account}:accesspoint/{name}/object/*` |
+| The Bedrock report is empty | Not enough input tokens | Check that the landuse / risk-maps outputs were generated correctly |
+| No history record in DynamoDB | The LandUse Lambda failed | Check the Lambda execution log in CloudWatch Logs |
+| Step Functions times out | Bedrock responds slowly | Set the Lambda timeout to 300 seconds or more |
+| `ROLLBACK_COMPLETE` at deployment | Wrong Bedrock model ID | Specify `BedrockModelId=amazon.nova-lite-v1:0` exactly |
+
+> If a deployment or a run misbehaves, see the shared [deployment guide](../../../../docs/en/deployment-guide.md#troubleshooting).
+> It lists the common deployment errors plus the symptom of "runs that succeed but produce empty results", organized by symptom.
 
 ---
 
-## About Output Destination: Selectable with OutputDestination (Pattern B)
+## About the Output Destination: selectable with OutputDestination (Pattern B)
 
 UC17 smart-city-geospatial supports the `OutputDestination` parameter as of the 2026-05-11 update
 (see `docs/output-destination-patterns.md`).
 
-**Target workloads**: CRS normalization metadata / land use classification / infrastructure assessment / risk maps / Bedrock-generated reports
+**Target workloads**: CRS normalization metadata / land use classification / infrastructure assessment / risk map / Bedrock-generated report
 
 **Two modes**:
 
-### STANDARD_S3 (default, traditional behavior)
-Creates a new S3 bucket (`${AWS::StackName}-output-${AWS::AccountId}`) and
-writes AI outputs there. Only the Discovery Lambda manifest is written to the S3 Access Point
+### STANDARD_S3 (default, as before)
+Creates a new S3 bucket (`${AWS::StackName}-output-${AWS::AccountId}`)
+and writes the AI outputs there. Only the manifest of the Discovery Lambda is written to the S3 Access Point
 (as before).
 
 ```bash
@@ -107,9 +215,10 @@ sam deploy \
 ```
 
 ### FSXN_S3AP ("no data movement" pattern)
-Writes CRS normalization metadata, land use classification results, infrastructure assessments, risk maps, and Bedrock-generated
-urban planning reports (Markdown) back to the **same FSx for ONTAP volume** as the original GIS data via FSx for ONTAP S3 Access Point.
-Urban planning staff can directly reference AI outputs within the existing SMB/NFS directory structure.
+Writes the CRS normalization metadata, land use classification results, infrastructure assessment, risk map and the urban planning
+report (Markdown) generated by Bedrock back through the FSx for ONTAP S3 Access Point to the
+**same FSx for ONTAP volume** as the original GIS data.
+Urban planners can refer to the AI outputs directly in their existing SMB/NFS directory structure.
 No standard S3 bucket is created.
 
 ```bash
@@ -124,71 +233,88 @@ sam deploy \
 
 **Notes**:
 
-- Strongly recommend specifying `S3AccessPointName` (IAM permissions for both Alias and ARN formats)
-- Object size limit is 50 GB (AWS specification). A single PutObject is capped at 5 GB, so multipart upload is required above 5 GB
-- ChangeDetection Lambda uses DynamoDB only, so not affected by `OutputDestination`
-- Bedrock reports are written as Markdown (`text/markdown; charset=utf-8`), directly viewable
-  in text editors on SMB/NFS clients
-- For AWS specification constraints, see
-  [the "AWS Specification Constraints and Workarounds" section in the project README](../README.en.md#key-s3-access-point-constraints)
+- Specifying `S3AccessPointName` is strongly recommended (IAM allows both the Alias form and the ARN form)
+- The object size limit is 50 GB (AWS specification). A single PutObject goes up to 5 GB, so anything over 5 GB needs a multipart upload
+- The ChangeDetection Lambda uses only DynamoDB, so `OutputDestination` does not affect it
+- The Bedrock report is written as Markdown (`text/markdown; charset=utf-8`), so it can be read directly in the text editor of an SMB/NFS
+  client
+- For the constraints that come from the AWS specification, see
+  [the project README](../README.en.md)
   and [`docs/output-destination-patterns.md`](../../../../docs/output-destination-patterns.md)
+
+---
+
+## Cleanup
+
+After the demo, delete the resources with the following steps:
+
+```bash
+# Delete the CloudFormation stack
+aws cloudformation delete-stack \
+  --stack-name fsxn-uc17-demo \
+  --region ap-northeast-1
+
+# Wait for the deletion to finish
+aws cloudformation wait stack-delete-complete \
+  --stack-name fsxn-uc17-demo \
+  --region ap-northeast-1
+
+# Delete the S3 output bucket manually (if the bucket is not empty)
+aws s3 rb s3://fsxn-uc17-demo-output-<account-id> --force
+```
+
+> **Note**: Releasing the ENIs of a VPC Lambda can take 15-30 minutes (an AWS specification). If the stack ends up in `DELETE_FAILED`, retry after a few minutes.
 
 ---
 
 ## Verified UI/UX Screenshots
 
-Following the same policy as Phase 7 UC15/16/17 and UC6/11/14 demos, targeting **UI/UX screens that
-end users actually see in daily operations**. Technical views (Step Functions graph, CloudFormation
-stack events, etc.) are consolidated in `docs/verification-results-*.md`.
+Following the same policy as the Phase 7 UC15/16/17 and UC6/11/14 demos, the target is **the UI/UX screens that end users
+actually see in daily work**. Technical views (the Step Functions graph, CloudFormation
+stack events and so on) are collected in `docs/verification-results-*.md`.
 
-### Verification Status for This Use Case
+### Verification Status of This Use Case
 
-- ✅ **E2E Verification**: SUCCEEDED (Phase 7 Extended Round, commit b77fc3b)
-- 📸 **UI/UX Capture**: ✅ Complete (Phase 8 Theme D, commit d7ebabd)
+- ✅ **E2E verification**: SUCCEEDED (Phase 7 Extended Round, commit b77fc3b)
+- 📸 **UI/UX capture**: ✅ done (Phase 8 Theme D, commit d7ebabd)
 
-### Existing Screenshots (Phase 7 verification)
+### Existing Screenshots (from the Phase 7 verification)
 
-![Step Functions Graph view (SUCCEEDED)](../../../../docs/screenshots/masked/uc17-demo/step-functions-graph-succeeded.png)
+![Step Functions Graph view（SUCCEEDED）](../../../../docs/screenshots/masked/uc17-demo/step-functions-graph-succeeded.png)
 
 ![S3 output bucket](../../../../docs/screenshots/masked/uc17-demo/s3-output-bucket.png)
 
 ![DynamoDB landuse_history table](../../../../docs/screenshots/masked/uc17-demo/dynamodb-landuse-history-table.png)
+
 ### UI/UX Target Screens for Re-verification (Recommended Capture List)
 
 - S3 output bucket (tiles/, land-use/, change-detection/, risk-maps/, reports/)
-- Bedrock-generated urban planning report (Markdown preview)
+- Urban planning report generated by Bedrock (Markdown preview)
 - DynamoDB landuse_history table (land use classification history)
-- Risk map JSON preview (CRITICAL/HIGH/MEDIUM/LOW classification)
-- AI outputs on FSx for ONTAP volume (FSXN_S3AP mode — Markdown reports viewable via SMB/NFS)
+- JSON preview of the risk map (CRITICAL/HIGH/MEDIUM/LOW classification)
+- AI outputs on the FSx for ONTAP volume (in FSXN_S3AP mode — a Markdown report readable over SMB/NFS)
 
 ### Capture Guide
 
 1. **Preparation**:
-   - Verify prerequisites with `bash scripts/verify_phase7_prerequisites.sh` (check for shared VPC/S3 AP)
-   - Package Lambda with `UC=smart-city-geospatial bash scripts/package_generic_uc.sh`
+   - Check the prerequisites with `bash scripts/verify_phase7_prerequisites.sh` (whether the shared VPC/S3 AP exist)
+   - Package the Lambda with `UC=smart-city-geospatial bash scripts/package_generic_uc.sh`
    - Deploy with `bash scripts/deploy_generic_ucs.sh UC17`
 
-2. **Sample Data Placement**:
-   - Upload sample GeoTIFF to `gis/` prefix via S3 AP Alias
-   - Start Step Functions `fsxn-smart-city-geospatial-demo-workflow` (input `{}`)
+2. **Place the sample data**:
+   - Upload a sample GeoTIFF under the `gis/` prefix through the S3 AP Alias
+   - Start the Step Functions `fsxn-smart-city-geospatial-demo-workflow` (input `{}`)
 
-3. **Capture** (close CloudShell/terminal, mask username in browser top-right):
-   - Overview of S3 output bucket `fsxn-smart-city-geospatial-demo-output-<account>`
-   - Browser preview of Bedrock report Markdown
-   - Item list in DynamoDB landuse_history table
-   - Risk map JSON structure verification
+3. **Capture** (close CloudShell and the terminal, and black out the user name at the top right of the browser):
+   - Overview of the S3 output bucket `fsxn-smart-city-geospatial-demo-output-<account>`
+   - Browser preview of the Bedrock report Markdown
+   - Item list of the DynamoDB landuse_history table
+   - Check the structure of the risk map JSON
 
 4. **Masking**:
-   - Auto-mask with `python3 scripts/mask_uc_demos.py smart-city-geospatial-demo`
-   - Apply additional masking as needed per `docs/screenshots/MASK_GUIDE.md`
+   - Mask automatically with `python3 scripts/mask_uc_demos.py smart-city-geospatial-demo`
+   - Add masks as needed by following `docs/screenshots/MASK_GUIDE.md`
 
 5. **Cleanup**:
    - Delete with `bash scripts/cleanup_generic_ucs.sh UC17`
-   - VPC Lambda ENI release takes 15-30 min (AWS specification)
-
----
-
-## Related Documentation
-
-> If a deployment or a run misbehaves, see the shared [deployment guide](../../../../docs/en/deployment-guide.md#troubleshooting).
-> It lists the common deployment errors plus the "runs that succeed while producing nothing" symptoms by signature.
+   - Releasing the VPC Lambda ENIs takes 15-30 minutes (an AWS specification)

@@ -1,33 +1,89 @@
-# UC15 Demoskript (30-Minuten-Slot)
+# Verteidigung und Raumfahrt — Analyse-Pipeline für Satellitenbilder Demo Guide
 
 🌐 **Language / 言語**: [日本語](demo-guide.md) | [English](demo-guide.en.md) | [한국어](demo-guide.ko.md) | [简体中文](demo-guide.zh-CN.md) | [繁體中文](demo-guide.zh-TW.md) | [Français](demo-guide.fr.md) | Deutsch | [Español](demo-guide.es.md)
 
-> Hinweis: Diese Übersetzung wurde von Amazon Bedrock Claude erstellt. Beiträge zur Verbesserung der Übersetzungsqualität sind willkommen.
+## Executive Summary
 
-## Voraussetzungen
+Die Menge an Satellitenbilddaten (Sentinel, Landsat, kommerzielles SAR) wächst, und die kopierbasierten Workflows klassischer NAS-Systeme machen Zeit und Kosten zum Problem. Diese Demo zeigt eine Zero-Copy-Architektur auf Basis eines FSx-for-ONTAP-S3-Access-Points sowie eine Step-Functions-Pipeline, die Kachelung von Satellitenbildern, Objekterkennung, Änderungserkennung und Geo Enrichment automatisiert. Durch die Anbindung an NTFS-ACLs bleibt die Sicherheit erhalten, während die Verarbeitung serverlos erfolgt.
 
-- AWS-Konto, ap-northeast-1
-- FSx for ONTAP + S3 Access Point
+## Target Audience & Persona
+
+| Punkt | Details |
+|------|------|
+| **Anwendungsfall-ID** | UC15 |
+| **Branche** | Verteidigung und Raumfahrt |
+| **Haupt-Persona** | Bildaufklärungsanalyst des Verteidigungsministeriums / Verantwortliche für die Weltraumlageüberwachung |
+| **Rolle** | Satellitenbilder beschaffen und analysieren, Berichte zur Änderungserkennung erstellen |
+| **Herausforderung** | Große Mengen an Satellitenbildern werden manuell verarbeitet, was Aktualität und Vollständigkeit begrenzt |
+| **Erwartetes Ergebnis** | Automatische Objekt- und Änderungserkennung mit KI/ML verkürzt den Analysezyklus von Stunden auf Minuten |
+| **Technisches Niveau** | Versiert im Umgang mit GIS-Werkzeugen, Grundkenntnisse in Cloud-Infrastruktur |
+
+## Demo Scenario
+
+```mermaid
+graph LR
+    A[Satellitenbilder beschaffen] --> B[FSx for ONTAP S3 AP]
+    B --> C[Step-Functions-Workflow]
+    C --> D[Discovery]
+    D --> E[Tiling]
+    E --> F[Object Detection<br/>Rekognition/SageMaker]
+    F --> G[Change Detection]
+    G --> H[Geo Enrichment]
+    H --> I[Alert Generation]
+    I --> J[SNS-Benachrichtigung]
+    F --> K[S3-Ausgabe-Bucket]
+    G --> L[DynamoDB-Änderungshistorie]
+```
+
+**Workflow-Überblick**:
+
+1. Satellitenbilder (GeoTIFF) auf dem FSx-for-ONTAP-Volume ablegen (über den S3 AP erreichbar)
+2. Step Functions erkennt und kachelt die Bilder automatisch
+3. Je nach Bildgröße Objekte mit Rekognition (< 5MB) oder SageMaker (≥ 5MB) erkennen
+4. Mit früheren Bildern über eine geohash-basierte Änderungserkennung vergleichen
+5. Angereicherte Erkennungsergebnisse mit Koordinateninformationen erzeugen
+6. Bei Anomalien eine Warnung über SNS senden
+
+## Schritt-für-Schritt-Bereitstellung und -Prüfung
+
+### Step 1: Voraussetzungen prüfen
+
+Stellen Sie sicher, dass die folgende Umgebung vorhanden ist:
+
+- AWS-Konto, Region ap-northeast-1
+- FSx for ONTAP + S3 Access Point bereits konfiguriert
 - `defense-satellite/template-deploy.yaml` bereits bereitgestellt (`EnableSageMaker=false`)
-
-## Zeitplan
-
-### 0:00 - 0:05 Einführung (5 Minuten)
-
-- Anwendungsfall-Hintergrund: Zunahme von Satellitenbilddaten (Sentinel, Landsat, kommerzielles SAR)
-- Herausforderungen bei herkömmlichen NAS: Zeit- und kostenintensive kopierbasierte Workflows
-- Vorteile von FSx for ONTAP S3 AP: Zero-Copy, NTFS ACL-Integration, serverlose Verarbeitung
-
-### 0:05 - 0:10 Architekturerklärung (5 Minuten)
-
-- Vorstellung des Step Functions-Workflows anhand eines Mermaid-Diagramms
-- Umschaltlogik zwischen Rekognition / SageMaker basierend auf Bildgröße
-- Mechanismus der Änderungserkennung mittels Geohash
-
-### 0:10 - 0:15 Live-Bereitstellung (5 Minuten)
+- AWS CLI v2 installiert
+- Geeignete IAM-Berechtigungen (CloudFormation, Step Functions, S3, Lambda, Rekognition)
 
 ```bash
-# 前提: AWS SAM CLI が必要です。sam build がコードと共有レイヤーを自動でパッケージングします。
+# AWS CLI prüfen
+aws --version
+aws sts get-caller-identity
+
+# Konnektivität zum S3 Access Point prüfen
+aws s3 ls s3://<your-ap-ext-s3alias>/ --max-items 5
+```
+
+### Step 2: Repository klonen und Verzeichnis wechseln
+
+```bash
+git clone https://github.com/Yoshiki0705/FSx-for-ONTAP-S3AccessPoints-Serverless-Patterns.git fsxn-s3ap-serverless-patterns
+cd fsxn-s3ap-serverless-patterns/solutions/industry/defense-satellite
+```
+
+### Step 3: Beispieldaten für den Test ablegen
+
+```bash
+# Beispiel-GeoTIFF über den S3 Access Point hochladen
+aws s3 cp sample-satellite.tif \
+  s3://<s3-ap-arn>/satellite/2026/05/tokyo_bay.tif
+```
+
+### Step 4: SAM-Build und Bereitstellung
+
+```bash
+# Voraussetzung: AWS SAM CLI ist erforderlich. sam build packt den Code und den gemeinsamen Layer automatisch.
 sam build
 
 sam deploy \
@@ -42,80 +98,120 @@ sam deploy \
   --region ap-northeast-1
 ```
 
-### 0:15 - 0:20 Beispielbildverarbeitung (5 Minuten)
+Die Bereitstellung dauert etwa 5 Minuten. Prüfen Sie in der CloudFormation-Konsole, dass der Stack-Status `CREATE_COMPLETE` erreicht.
+
+### Step 5: Workflow manuell ausführen
 
 ```bash
-# Beispiel-GeoTIFF hochladen
-aws s3 cp sample-satellite.tif \
-  s3://<s3-ap-arn>/satellite/2026/05/tokyo_bay.tif
-
 # Step Functions ausführen
 aws stepfunctions start-execution \
   --state-machine-arn <uc15-StateMachineArn> \
   --input '{}'
 ```
 
-- Step Functions-Graph in der AWS-Konsole zeigen (Discovery → Map → Tiling → ObjectDetection → ChangeDetection → GeoEnrichment → AlertGeneration)
-- Ausführungszeit bis SUCCEEDED überprüfen (normalerweise 2-3 Minuten)
+- Den Step-Functions-Graphen in der AWS-Konsole prüfen (Discovery → Map → Tiling → ObjectDetection → ChangeDetection → GeoEnrichment → AlertGeneration)
+- Die Laufzeit bis SUCCEEDED prüfen (in der Regel 2-3 Minuten)
 
-### 0:20 - 0:25 Ergebnisüberprüfung (5 Minuten)
+### Step 6: Ausgabe prüfen
 
-- Hierarchie des S3-Ausgabe-Buckets zeigen:
-  - `tiles/YYYY/MM/DD/<basename>/metadata.json`
-  - `detections/<tile_key>_detections.json`
-  - `enriched/YYYY/MM/DD/<tile_id>.json`
-- EMF-Metriken in CloudWatch Logs überprüfen
-- Änderungserkennungsverlauf in DynamoDB-Tabelle `change-history`
+Hierarchie des S3-Ausgabe-Buckets prüfen:
 
-### 0:25 - 0:30 Q&A + Zusammenfassung (5 Minuten)
+```bash
+# Ergebnisse der Kachelung
+aws s3 ls s3://<output-bucket>/tiles/
 
-- Einhaltung von Public Sector-Vorschriften (DoD CC SRG, CSfC, FedRAMP)
-- GovCloud-Migrationspfad (gleiche Vorlage für `ap-northeast-1` → `us-gov-west-1`)
-- Kostenoptimierung (SageMaker Endpoint nur im Produktivbetrieb aktivieren)
-- Nächste Schritte: Integration mehrerer Satellitenanbieter, Sentinel-1/2 Hub-Integration
+# Ergebnisse der Objekterkennung
+aws s3 ls s3://<output-bucket>/detections/
 
-## Häufig gestellte Fragen und Antworten
+# Geo-enriched-Ergebnisse
+aws s3 ls s3://<output-bucket>/enriched/
+```
 
-**F. Wie werden SAR-Daten (Sentinel-1 HDF5) behandelt?**  
-A. Discovery Lambda klassifiziert als `image_type=sar`, Tiling kann HDF5-Parser implementieren (rasterio oder h5py). Object Detection erfordert dediziertes SAR-Analysemodell (SageMaker).
+Ausgabestruktur:
+- `tiles/YYYY/MM/DD/<basename>/metadata.json`
+- `detections/<tile_key>_detections.json`
+- `enriched/YYYY/MM/DD/<tile_id>.json`
 
-**F. Was ist die Grundlage für den Bildgrößenschwellenwert (5MB)?**  
-A. Obergrenze des Bytes-Parameters der Rekognition DetectLabels API. Über S3 sind bis zu 15MB möglich. Der Prototyp verwendet den Bytes-Pfad.
+Zusätzliche Prüfungen:
+- EMF-Metriken in CloudWatch Logs prüfen
+- Änderungshistorie in der DynamoDB-Tabelle `change-history` prüfen
+- Empfang der SNS-Benachrichtigungs-E-Mail prüfen
 
-**F. Wie genau ist die Änderungserkennung?**  
-A. Die aktuelle Implementierung ist ein einfacher Vergleich basierend auf bbox-Fläche. Für den Produktivbetrieb wird semantische Segmentierung mit SageMaker empfohlen.
+## Prüfcheckliste
+
+| # | Prüfpunkt | Erwartetes Ergebnis | Prüfmethode |
+|---|----------|----------|----------|
+| 1 | Erstellung des CloudFormation-Stacks | `CREATE_COMPLETE` | AWS-Konsole |
+| 2 | Ausführung von Step Functions | `SUCCEEDED` | Ausführungsverlauf |
+| 3 | Ausgabe der Kachelung | metadata.json unter `tiles/` | S3-Bucket |
+| 4 | Ausgabe der Objekterkennung | JSON unter `detections/` | S3-Bucket |
+| 5 | Ausgabe des Geo Enrichment | JSON unter `enriched/` | S3-Bucket |
+| 6 | Historie der Änderungserkennung | Ein Datensatz wird in DynamoDB hinzugefügt | DynamoDB-Konsole |
+| 7 | Warnmeldung | SNS-E-Mail empfangen | E-Mail prüfen |
+| 8 | EMF-Metriken | Benutzerdefinierte Metriken in CloudWatch | CloudWatch-Konsole |
+
+## Häufig gestellte Fragen
+
+**F. Wie werden SAR-Daten (HDF5 von Sentinel-1) behandelt?**
+A. Die Discovery-Lambda klassifiziert sie als `image_type=sar`; das Tiling lässt sich mit einem HDF5-Parser umsetzen (rasterio oder h5py). Für Object Detection ist ein dediziertes SAR-Analysemodell (SageMaker) erforderlich.
+
+**F. Worauf beruht der Schwellenwert für die Bildgröße (5MB)?**
+A. Es ist die Obergrenze des Bytes-Parameters der Rekognition-API DetectLabels. Über S3 sind bis zu 15MB möglich. Der Prototyp nutzt den Bytes-Weg.
+
+**F. Wie genau ist die Änderungserkennung?**
+A. Die aktuelle Implementierung ist ein einfacher Vergleich auf Basis der bbox-Fläche. Für den vollen Betrieb wird semantische Segmentierung auf SageMaker empfohlen.
+
+**F. Ist ein Umzug nach GovCloud möglich?**
+A. Ja, mit derselben Vorlage, indem `ap-northeast-1` in `us-gov-west-1` geändert wird. DoD CC SRG, CSfC und FedRAMP werden abgedeckt.
+
+**F. Was sind die Punkte zur Kostenoptimierung?**
+A. Den SageMaker Endpoint nur im realen Betrieb aktivieren (`EnableSageMaker=true`). Für Entwicklung und Demos genügt Rekognition allein.
+
+## Fehlerbehebung
+
+| Symptom | Ursache | Lösung |
+|------|------|--------|
+| Step Functions steht auf `FAILED` | Lambda-Timeout | Lambda-Speicher und Timeout erhöhen. Bei einer VPC-Lambda kann auf die ENI-Erstellung gewartet werden |
+| `AccessDenied` vom S3 AP | Falsches Resource-ARN-Format in der IAM-Richtlinie | Das Format `arn:aws:s3:{region}:{account}:accesspoint/{name}/object/*` verwenden |
+| Rekognition meldet `ImageTooLargeException` | Das Bild ist größer als 5MB | Mit `EnableSageMaker=true` neu bereitstellen oder DetectLabels über S3 verwenden |
+| Kein Datensatz zur Änderungserkennung in DynamoDB | Beim ersten Lauf gibt es nichts zum Vergleichen | Die Änderungserkennung funktioniert ab dem zweiten Lauf (der erste legt die Baseline an) |
+| Keine SNS-Benachrichtigung kommt an | Das E-Mail-Abonnement ist nicht bestätigt | Die Bestätigungs-E-Mail des SNS-Abonnements annehmen |
+| `ROLLBACK_COMPLETE` bei der Bereitstellung | Fehlende Parameter oder Berechtigungen | Fehlerdetails in den CloudFormation-Ereignissen prüfen |
+
+> Bei Problemen mit Bereitstellung oder Ausführung siehe den gemeinsamen [Bereitstellungsleitfaden](../../../../docs/en/deployment-guide.md#troubleshooting).
+> Er enthält neben den häufigen Bereitstellungsfehlern auch das Symptom „Ausführung erfolgreich, Ergebnis aber leer“, nach Symptomen geordnet.
 
 ---
 
-## Über Ausgabeziel: Auswählbar mit OutputDestination (Pattern B)
+## Ausgabeziel: mit OutputDestination wählbar (Pattern B)
 
-UC15 defense-satellite unterstützt seit dem Update vom 11.05.2026 den Parameter `OutputDestination`
+UC15 defense-satellite unterstützt seit dem Update vom 2026-05-11 den Parameter `OutputDestination`
 (siehe `docs/output-destination-patterns.md`).
 
-**Ziel-Workload**: Satellitenbild-Tiling / Objekterkennung / Geo-Enrichment
+**Zielworkloads**: Kachelung von Satellitenbildern / Objekterkennung / Geo Enrichment
 
-**2 Modi**:
+**Zwei Modi**:
 
 ### STANDARD_S3 (Standard, wie bisher)
-Erstellt einen neuen S3-Bucket (`${AWS::StackName}-output-${AWS::AccountId}`) und
-schreibt AI-Artefakte dorthin. Nur das Manifest der Discovery Lambda wird in den S3 Access Point
-geschrieben (wie bisher).
+Erstellt einen neuen S3-Bucket (`${AWS::StackName}-output-${AWS::AccountId}`)
+und schreibt die KI-Ergebnisse dorthin. Nur das Manifest der Discovery-Lambda wird in den S3 Access Point geschrieben
+(wie bisher).
 
 ```bash
-# 前提: AWS SAM CLI が必要です。sam build がコードと共有レイヤーを自動でパッケージングします。
+# Voraussetzung: AWS SAM CLI ist erforderlich. sam build packt den Code und den gemeinsamen Layer automatisch.
 sam build
 
 sam deploy \
   --stack-name fsxn-defense-satellite-demo \
   --parameter-overrides \
     OutputDestination=STANDARD_S3 \
-    ... (andere erforderliche Parameter)
+    ... (weitere Pflichtparameter)
 ```
 
-### FSXN_S3AP ("no data movement"-Pattern)
-Schreibt Tiling-Metadaten, Objekterkennungs-JSON und Geo-enriched-Erkennungsergebnisse über den FSx for ONTAP S3 Access Point
-zurück auf **dasselbe FSx for ONTAP-Volume** wie die ursprünglichen Satellitenbilder.
-Analysten können AI-Artefakte direkt in der bestehenden SMB/NFS-Verzeichnisstruktur referenzieren.
+### FSXN_S3AP (Muster „no data movement“)
+Schreibt die Kachel-Metadaten, das JSON der Objekterkennung und die Geo-enriched-Erkennungsergebnisse über den FSx-for-ONTAP-S3-Access-Point
+auf dasselbe **FSx-for-ONTAP-Volume** wie die ursprünglichen Satellitenbilder zurück.
+Analysten können die KI-Ergebnisse direkt in ihrer bestehenden SMB/NFS-Verzeichnisstruktur einsehen.
 Es wird kein Standard-S3-Bucket erstellt.
 
 ```bash
@@ -125,78 +221,95 @@ sam deploy \
     OutputDestination=FSXN_S3AP \
     OutputS3APPrefix=ai-outputs/ \
     S3AccessPointName=eda-demo-s3ap \
-    ... (andere erforderliche Parameter)
+    ... (weitere Pflichtparameter)
 ```
 
 **Hinweise**:
 
-- Angabe von `S3AccessPointName` wird dringend empfohlen (IAM-Berechtigung sowohl für Alias- als auch ARN-Format)
-- Die Objektgrößenobergrenze liegt bei 50 GB (AWS-Spezifikation). Ein einzelnes PutObject ist auf 5 GB begrenzt, daher ist oberhalb von 5 GB ein Multipart-Upload erforderlich
-- ChangeDetection Lambda verwendet nur DynamoDB und wird daher nicht von `OutputDestination` beeinflusst
-- AlertGeneration Lambda verwendet nur SNS und wird daher nicht von `OutputDestination` beeinflusst
-- AWS-Spezifikationsbeschränkungen siehe
-  [Abschnitt "AWS-Spezifikationsbeschränkungen und Workarounds" in der Projekt-README](../README.md#aws-仕様上の制約と回避策)
+- Die Angabe von `S3AccessPointName` wird dringend empfohlen (IAM erlaubt sowohl die Alias- als auch die ARN-Form)
+- Die Objektgrößengrenze beträgt 50 GB (AWS-Spezifikation). Ein einzelnes PutObject reicht bis 5 GB; darüber ist ein Multipart-Upload zwingend
+- Die ChangeDetection-Lambda nutzt nur DynamoDB und ist daher von `OutputDestination` nicht betroffen
+- Die AlertGeneration-Lambda nutzt nur SNS und ist daher von `OutputDestination` nicht betroffen
+- Zu den Einschränkungen aus der AWS-Spezifikation siehe
+  [das Projekt-README](../README.de.md)
   und [`docs/output-destination-patterns.md`](../../../../docs/output-destination-patterns.md)
 
 ---
 
-## Verifizierte UI/UX-Screenshots
+## Aufräumen
 
-Gleiche Richtlinie wie bei Phase 7 UC15/16/17 und UC6/11/14 Demos: Ziel sind **UI/UX-Bildschirme, die
-Endbenutzer im täglichen Betrieb tatsächlich sehen**. Technische Ansichten (Step Functions-Graph, CloudFormation
-Stack-Events usw.) werden in `docs/verification-results-*.md` konsolidiert.
+Löschen Sie die Ressourcen nach der Demo mit den folgenden Schritten:
 
-### Verifizierungsstatus für diesen Anwendungsfall
+```bash
+# CloudFormation-Stack löschen
+aws cloudformation delete-stack \
+  --stack-name fsxn-uc15-demo \
+  --region ap-northeast-1
 
-- ✅ **E2E-Verifizierung**: SUCCEEDED (Phase 7 Extended Round, Commit b77fc3b)
-- 📸 **UI/UX-Aufnahme**: ✅ Abgeschlossen (Phase 8 Theme D, Commit d7ebabd)
+# Auf den Abschluss der Löschung warten
+aws cloudformation wait stack-delete-complete \
+  --stack-name fsxn-uc15-demo \
+  --region ap-northeast-1
 
-### Vorhandene Screenshots (Phase 7 Verifizierung)
+# S3-Ausgabe-Bucket manuell löschen (wenn der Bucket nicht leer ist)
+aws s3 rb s3://fsxn-uc15-demo-output-<account-id> --force
+```
 
-![Step Functions Graph-Ansicht (SUCCEEDED)](../../../../docs/screenshots/masked/uc15-demo/step-functions-graph-succeeded.png)
+> **Hinweis**: Das Freigeben der ENIs einer VPC-Lambda kann 15-30 Minuten dauern (AWS-Spezifikation). Endet der Stack in `DELETE_FAILED`, versuchen Sie es nach einigen Minuten erneut.
+
+---
+
+## Geprüfte UI/UX-Screenshots
+
+Nach derselben Richtlinie wie bei den Demos Phase 7 UC15/16/17 und UC6/11/14 sind **die UI/UX-Bildschirme Ziel, die Endbenutzer im
+Arbeitsalltag tatsächlich sehen**. Technische Ansichten (Step-Functions-Graph, CloudFormation-
+Stack-Ereignisse usw.) sind in `docs/verification-results-*.md` gesammelt.
+
+### Prüfstatus dieses Anwendungsfalls
+
+- ✅ **E2E-Prüfung**: SUCCEEDED (Phase 7 Extended Round, commit b77fc3b)
+- 📸 **UI/UX-Aufnahmen**: ✅ abgeschlossen (Phase 8 Theme D, commit d7ebabd)
+
+### Vorhandene Screenshots (aus der Prüfung in Phase 7)
+
+![Step Functions Graph view（SUCCEEDED）](../../../../docs/screenshots/masked/uc15-demo/step-functions-graph-succeeded.png)
 
 ![S3-Ausgabe-Bucket](../../../../docs/screenshots/masked/uc15-demo/s3-output-bucket.png)
 
-![S3 Enriched-Ausgabe](../../../../docs/screenshots/masked/uc15-demo/s3-enriched-output.png)
+![S3-Enriched-Ausgabe](../../../../docs/screenshots/masked/uc15-demo/s3-enriched-output.png)
 
-![DynamoDB Änderungsverlaufstabelle](../../../../docs/screenshots/masked/uc15-demo/dynamodb-change-history-table.png)
+![DynamoDB-Änderungshistorie-Tabelle](../../../../docs/screenshots/masked/uc15-demo/dynamodb-change-history-table.png)
 
-![SNS-Benachrichtigungsthema](../../../../docs/screenshots/masked/uc15-demo/sns-notification-topics.png)
-### UI/UX-Zielbildschirme bei erneuter Verifizierung (empfohlene Aufnahmeliste)
+![SNS-Benachrichtigungs-Topics](../../../../docs/screenshots/masked/uc15-demo/sns-notification-topics.png)
+
+### Ziel-Bildschirme für die erneute Prüfung (empfohlene Aufnahmeliste)
 
 - S3-Ausgabe-Bucket (detections/, geo-enriched/, alerts/)
-- Rekognition Satellitenbild-Objekterkennungsergebnis JSON-Vorschau
-- GeoEnrichment Erkennungsergebnisse mit Koordinaten
-- SNS-Alarm-Benachrichtigungs-E-Mail
-- AI-Artefakte auf FSx for ONTAP-Volume (im FSXN_S3AP-Modus)
+- JSON-Vorschau des Rekognition-Ergebnisses der Objekterkennung in Satellitenbildern
+- Erkennungsergebnisse mit Koordinaten aus GeoEnrichment
+- SNS-Warn-E-Mail
+- KI-Ergebnisse auf dem FSx-for-ONTAP-Volume (im Modus FSXN_S3AP)
 
 ### Aufnahmeleitfaden
 
 1. **Vorbereitung**:
-   - `bash scripts/verify_phase7_prerequisites.sh` zur Überprüfung der Voraussetzungen (gemeinsame VPC/S3 AP vorhanden)
-   - `UC=defense-satellite bash scripts/package_generic_uc.sh` für Lambda-Paket
-   - `bash scripts/deploy_generic_ucs.sh UC15` zur Bereitstellung
+   - Voraussetzungen mit `bash scripts/verify_phase7_prerequisites.sh` prüfen (ob das gemeinsame VPC/der S3 AP vorhanden sind)
+   - Lambda mit `UC=defense-satellite bash scripts/package_generic_uc.sh` paketieren
+   - Mit `bash scripts/deploy_generic_ucs.sh UC15` bereitstellen
 
-2. **Beispieldatenplatzierung**:
-   - Beispiel-GeoTIFF über S3 AP Alias mit Präfix `satellite-imagery/` hochladen
+2. **Beispieldaten ablegen**:
+   - Ein Beispiel-GeoTIFF über den S3-AP-Alias unter dem Präfix `satellite-imagery/` hochladen
    - Step Functions `fsxn-defense-satellite-demo-workflow` starten (Eingabe `{}`)
 
-3. **Aufnahme** (CloudShell/Terminal schließen, Benutzername oben rechts im Browser schwärzen):
-   - Überblick über S3-Ausgabe-Bucket `fsxn-defense-satellite-demo-output-<account>`
-   - Vorschau der AI/ML-Ausgabe-JSON (detections, geo-enriched)
-   - SNS-E-Mail-Benachrichtigung (Benachrichtigung von AlertGeneration)
+3. **Aufnahme** (CloudShell und Terminal schließen, den Benutzernamen oben rechts im Browser schwärzen):
+   - Gesamtansicht des S3-Ausgabe-Buckets `fsxn-defense-satellite-demo-output-<account>`
+   - Vorschau des KI/ML-Ausgabe-JSON (detections, geo-enriched)
+   - SNS-E-Mail-Benachrichtigung (die Benachrichtigung von AlertGeneration)
 
-4. **Maskierungsverarbeitung**:
-   - `python3 scripts/mask_uc_demos.py defense-satellite-demo` für automatische Maskierung
-   - Zusätzliche Maskierung gemäß `docs/screenshots/MASK_GUIDE.md` (bei Bedarf)
+4. **Maskierung**:
+   - Automatisch mit `python3 scripts/mask_uc_demos.py defense-satellite-demo` maskieren
+   - Bei Bedarf zusätzlich nach `docs/screenshots/MASK_GUIDE.md` maskieren
 
-5. **Bereinigung**:
-   - `bash scripts/cleanup_generic_ucs.sh UC15` zum Löschen
-   - VPC Lambda ENI-Freigabe dauert 15-30 Minuten (AWS-Spezifikation)
-
----
-
-## Weiterführende Dokumentation
-
-> Bei Problemen beim Deployment oder beim Lauf siehe den gemeinsamen [Deployment-Leitfaden](../../../../docs/en/deployment-guide.md#troubleshooting).
-> Dort stehen die häufigen Deployment-Fehler sowie die Symptome „Lauf erfolgreich, Ergebnis leer“.
+5. **Aufräumen**:
+   - Mit `bash scripts/cleanup_generic_ucs.sh UC15` löschen
+   - Die Freigabe der VPC-Lambda-ENIs dauert 15-30 Minuten (AWS-Spezifikation)

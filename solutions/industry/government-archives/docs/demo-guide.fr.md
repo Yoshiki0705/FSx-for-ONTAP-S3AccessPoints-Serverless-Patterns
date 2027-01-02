@@ -1,33 +1,89 @@
-# UC16 Script de démonstration (créneau de 30 minutes)
+# Administration et archives publiques — Workflow de réponse FOIA et de caviardage des PII Demo Guide
 
 🌐 **Language / 言語**: [日本語](demo-guide.md) | [English](demo-guide.en.md) | [한국어](demo-guide.ko.md) | [简体中文](demo-guide.zh-CN.md) | [繁體中文](demo-guide.zh-TW.md) | Français | [Deutsch](demo-guide.de.md) | [Español](demo-guide.es.md)
 
-> Note : Cette traduction est produite par Amazon Bedrock Claude. Les contributions pour améliorer la qualité de la traduction sont les bienvenues.
+## Executive Summary
 
-## Prérequis
+Avec la numérisation de la gestion des archives publiques des collectivités et des administrations, terminer la détection et le caviardage des PII dans le délai légal des demandes FOIA (accès à l'information), soit 20 jours ouvrés, est devenu une lourde charge. Cette démo utilise un pipeline sans serveur qui combine l'OCR de Textract, la détection de PII de Comprehend et la classification de documents de Bedrock pour automatiser en quelques minutes un caviardage qui prenait des heures à la main. Un FSx for ONTAP S3 AP donne un accès zero-copy au stockage de fichiers existant, et les durées de conservation NARA GRS sont gérées automatiquement.
 
-- Compte AWS, ap-northeast-1
-- FSx for ONTAP + S3 Access Point
-- Déployer `government-archives/template-deploy.yaml` (avec `OpenSearchMode=none` pour réduire les coûts)
+## Target Audience & Persona
 
-## Chronologie
+| Élément | Détails |
+|------|------|
+| **ID du cas d'usage** | UC16 |
+| **Secteur** | Administration et gestion des archives publiques |
+| **Persona principal** | Responsable FOIA d'une administration / responsable de la gestion des archives publiques |
+| **Rôle** | Répondre aux demandes FOIA, gérer la classification, la conservation et le caviardage des archives publiques |
+| **Problème** | La détection et le caviardage des PII sont manuels, ce qui rend difficile le respect du délai légal |
+| **Résultat attendu** | La détection et le caviardage automatiques des PII par IA ramènent le traitement de plusieurs heures à quelques minutes et respectent le délai légal |
+| **Niveau technique** | Maîtrise des systèmes de gestion documentaire, niveau débutant à intermédiaire en technologies cloud |
 
-### 0:00 - 0:05 Introduction (5 minutes)
+## Demo Scenario
 
-- Cas d'usage : numérisation de la gestion des archives publiques pour les collectivités locales et administrations
-- Charge liée aux délais légaux FOIA / demandes d'accès à l'information (20 jours ouvrables)
-- Défi : la détection PII et la rédaction prennent plusieurs heures manuellement
+```mermaid
+graph LR
+    A[Archives publiques PDF/images] --> B[FSx for ONTAP S3 AP]
+    B --> C[Workflow Step Functions]
+    C --> D[OCR<br/>Textract]
+    D --> E[Classification<br/>Comprehend/Bedrock]
+    E --> F[PII Detection<br/>Comprehend]
+    F --> G[Redaction<br/>caviardage]
+    G --> H[Index Generation<br/>OpenSearch]
+    C --> I[FOIA Deadline<br/>DynamoDB + SNS]
+    G --> J[Compartiment S3 de sortie]
+    I --> K[Notification de rappel]
+```
 
-### 0:05 - 0:10 Architecture (5 minutes)
+**Vue d'ensemble du workflow** :
 
-- Combinaison de Textract + Comprehend + Bedrock
-- 3 modes OpenSearch (none / serverless / managed)
-- Gestion automatique des périodes de conservation NARA GRS
+1. Placer les archives publiques (PDF/images) sur le volume FSx for ONTAP (accès via le S3 AP)
+2. Extraire le texte par OCR avec Textract
+3. Classer les documents avec Comprehend / Bedrock (détermination du niveau de confidentialité)
+4. Détecter les entités PII (informations personnelles) avec Comprehend
+5. Caviarder automatiquement les PII détectées (ne conserver que le hachage et le décalage)
+6. Générer l'index dans OpenSearch (facultatif)
+7. Gestion des délais FOIA + notification de rappel SNS
 
-### 0:10 - 0:15 Déploiement (5 minutes)
+## Procédure pas à pas de déploiement et de vérification
+
+### Step 1 : Vérifier les prérequis
+
+Vérifiez que l'environnement suivant est en place :
+
+- Compte AWS, région ap-northeast-1
+- FSx for ONTAP + S3 Access Point déjà configurés
+- Déployer `government-archives/template-deploy.yaml` (maîtriser les coûts avec `OpenSearchMode=none`)
+- AWS CLI v2 installé
+- Autorisations IAM appropriées (CloudFormation, Step Functions, S3, Lambda, Textract, Comprehend, Bedrock)
 
 ```bash
-# 前提: AWS SAM CLI が必要です。sam build がコードと共有レイヤーを自動でパッケージングします。
+# Vérifier l'AWS CLI
+aws --version
+aws sts get-caller-identity
+
+# Vérifier la connectivité avec le S3 Access Point
+aws s3 ls s3://<your-ap-ext-s3alias>/ --max-items 5
+```
+
+### Step 2 : Cloner le dépôt et changer de répertoire
+
+```bash
+git clone https://github.com/Yoshiki0705/FSx-for-ONTAP-S3AccessPoints-Serverless-Patterns.git fsxn-s3ap-serverless-patterns
+cd fsxn-s3ap-serverless-patterns/solutions/industry/government-archives
+```
+
+### Step 3 : Placer les données d'exemple pour le test
+
+```bash
+# Téléverser un PDF d'exemple (contenant des informations confidentielles)
+aws s3 cp sample-foia-request.pdf \
+  s3://<s3-ap-arn>/archives/2026/05/req-001.pdf
+```
+
+### Step 4 : Build et déploiement SAM
+
+```bash
+# Prérequis : AWS SAM CLI est nécessaire. sam build empaquette automatiquement le code et la couche partagée.
 sam build
 
 sam deploy \
@@ -43,30 +99,21 @@ sam deploy \
   --region ap-northeast-1
 ```
 
-### 0:15 - 0:22 Exécution du traitement (7 minutes)
+Le déploiement prend environ 5 minutes. Vérifiez dans la console CloudFormation que l'état de la pile devient `CREATE_COMPLETE`.
+
+### Step 5 : Exécuter le workflow manuellement
 
 ```bash
-# サンプル PDF（機密情報含む）アップロード
-aws s3 cp sample-foia-request.pdf \
-  s3://<s3-ap-arn>/archives/2026/05/req-001.pdf
-
-# Step Functions 実行
+# Exécuter Step Functions
 aws stepfunctions start-execution \
   --state-machine-arn <uc16-StateMachineArn> \
   --input '{"opensearch_enabled": "none"}'
 ```
 
-Vérifier les résultats :
-- `s3://<output-bucket>/ocr-results/archives/2026/05/req-001.pdf.txt` (texte brut)
-- `s3://<output-bucket>/classifications/archives/2026/05/req-001.pdf.json` (résultats de classification)
-- `s3://<output-bucket>/pii-entities/archives/2026/05/req-001.pdf.json` (détection PII)
-- `s3://<output-bucket>/redacted/archives/2026/05/req-001.pdf.txt` (version caviardée)
-- `s3://<output-bucket>/redaction-metadata/archives/2026/05/req-001.pdf.json` (sidecar)
-
-### 0:22 - 0:27 Suivi des délais FOIA (5 minutes)
+Tester le suivi des délais FOIA :
 
 ```bash
-# FOIA 請求登録
+# Enregistrer une demande FOIA
 aws dynamodb put-item \
   --table-name <fsxn-uc16-demo>-foia-requests \
   --item '{
@@ -76,7 +123,7 @@ aws dynamodb put-item \
     "requester": {"S": "jane@example.com"}
   }'
 
-# FOIA Deadline Lambda 手動実行
+# Exécuter manuellement la Lambda FOIA Deadline
 aws lambda invoke \
   --function-name <fsxn-uc16-demo>-foia-deadline \
   --payload '{}' \
@@ -85,56 +132,110 @@ aws lambda invoke \
 
 Vérifier l'e-mail de notification SNS.
 
-### 0:27 - 0:30 Conclusion (3 minutes)
+### Step 6 : Vérifier les résultats en sortie
 
-- Chemin d'activation d'OpenSearch (recherche complète avec `serverless`)
-- Migration vers GovCloud (exigences FedRAMP High)
-- Prochaines étapes : génération de réponses FOIA interactives avec agent Bedrock
+```bash
+# Résultat du texte OCR
+aws s3 ls s3://<output-bucket>/ocr-results/
 
-## Questions fréquentes et réponses
+# Résultat de la classification du document
+aws s3 ls s3://<output-bucket>/classifications/
 
-**Q. Est-il possible de se conformer à la loi japonaise sur l'accès à l'information (30 jours) ?**  
-R. Oui, en modifiant `REMINDER_DAYS_BEFORE` et le codage en dur de 20 jours ouvrables (jours fériés fédéraux US → jours fériés japonais).
+# Résultat de la détection de PII
+aws s3 ls s3://<output-bucket>/pii-entities/
 
-**Q. Où sont stockées les PII du document original ?**  
-R. Elles ne sont stockées nulle part. `pii-entities/*.json` contient uniquement le hash SHA-256, `redaction-metadata/*.json` contient uniquement hash + offset. La restauration nécessite une réexécution à partir du document original.
+# Texte caviardé
+aws s3 ls s3://<output-bucket>/redacted/
 
-**Q. Comment réduire les coûts d'OpenSearch Serverless ?**  
-R. Minimum 2 OCU = environ $350/mois. Arrêt recommandé hors production.
-R. Utiliser `OpenSearchMode=none` pour ignorer, ou `OpenSearchMode=managed` + `t3.small.search × 1` pour réduire à ~$25/mois.
+# Métadonnées de caviardage (sidecar)
+aws s3 ls s3://<output-bucket>/redaction-metadata/
+```
+
+Structure de sortie :
+- `ocr-results/archives/2026/05/req-001.pdf.txt` (texte brut)
+- `classifications/archives/2026/05/req-001.pdf.json` (résultat de classification)
+- `pii-entities/archives/2026/05/req-001.pdf.json` (détection de PII)
+- `redacted/archives/2026/05/req-001.pdf.txt` (version caviardée)
+- `redaction-metadata/archives/2026/05/req-001.pdf.json`（sidecar）
+
+## Liste de contrôle de vérification
+
+| # | Élément vérifié | Résultat attendu | Méthode de vérification |
+|---|----------|----------|----------|
+| 1 | Création de la pile CloudFormation | `CREATE_COMPLETE` | Console AWS |
+| 2 | Exécution de Step Functions | `SUCCEEDED` | Historique d'exécution |
+| 3 | Extraction du texte OCR | .txt sous `ocr-results/` | Compartiment S3 |
+| 4 | Classification des documents | JSON sous `classifications/` | Compartiment S3 |
+| 5 | Détection de PII | JSON sous `pii-entities/` | Compartiment S3 |
+| 6 | Caviardage | Texte caviardé sous `redacted/` | Compartiment S3 |
+| 7 | Gestion des délais FOIA | Un enregistrement est ajouté dans DynamoDB | Console DynamoDB |
+| 8 | Notification de rappel | E-mail SNS reçu | Vérifier l'e-mail |
+
+## Questions fréquentes
+
+**Q. Peut-on répondre à la loi japonaise sur l'accès à l'information (30 jours) ?**
+R. Oui, en modifiant `REMINDER_DAYS_BEFORE` et les 20 jours ouvrés codés en dur (jours fériés fédéraux américains → jours fériés japonais).
+
+**Q. Où est stockée la PII d'origine ?**
+R. Nulle part. `pii-entities/*.json` ne contient que des hachages SHA-256, et `redaction-metadata/*.json` que des hachages et des décalages. La restauration exige de relancer le traitement à partir du texte d'origine.
+
+**Q. Comment réduire le coût d'OpenSearch Serverless ?**
+R. Le minimum de 2 OCU coûte environ 350 $ par mois. Il est recommandé de l'arrêter hors production.
+R. Le désactiver avec `OpenSearchMode=none`, ou le limiter à environ 25 $ par mois avec `OpenSearchMode=managed` + `t3.small.search × 1`.
+
+**Q. Quelle est la voie pour activer OpenSearch ?**
+R. `OpenSearchMode=serverless` permet une recherche complète. Pour les exigences FedRAMP High, la migration vers GovCloud est recommandée.
+
+**Q. Comment s'articule-t-il avec les agents Bedrock ?**
+R. Étape suivante : la génération de réponses FOIA interactives avec un agent Bedrock est prévue.
+
+## Dépannage
+
+| Symptôme | Cause | Solution |
+|------|------|--------|
+| Textract renvoie `UnsupportedDocumentException` | Format de fichier non pris en charge | Seuls PDF, PNG, JPEG et TIFF sont pris en charge. Vérifier le format du fichier |
+| Comprehend renvoie `TextSizeLimitExceededException` | Le texte dépasse 100KB | Découper le texte avant traitement, ou utiliser l'API par lots de Comprehend |
+| `AccessDenied` depuis le S3 AP | Format d'ARN erroné dans la politique IAM | Utiliser le format `arn:aws:s3:{region}:{account}:accesspoint/{name}/object/*` |
+| La Lambda FOIA Deadline échoue | Le nom de la table DynamoDB ne correspond pas | Utiliser le nom exact de la table indiqué dans les sorties de la pile |
+| Erreur de connexion à OpenSearch | Exécution avec `OpenSearchMode=none` | Les étapes liées à OpenSearch sont ignorées par conception. Redéployer avec `serverless` |
+| Aucune notification SNS n'arrive | L'abonnement par e-mail n'est pas confirmé | Approuver l'e-mail de confirmation de l'abonnement SNS |
+| Erreur Textract Cross-Region | API absente de Textract dans ap-northeast-1 | Certaines API de Textract sont routées vers us-east-1 (comportement prévu) |
+
+> En cas de problème de déploiement ou d'exécution, consultez le [guide de déploiement](../../../../docs/en/deployment-guide.md#troubleshooting) commun.
+> Il recense les erreurs de déploiement courantes, ainsi que le symptôme « l'exécution réussit mais le résultat est vide », classés par symptôme.
 
 ---
 
-## À propos de la destination de sortie : sélectionnable via OutputDestination (Pattern B)
+## Destination de sortie : sélectionnable avec OutputDestination (Pattern B)
 
 UC16 government-archives prend en charge le paramètre `OutputDestination` depuis la mise à jour du 2026-05-11
 (voir `docs/output-destination-patterns.md`).
 
-**Charges de travail concernées** : texte OCR / classification de documents / détection PII / rédaction / documents en amont d'OpenSearch
+**Charges de travail ciblées** : texte OCR / classification de documents / détection de PII / caviardage / documents en amont d'OpenSearch
 
-**2 modes** :
+**Deux modes** :
 
-### STANDARD_S3 (par défaut, comportement traditionnel)
-Crée un nouveau bucket S3 (`${AWS::StackName}-output-${AWS::AccountId}`) et
-y écrit les résultats de l'IA. Seul le manifest du Lambda Discovery est écrit
-dans le S3 Access Point (comme auparavant).
+### STANDARD_S3 (par défaut, comme auparavant)
+Crée un nouveau compartiment S3 (`${AWS::StackName}-output-${AWS::AccountId}`)
+et y écrit les livrables d'IA. Seul le manifest de la Lambda Discovery est écrit dans le S3 Access Point
+(comme auparavant).
 
 ```bash
-# 前提: AWS SAM CLI が必要です。sam build がコードと共有レイヤーを自動でパッケージングします。
+# Prérequis : AWS SAM CLI est nécessaire. sam build empaquette automatiquement le code et la couche partagée.
 sam build
 
 sam deploy \
   --stack-name fsxn-government-archives-demo \
   --parameter-overrides \
     OutputDestination=STANDARD_S3 \
-    ... (他の必須パラメータ)
+    ... (autres paramètres obligatoires)
 ```
 
-### FSXN_S3AP (pattern "no data movement")
-Écrit le texte OCR, les résultats de classification, les résultats de détection PII, les documents caviardés et les métadonnées de rédaction
-dans le **même volume FSx for ONTAP** que les documents originaux, via le FSx for ONTAP S3 Access Point.
-Les responsables des archives publiques peuvent consulter directement les résultats de l'IA dans la structure de répertoires SMB/NFS existante.
-Aucun bucket S3 standard n'est créé.
+### FSXN_S3AP (pattern « no data movement »)
+Réécrit le texte OCR, les résultats de classification, les résultats de détection de PII, les documents caviardés et les métadonnées de caviardage via le FSx for ONTAP S3 Access Point
+sur le **même volume FSx for ONTAP** que les documents d'origine.
+Les responsables des archives peuvent consulter directement les livrables d'IA dans leur structure de répertoires SMB/NFS existante.
+Aucun compartiment S3 standard n'est créé.
 
 ```bash
 sam deploy \
@@ -143,86 +244,103 @@ sam deploy \
     OutputDestination=FSXN_S3AP \
     OutputS3APPrefix=ai-outputs/ \
     S3AccessPointName=eda-demo-s3ap \
-    ... (他の必須パラメータ)
+    ... (autres paramètres obligatoires)
 ```
 
-**Relecture dans la structure en chaîne** :
+**Relecture dans la chaîne** :
 
-UC16 a une structure en chaîne où les Lambdas en aval relisent les résultats des étapes précédentes (OCR → Classification →
-EntityExtraction → Redaction → IndexGeneration), donc `get_bytes/get_text/get_json` dans `shared/output_writer.py`
-relit depuis la même destination que celle où les données ont été écrites.
-Cela permet à la relecture depuis le FSx for ONTAP S3 Access Point de fonctionner également avec `OutputDestination=FSXN_S3AP`,
-et l'ensemble de la chaîne fonctionne avec une destination cohérente.
+UC16 est une chaîne dans laquelle chaque Lambda suivante relit la sortie de l'étape précédente (OCR → Classification →
+EntityExtraction → Redaction → IndexGeneration) ; elle relit donc depuis la même destination que celle d'écriture
+avec `get_bytes/get_text/get_json` de `shared/output_writer.py`.
+Ainsi, la relecture depuis le FSx for ONTAP S3 Access Point fonctionne aussi
+avec `OutputDestination=FSXN_S3AP`, et toute la chaîne s'exécute sur une destination cohérente.
 
-**Points d'attention** :
+**Remarques** :
 
-- Spécification de `S3AccessPointName` fortement recommandée (autoriser IAM pour les formats Alias et ARN)
-- Les objets de plus de 5 Go ne sont pas pris en charge par FSx for ONTAP S3 AP (spécification AWS), téléchargement multipart obligatoire
-- Le Lambda ComplianceCheck utilise uniquement DynamoDB et n'est donc pas affecté par `OutputDestination`
-- Le Lambda FoiaDeadlineReminder utilise uniquement DynamoDB + SNS et n'est donc pas affecté
+- Il est vivement recommandé de renseigner `S3AccessPointName` (IAM autorise à la fois la forme Alias et la forme ARN)
+- La taille d'objet maximale est de 50 GB (spécification AWS). Un PutObject unique va jusqu'à 5 GB ; au-delà, un téléversement multipart est obligatoire
+- La Lambda ComplianceCheck n'utilise que DynamoDB et n'est donc pas affectée par `OutputDestination`
+- La Lambda FoiaDeadlineReminder n'utilise que DynamoDB + SNS et n'est donc pas affectée
 - L'index OpenSearch est géré séparément par le paramètre `OpenSearchMode` (indépendant de `OutputDestination`)
-- Pour les contraintes liées aux spécifications AWS, consulter
-  [la section "Contraintes liées aux spécifications AWS et solutions de contournement" du README du projet](../README.md#aws-仕様上の制約と回避策)
+- Pour les contraintes issues de la spécification AWS, voir
+  [le README du projet](../README.fr.md)
   et [`docs/output-destination-patterns.md`](../../../../docs/output-destination-patterns.md)
+
+---
+
+## Nettoyage
+
+Une fois la démo terminée, supprimez les ressources avec les étapes suivantes :
+
+```bash
+# Supprimer la pile CloudFormation
+aws cloudformation delete-stack \
+  --stack-name fsxn-uc16-demo \
+  --region ap-northeast-1
+
+# Attendre la fin de la suppression
+aws cloudformation wait stack-delete-complete \
+  --stack-name fsxn-uc16-demo \
+  --region ap-northeast-1
+
+# Supprimer manuellement le compartiment S3 de sortie (s'il n'est pas vide)
+aws s3 rb s3://fsxn-uc16-demo-output-<account-id> --force
+```
+
+> **Remarque** : la libération des ENI d'une Lambda en VPC peut prendre 15 à 30 minutes (spécification AWS). Si la pile passe en `DELETE_FAILED`, réessayez au bout de quelques minutes.
 
 ---
 
 ## Captures d'écran UI/UX vérifiées
 
-Même approche que pour les démos Phase 7 UC15/16/17 et UC6/11/14 : cibler **les écrans UI/UX que les utilisateurs finaux
-voient réellement dans leur travail quotidien**. Les vues techniques (graphe Step Functions, événements de pile CloudFormation,
-etc.) sont consolidées dans `docs/verification-results-*.md`.
+Selon la même politique que les démos Phase 7 UC15/16/17 et UC6/11/14, la cible est **les écrans UI/UX que l'utilisateur final
+voit réellement dans son travail quotidien**. Les vues techniques (graphe Step Functions, événements de pile
+CloudFormation, etc.) sont regroupées dans `docs/verification-results-*.md`.
 
 ### Statut de vérification de ce cas d'usage
 
 - ✅ **Vérification E2E** : SUCCEEDED (Phase 7 Extended Round, commit b77fc3b)
-- 📸 **Capture UI/UX** : ✅ Terminée (Phase 8 Theme D, commit d7ebabd)
+- 📸 **Captures UI/UX** : ✅ terminées (Phase 8 Theme D, commit d7ebabd)
 
-### Captures d'écran existantes (vérification Phase 7)
+### Captures d'écran existantes (vérification de la Phase 7)
 
-![Vue graphique Step Functions (SUCCEEDED)](../../../../docs/screenshots/masked/uc16-demo/step-functions-graph-succeeded.png)
+![Step Functions Graph view（SUCCEEDED）](../../../../docs/screenshots/masked/uc16-demo/step-functions-graph-succeeded.png)
 
-![Bucket de sortie S3](../../../../docs/screenshots/masked/uc16-demo/s3-output-bucket.png)
+![Compartiment S3 de sortie](../../../../docs/screenshots/masked/uc16-demo/s3-output-bucket.png)
 
 ![Table DynamoDB retention](../../../../docs/screenshots/masked/uc16-demo/dynamodb-retention-table.png)
-### Écrans UI/UX cibles lors de la revérification (liste de captures recommandées)
 
-- Bucket de sortie S3 (ocr-results/, classified/, redacted/, compliance/)
-- Aperçu JSON des résultats OCR Textract (Cross-Region us-east-1)
-- Aperçu du document caviardé (Redaction)
+### Écrans UI/UX cibles pour une nouvelle vérification (liste de captures recommandée)
+
+- Compartiment S3 de sortie (ocr-results/, classified/, redacted/, compliance/)
+- Aperçu JSON du résultat OCR de Textract (Cross-Region us-east-1)
+- Aperçu d'un document caviardé (Redaction)
 - Table DynamoDB retention (gestion des délais FOIA)
-- Notification e-mail SNS de rappel FOIA
-- Index OpenSearch (résultats IndexGeneration, lorsque OpenSearchMode est activé)
-- Résultats de l'IA sur le volume FSx for ONTAP (mode FSXN_S3AP)
+- E-mail de notification SNS de rappel FOIA
+- Index OpenSearch (résultat d'IndexGeneration, lorsque OpenSearchMode est activé)
+- Livrables d'IA sur le volume FSx for ONTAP (en mode FSXN_S3AP)
 
 ### Guide de capture
 
 1. **Préparation** :
-   - Vérifier les prérequis avec `bash scripts/verify_phase7_prerequisites.sh` (présence VPC/S3 AP communs)
-   - Packager les Lambdas avec `UC=government-archives bash scripts/package_generic_uc.sh`
+   - Vérifier les prérequis avec `bash scripts/verify_phase7_prerequisites.sh` (présence du VPC/S3 AP communs)
+   - Empaqueter la Lambda avec `UC=government-archives bash scripts/package_generic_uc.sh`
    - Déployer avec `bash scripts/deploy_generic_ucs.sh UC16`
 
-2. **Placement des données d'exemple** :
-   - Télécharger des exemples PDF/images vers le préfixe `archives/` via l'Alias S3 AP
+2. **Placer les données d'exemple** :
+   - Téléverser des PDF/images d'exemple sous le préfixe `archives/` via l'alias du S3 AP
    - Démarrer Step Functions `fsxn-government-archives-demo-workflow` (entrée `{}`)
 
-3. **Capture** (fermer CloudShell/terminal, masquer le nom d'utilisateur en haut à droite du navigateur) :
-   - Vue d'ensemble du bucket de sortie S3 `fsxn-government-archives-demo-output-<account>`
-   - Aperçu JSON de sortie pour chaque étape OCR / Classification / Redaction
+3. **Capture** (fermer CloudShell et le terminal, masquer en noir le nom d'utilisateur en haut à droite du navigateur) :
+   - Vue d'ensemble du compartiment S3 de sortie `fsxn-government-archives-demo-output-<account>`
+   - Aperçu du JSON de sortie de chaque étape OCR / Classification / Redaction
    - Liste des éléments de la table DynamoDB retention
-   - E-mail de rappel FOIA SNS
+   - E-mail SNS de rappel FOIA
 
-4. **Traitement de masquage** :
-   - Masquage automatique avec `python3 scripts/mask_uc_demos.py government-archives-demo`
-   - Masquage supplémentaire selon `docs/screenshots/MASK_GUIDE.md` (si nécessaire)
+4. **Masquage** :
+   - Masquer automatiquement avec `python3 scripts/mask_uc_demos.py government-archives-demo`
+   - Ajouter des masques si nécessaire en suivant `docs/screenshots/MASK_GUIDE.md`
 
 5. **Nettoyage** :
    - Supprimer avec `bash scripts/cleanup_generic_ucs.sh UC16`
-   - Libération des ENI Lambda VPC en 15-30 minutes (spécification AWS)
-
----
-
-## Documentation associée
-
-> En cas de problème de déploiement ou d'exécution, consultez le [guide de déploiement](../../../../docs/en/deployment-guide.md#troubleshooting) commun.
-> Il recense les erreurs de déploiement courantes ainsi que les symptômes « exécution réussie mais résultat vide ».
+   - La libération des ENI de la Lambda en VPC prend 15 à 30 minutes (spécification AWS)
