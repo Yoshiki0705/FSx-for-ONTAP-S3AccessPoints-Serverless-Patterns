@@ -132,6 +132,8 @@ waiting; to remove it immediately in a verification environment, a cluster admin
 the recovery queue (`volume recovery-queue purge`, outside the portal). When a parent delete is
 blocked by clones, the UI lists the clones tied to that parent.
 
+> Sources and steps: the Hub section [The period when deleting a clone does not yet let you delete the parent](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/432cbd5382c5418e7cf18a1ad27b0716b77518c8/docs/en/domains/data-protection/notes/flexclone-creation-routes-and-workloads.md#the-period-when-deleting-a-clone-does-not-yet-let-you-delete-the-parent) has the AWS and NetApp documentation (the recovery queue keeps a deleted volume for at least 12 hours; `volume recovery-queue purge`) and the steps to check and clear it on FSx for ONTAP.
+
 ## Real-machine check results (2026-10-26, ONTAP 9.18.1P6)
 
 All actions were exercised once on a disposable SVM `teardownprobe`:

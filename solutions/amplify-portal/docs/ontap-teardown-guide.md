@@ -130,6 +130,8 @@ SVM は配下に非 root ボリュームが残っている間は削除できま�
 （`volume recovery-queue purge`、ポータルの対象外）。親削除がクローンに阻まれたときは、UI が
 その親に紐づくクローン一覧を提示します。
 
+> 出典と手順: Hub の[クローンを消しても親を消せない期間](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/432cbd5382c5418e7cf18a1ad27b0716b77518c8/docs/ja/domains/data-protection/notes/flexclone-creation-routes-and-workloads.md#クローンを消しても親を消せない期間)に、AWS と NetApp のドキュメントの該当箇所（回復キューに 12 時間以上残ること、`volume recovery-queue purge`）と、FSx for ONTAP での確認と解消の手順があります。
+
 ## 実機検証の結果（2026-10-26、ONTAP 9.18.1P6）
 
 使い捨ての SVM `teardownprobe` 配下で全アクションを一巡実行し、次を実測しました。

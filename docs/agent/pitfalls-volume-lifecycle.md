@@ -46,6 +46,8 @@ deleted」状態にして**既定 12 時間**キューに保持する。キュ�
 
 出典: [How to use the Volume Recovery Queue](https://kb.netapp.com/on-prem/ontap/Ontap_OS/OS-KBs/How_to_use_the_Volume_Recovery_Queue)。
 
+> 出典と手順: Hub の[クローンを消しても親を消せない期間](https://github.com/Yoshiki0705/FSx-for-ONTAP-Adoption-Playbook/blob/432cbd5382c5418e7cf18a1ad27b0716b77518c8/docs/ja/domains/data-protection/notes/flexclone-creation-routes-and-workloads.md#クローンを消しても親を消せない期間)に、AWS と NetApp のドキュメントの該当箇所（回復キューに 12 時間以上残ること、`volume recovery-queue purge`）と、FSx for ONTAP での確認と解消の手順があります。
+
 ### キューは REST から読めて、purge も `fsxadmin` で通る（2026-08-15 実測）
 
 **この項の以前の記述は誤りだった。**「`purge` は diag 権限が必要で FSx の `fsxadmin` では
