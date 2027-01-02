@@ -230,14 +230,25 @@ def test_baselines_match_the_current_tree() -> None:
     )
 
 
-def test_by_source_collapses_findings_into_work_items(capsys: pytest.CaptureFixture[str]) -> None:
+def test_by_source_collapses_findings_into_work_items(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
     """269 findings is not 269 problems, and a bare count is not actionable.
 
     They come from 51 source documents, most contributing exactly 7 — one per
     locale, because the six non-English translations were produced in one batch and
     none received the sections the Japanese source gained afterwards. The unit of
     work is the source document.
+
+    The real backlog reached 0, so the findings are synthesised: two source documents,
+    three locales each.
     """
+    fake = [
+        f"docs/{name}.{lang}.md: 5 headings, source docs/{name}.md has 6 (delta -1)"
+        for name in ("a", "b")
+        for lang in ("ko", "fr", "de")
+    ]
+    monkeypatch.setattr(parity, "analyse", lambda only=None: ([], fake, 210))
     assert parity.main(["--by-source"]) == 0
     out = capsys.readouterr().out
     _, structure, _ = parity.analyse()
@@ -251,12 +262,16 @@ def test_by_source_is_a_report_not_a_gate() -> None:
     assert parity.main(["--by-source"]) == 0
 
 
-def test_strict_mode_fails_while_gaps_remain() -> None:
+def test_strict_mode_fails_while_gaps_remain(monkeypatch: pytest.MonkeyPatch) -> None:
     """--strict is the mode for clearing one group; it must not pass vacuously."""
+    fake = ["docs/a.ko.md: 5 headings, source docs/a.md has 6 (delta -1)"]
+    monkeypatch.setattr(parity, "analyse", lambda only=None: ([], fake, 210))
     assert parity.main(["--strict", "--quiet"]) == 1
 
 
-def test_exceeding_the_structural_baseline_fails() -> None:
+def test_exceeding_the_structural_baseline_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = ["docs/a.ko.md: 5 headings, source docs/a.md has 6 (delta -1)"]
+    monkeypatch.setattr(parity, "analyse", lambda only=None: ([], fake, 210))
     assert parity.main(["--max-missing", "999999", "--max-structure", "0", "--quiet"]) == 1
 
 

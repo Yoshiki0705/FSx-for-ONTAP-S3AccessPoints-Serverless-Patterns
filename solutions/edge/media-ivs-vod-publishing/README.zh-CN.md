@@ -217,6 +217,15 @@ VOD 发布不仅依赖自动判定。基于包的**完整性信号**计算 publi
 > **Governance Note**：分发不强制 ONTAP 文件权限。边界由摄取范围限制、审批运营、Human Review 与 CloudFront
 > 源访问控制保障。技术验证不替代法律、合规与隐私评估。
 
+### 职责分工（RACI / Public Sector 视角）
+
+| 角色 | 职责 |
+|---|---|
+| 数据所有者 (Data Owner) | 对分发素材的分类、所在地和能否公开负最终责任 |
+| 审批人 (Approver) | 审批要公开的 VOD，确认是否属于 Human Review 对象 |
+| 审计追踪评审人 (Audit Reviewer) | 定期评审 publish 清单和分发日志 |
+| 运维负责人 (Ops Owner) | 接收告警、处理故障、执行回滚 |
+
 ## Scaffold 约束（明示）
 
 - 本脚手架以 **EVENT_DRIVEN**（IVS Recording End → EventBridge → Step Functions）为主。`POLLING` 扫描

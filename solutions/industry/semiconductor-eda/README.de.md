@@ -293,22 +293,124 @@ UC6 verwendet die folgenden Services:
 - [AWS Storage Blog: AI-powered analytics on enterprise file data](https://aws.amazon.com/blogs/storage/enabling-ai-powered-analytics-on-enterprise-file-data-configuring-s3-access-points-for-amazon-fsx-for-netapp-ontap-with-active-directory/)
 - [Guidance: Scaling EDA on AWS](https://aws.amazon.com/solutions/guidance/scaling-electronic-design-automation-on-aws/)
 
+## Integration mit Amazon Quick (KI-gestützte Nutzung von EDA-Daten)
+
+Wenn Sie die von UC6 erzeugten DRC-Statistiken, Design-Metadaten und Review-Zusammenfassungen mit **Amazon Quick** (Weiterentwicklung von Amazon QuickSight) verbinden, kann das gesamte EDA-Team in natürlicher Sprache auf Daten zur Designqualität zugreifen.
+
+### Zuordnung der Quick-Funktionen zu den UC6-Ausgaben
+
+| Quick-Funktion | UC6-Integrationspunkt | Datentyp |
+|-----------|-----------------|-----------|
+| **Quick Index / Research** | Unstrukturierte Suche über Designdateien + Bedrock-Review-Zusammenfassungen auf dem S3 AP | GDS/OASIS + Berichte (md/json) |
+| **Quick Sight** | BI-Dashboards aus den DRC-Statistiktabellen in Athena/Glue | Strukturierte Daten (Parquet/CSV) |
+| **Quick Flows** | Automatisches Anlegen von Review-Anfragen, wenn DRC-Anomalien erkannt werden | Aktionsautomatisierung (json) |
+| **Quick Automate** | Triage der Regression-Ergebnisse → automatische Zuweisung von Verantwortlichen | Durchgängiger Prozess |
+
+### Einrichtungsschritte (Überblick)
+
+1. FSx for ONTAP S3 AP erstellen (die Schritte des AWS-Hands-on-Labs verwenden einen AD-Benutzer (Windows identity))
+2. Amazon-Quick-Konsole → Integrations → Knowledge bases → Amazon S3
+3. `s3://<S3-AP-alias>` als S3-Bucket-URL eingeben und synchronisieren
+4. DRC-Statistik-Dashboard: Athena als Quick-Sight-Datensatz hinzufügen
+5. Mit Quick Flows Warnungen und Review-Anfragen bei Überschreitung von DRC-Schwellenwerten automatisieren
+
+> **Quelle der Schritte**: Der obige Ablauf folgt dem [AWS-Workshop-Studio-Hands-on-Lab](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/08-quicksuite/61-setup). Die detaillierten Schritte finden Sie dort.
+>
+> **Hier stand früher: „Der S3 AP muss mit einer AD-basierten Windows identity konfiguriert werden (mit einer UNIX identity lässt sich die Datenzugriffsrolle von Quick nicht zur AP-Richtlinie hinzufügen)". Diese Aussage wurde zurückgezogen.** `MalformedPolicy: Invalid principal` ist ein Validierungsfehler für IAM-Principals; `FileSystemIdentity` (Konfiguration auf der ONTAP-Seite) taucht im Validierungspfad der AP-Richtlinie nicht auf. Es wurde gemessen, dass sich auf einen AP auf einem Volume mit UNIX-Sicherheitsstil eine AP-Richtlinie mit einer IAM-Rolle als `Principal` anwenden lässt ([Autorisierungsmodell der S3 AP](../../../docs/s3ap-authorization-model.en.md)). Die Ursache des damaligen Fehlers ist nicht bestätigt. Der AD-Benutzer ist die vom Hands-on-Lab gewählte Konfiguration; dass er eine Anforderung von Quick ist, wurde nicht nachgewiesen.
+
+### Anwendungsbeispiele für EDA-Teams
+
+| Szenario | Mit Quick ermöglichte Erfahrung |
+|---------|---------------------|
+| Designer prüft DRC-Trends | In natürlicher Sprache fragen: „Welche 5 Zellen hatten letzte Woche die meisten DRC-Fehler?" |
+| Teamleiter ruft Qualitätsberichte ab | Design-Review-Zusammenfassungen mit Quick Research übergreifend durchsuchen |
+| Manager automatisiert den Wochenbericht | Quick Flows versendet jeden Montag eine E-Mail mit der DRC-Statistikzusammenfassung |
+| Triage der Regression-Ergebnisse eines neuen Prozessknotens | Quick Automate klassifiziert Fehler → weist Verantwortliche zu → legt Jira-Tickets an |
+
+### Zugehörige Muster
+
+- [Amazon Quick Agentic Workspace (UC30)](../../genai/quick-agentic-workspace/) — Vollständige Implementierung eines agentischen Arbeitsbereichs, der alle Funktionen von Quick Suite nutzt
+- [Verifizierungsskript: verify-quick-s3ap.sh](../../../scripts/verify-quick-s3ap.sh) — E2E-Verifizierung vom Aufbau der AD-Umgebung bis zur Quick-Verbindung
+
+---
+
 ## Workshop-validierte EDA-Szenarien
 
 > **Hands-on Lab**: [FSx for ONTAP S3 Access Points Workshop](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US)
+>
+> Detaillierter Integrationsleitfaden: [Workshop-EDA-Integrationsleitfaden](../../../docs/en/workshop-eda-integration.md)
 
-| EDA-Tool | Log-Typ | UC6-Verarbeitung |
-|----------|---------|-----------------|
-| LSF (IBM Spectrum) | Job-Scheduling | Ressourcennutzungs-Aggregation |
-| Cadence ncvlog/ncelab | Kompilierung | Fehler-/Warnungszählung |
-| Cadence Xcelium | Simulation | PASS/FAIL/UVM_FATAL-Erkennung |
-| Coverage Analysis | Nachverarbeitung | Abdeckungsgrad-Aggregation |
+In AWS Workshop Studio validierte EDA-Workflow-Szenarien lassen sich mit diesem UC6-Muster produktiv einsetzen.
 
-| Trigger-Methode | Latenz | Komplexität | Pattern-Support |
-|----------------|--------|------------|:---:|
+### Datengenerierung (Module 06)
+
+Der Workshop erzeugt synthetisch 500 EDA-Jobs mit rund 2.000 Logdateien und deckt folgende Toolchain ab:
+
+| EDA-Tool | Log-Typ | Verarbeitung in UC6 |
+|-----------|---------|-------------|
+| LSF (IBM Spectrum) | Job-Scheduling | Aggregation der Ressourcennutzung, Identifikation von Engpässen |
+| Cadence ncvlog/ncelab | Kompilierung | Zählung von Fehlern/Warnungen, Aggregation je Modul |
+| Cadence Xcelium | Simulation | Erkennung von PASS/FAIL/UVM_FATAL, Triage |
+| Coverage Analysis | Nachverarbeitung | Aggregation der Abdeckungsrate, Schwellenwert-Warnungen |
+
+> Keine Lizenzen erforderlich — alle Szenarien lassen sich mit synthetischen Daten in DemoMode=true ausprobieren.
+
+### Athena-SQL-Analyse (Module 13)
+
+SQL-Abfragen direkt auf CSV-Daten im S3 AP ausführen, um EDA-Regression zu analysieren:
+
+```sql
+-- Fehleranzahl je Modul
+SELECT module_name, COUNT(*) as failure_count
+FROM eda_regression WHERE status = 'FAIL'
+GROUP BY module_name ORDER BY failure_count DESC;
+
+-- Timing-Verletzungen identifizieren
+SELECT job_id, module_name, timing_slack
+FROM eda_regression WHERE timing_slack < 0
+ORDER BY timing_slack ASC LIMIT 20;
+
+-- Ursachenanalyse von Lizenzausfällen
+SELECT license_feature, COUNT(*) as checkout_failures
+FROM eda_regression WHERE error_type = 'LICENSE_CHECKOUT_FAILED'
+GROUP BY license_feature ORDER BY checkout_failures DESC;
+```
+
+### Glue Data Catalog (Module 14)
+
+Mit einem Glue Crawler das Datenschema im S3 AP automatisch erkennen und einheitlich aus Athena / Quick Sight / SageMaker darauf zugreifen:
+
+```yaml
+# IAM-Richtlinie: Glue Crawler → S3 AP
+- Sid: GlueCrawlerS3APAccess
+  Effect: Allow
+  Action:
+    - s3:GetObject
+    - s3:ListBucket
+  Resource:
+    - !Sub "arn:aws:s3:${AWS::Region}:${AWS::AccountId}:accesspoint/${S3AccessPointName}"
+    - !Sub "arn:aws:s3:${AWS::Region}:${AWS::AccountId}:accesspoint/${S3AccessPointName}/object/*"
+```
+
+### Ereignisgesteuerte Verarbeitung (Module 15)
+
+EventBridge Scheduler + Lambda analysieren die Logs nach Abschluss einer Regression automatisch und melden UVM_FATAL-Fehler sofort:
+
+| Trigger-Methode | Latenz | Implementierungskomplexität | Unterstützung durch dieses Muster |
+|------------|------------|-----------|:---:|
 | EventBridge Scheduler (Polling) | Minuten bis Stunden | Niedrig | ✅ TriggerMode=POLLING |
-| FPolicy → EventBridge (Event-gesteuert) | Sekunden bis Minuten | Hoch | ✅ TriggerMode=EVENT_DRIVEN |
-| S3 Event Notifications | — | — | ❌ Nicht unterstützt für S3 AP |
+| FPolicy → EventBridge (ereignisgesteuert) | Sekunden bis Minuten | Hoch | ✅ TriggerMode=EVENT_DRIVEN |
+| S3 Event Notifications | — | — | ❌ Für S3 AP nicht unterstützt |
+
+### Quick Automations (Module 12)
+
+Automatisierungsszenarien für EDA-Teams:
+
+| Automatisierung | Trigger | Aktion |
+|--------|---------|-----------|
+| Tägliche Triage | Jeden Morgen 9:00 | E-Mail mit Zusammenfassung der Regression-Fehler |
+| Coverage-Gate | Echtzeit | Warnung, wenn die Modulabdeckung < 80 % ist |
+| Lizenzüberwachung | Alle 15 Minuten | Wiederholte Checkout-Fehler erkennen und melden |
 
 ---
 

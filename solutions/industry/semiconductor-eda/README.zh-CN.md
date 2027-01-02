@@ -293,22 +293,124 @@ UC6 使用以下服务：
 - [AWS Storage Blog: AI-powered analytics on enterprise file data](https://aws.amazon.com/blogs/storage/enabling-ai-powered-analytics-on-enterprise-file-data-configuring-s3-access-points-for-amazon-fsx-for-netapp-ontap-with-active-directory/)
 - [Guidance: Scaling EDA on AWS](https://aws.amazon.com/solutions/guidance/scaling-electronic-design-automation-on-aws/)
 
+## Amazon Quick 集成（EDA 数据的 AI 应用）
+
+将 UC6 生成的 DRC 统计、设计元数据和评审摘要与 **Amazon Quick**（Amazon QuickSight 的扩展版）集成后，整个 EDA 团队都可以用自然语言访问设计质量数据。
+
+### Quick 各功能与 UC6 输出的对应
+
+| Quick 功能 | UC6 集成点 | 数据类型 |
+|-----------|-----------------|-----------|
+| **Quick Index / Research** | 对 S3 AP 上的设计文件 + Bedrock 评审摘要进行非结构化检索 | GDS/OASIS + 报告 (md/json) |
+| **Quick Sight** | 将 Athena/Glue 的 DRC 统计表做成 BI 仪表板 | 结构化数据 (Parquet/CSV) |
+| **Quick Flows** | 检测到 DRC 异常时自动创建评审请求 | 操作自动化 (json) |
+| **Quick Automate** | Regression 结果分诊 → 自动分配负责人 | 端到端流程 |
+
+### 设置步骤（概要）
+
+1. 创建 FSx for ONTAP S3 AP（AWS 动手实验的步骤使用 AD 用户（Windows identity））
+2. Amazon Quick 控制台 → Integrations → Knowledge bases → Amazon S3
+3. 在 S3 bucket URL 中输入 `s3://<S3-AP-alias>` 并同步
+4. DRC 统计仪表板：将 Athena 添加为 Quick Sight 数据集
+5. 使用 Quick Flows 自动化 DRC 超出阈值时的告警和评审请求
+
+> **步骤出处**：以上内容遵循 [AWS Workshop Studio 动手实验](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/08-quicksuite/61-setup) 的流程。详细步骤请参阅该页面。
+>
+> **此处以前写过"S3 AP 必须使用基于 AD 的 Windows identity 配置（UNIX identity 无法将 Quick 的数据访问角色添加到 AP 策略）"，现已撤回。** `MalformedPolicy: Invalid principal` 是 IAM 主体的验证错误，`FileSystemIdentity`（ONTAP 侧的配置）不会出现在 AP 策略的验证路径中。已实测确认，可以对 UNIX 安全样式卷上的 AP 应用以 IAM 角色作为 `Principal` 的 AP 策略（[S3 AP 授权模型](../../../docs/s3ap-authorization-model.en.md)）。当时失败的原因尚未确认。AD 用户是动手实验采用的配置，并未确认是 Quick 侧的要求。
+
+### 面向 EDA 团队的用例示例
+
+| 场景 | 通过 Quick 实现的体验 |
+|---------|---------------------|
+| 设计人员查看 DRC 趋势 | 用自然语言提问"上周 DRC 错误最多的前 5 个单元是什么？" |
+| 团队负责人获取质量报告 | 用 Quick Research 跨文档检索设计评审摘要 |
+| 经理自动化周报 | 用 Quick Flows 在每周一发送 DRC 统计摘要邮件 |
+| 新工艺节点的 Regression 结果分诊 | 用 Quick Automate 进行错误分类 → 分配负责人 → 创建 Jira 工单 |
+
+### 相关模式
+
+- [Amazon Quick Agentic Workspace (UC30)](../../genai/quick-agentic-workspace/) — 充分利用 Quick Suite 全部功能的智能体式工作空间的完整实现
+- [验证脚本：verify-quick-s3ap.sh](../../../scripts/verify-quick-s3ap.sh) — 从 AD 环境搭建到 Quick 连接的 E2E 验证
+
+---
+
 ## Workshop 验证的 EDA 场景
 
-> **动手实验**: [FSx for ONTAP S3 Access Points Workshop](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US)
+> **动手实验 Lab**：[FSx for ONTAP S3 Access Points Workshop](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US)
+>
+> 详细集成指南：[Workshop EDA 集成指南](../../../docs/en/workshop-eda-integration.md)
 
-| EDA 工具 | 日志类型 | UC6 处理 |
-|----------|---------|----------|
-| LSF (IBM Spectrum) | 作业调度 | 资源使用量汇总 |
-| Cadence ncvlog/ncelab | 编译 | 错误/警告计数 |
-| Cadence Xcelium | 仿真 | PASS/FAIL/UVM_FATAL 检测 |
-| Coverage Analysis | 后处理 | 覆盖率汇总 |
+在 AWS Workshop Studio 中验证过的 EDA 工作流场景，可以用本 UC6 模式投入生产。
 
-| 触发方式 | 延迟 | 实现复杂度 | 模式支持 |
-|---------|------|-----------|:---:|
+### 数据生成（Module 06）
+
+Workshop 合成生成 500 个 EDA 作业和约 2,000 个日志文件，涵盖以下工具链：
+
+| EDA 工具 | 日志类型 | UC6 中的处理 |
+|-----------|---------|-------------|
+| LSF (IBM Spectrum) | 作业调度 | 资源使用量汇总、识别瓶颈 |
+| Cadence ncvlog/ncelab | 编译 | 错误/警告计数、按模块汇总 |
+| Cadence Xcelium | 仿真 | 检测 PASS/FAIL/UVM_FATAL、分诊 |
+| Coverage Analysis | 后处理 | 覆盖率汇总、阈值告警 |
+
+> 无需许可证 — 使用合成数据，可在 DemoMode=true 下体验全部场景。
+
+### Athena SQL 分析（Module 13）
+
+对 S3 AP 上的 CSV 数据直接执行 SQL 查询，分析 EDA Regression：
+
+```sql
+-- 按模块统计失败数
+SELECT module_name, COUNT(*) as failure_count
+FROM eda_regression WHERE status = 'FAIL'
+GROUP BY module_name ORDER BY failure_count DESC;
+
+-- 识别时序违例
+SELECT job_id, module_name, timing_slack
+FROM eda_regression WHERE timing_slack < 0
+ORDER BY timing_slack ASC LIMIT 20;
+
+-- 分析许可证故障的原因
+SELECT license_feature, COUNT(*) as checkout_failures
+FROM eda_regression WHERE error_type = 'LICENSE_CHECKOUT_FAILED'
+GROUP BY license_feature ORDER BY checkout_failures DESC;
+```
+
+### Glue Data Catalog（Module 14）
+
+用 Glue Crawler 自动检测 S3 AP 上的数据架构，并从 Athena / Quick Sight / SageMaker 统一访问：
+
+```yaml
+# IAM 策略：Glue Crawler → S3 AP
+- Sid: GlueCrawlerS3APAccess
+  Effect: Allow
+  Action:
+    - s3:GetObject
+    - s3:ListBucket
+  Resource:
+    - !Sub "arn:aws:s3:${AWS::Region}:${AWS::AccountId}:accesspoint/${S3AccessPointName}"
+    - !Sub "arn:aws:s3:${AWS::Region}:${AWS::AccountId}:accesspoint/${S3AccessPointName}/object/*"
+```
+
+### 事件驱动处理（Module 15）
+
+用 EventBridge Scheduler + Lambda 在 Regression 完成后自动分析日志，并立即通知 UVM_FATAL 错误：
+
+| 触发方式 | 延迟 | 实现复杂度 | 本模式支持 |
+|------------|------------|-----------|:---:|
 | EventBridge Scheduler (轮询) | 分钟~小时 | 低 | ✅ TriggerMode=POLLING |
 | FPolicy → EventBridge (事件驱动) | 秒~分钟 | 高 | ✅ TriggerMode=EVENT_DRIVEN |
-| S3 Event Notifications | — | — | ❌ S3 AP 不支持 |
+| S3 Event Notifications | — | — | ❌ 不支持 S3 AP |
+
+### Quick Automations（Module 12）
+
+面向 EDA 团队的自动化场景：
+
+| 自动化 | 触发条件 | 动作 |
+|--------|---------|-----------|
+| 每日分诊 | 每天早上 9:00 | 发送 Regression 失败摘要邮件 |
+| 覆盖率门禁 | 实时 | 模块覆盖率 < 80% 时告警 |
+| 许可证监控 | 每 15 分钟 | 检测并通知反复出现的检出失败 |
 
 ---
 

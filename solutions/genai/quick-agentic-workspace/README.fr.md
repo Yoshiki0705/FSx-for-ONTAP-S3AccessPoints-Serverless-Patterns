@@ -108,6 +108,36 @@ curl -X POST https://<api-id>.execute-api.ap-northeast-1.amazonaws.com/prod/acti
 
 Détails : [docs/investigations/agentcore-web-search-fsxn-integration.md](../../../docs/investigations/agentcore-web-search-fsxn-integration.md)
 
+## AgentCore MCP Gateway (validé par le Workshop Module 09)
+
+> [AWS Workshop: Deploy AgentCore Gateway](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/09-agentcore)
+
+Contrairement à la Knowledge Base (recherche sur un instantané de l'index), l'AgentCore MCP Gateway **lit les fichiers en direct, en temps réel** via le S3 AP. L'agent peut parcourir les répertoires, lire un fichier précis et effectuer une recherche transversale dans les logs.
+
+### Guide de choix : Knowledge Base ou AgentCore
+
+| Approche | Fraîcheur des données | Coût de mise en œuvre | Scénarios adaptés |
+|------|-----------|-----------|---------------|
+| **Quick Index (KB)** | Dépend du moment de synchronisation | Faible (configuration dans la console uniquement) | Questions-réponses standard, recherche documentaire |
+| **AgentCore (MCP)** | Toujours à jour | Moyen (Cognito + Lambda + Gateway) | Raisonnement en plusieurs étapes, analyse transversale des logs |
+
+### Composants construits dans le Workshop
+
+1. **Cognito User Pool** — Authentification OAuth 2.0
+2. **Fonction Lambda** — Expose les opérations list / read / search via le S3 AP
+3. **AgentCore MCP Gateway** — Relie Quick Suite et Lambda via le protocole MCP
+4. **Quick Suite MCP Integration** — Analyse de logs agentique
+
+### Exemples de questions (AI-Powered Analytics, Module 10)
+
+```
+« Combien de tests ont échoué en simulation ? »
+« Quel est le type d'erreur le plus fréquent ? »
+« Affiche les tests présentant des violations de timing »
+« Quel module a le plus d'avertissements ? »
+« Fais une synthèse des résultats de test »
+```
+
 ## Composition rôle × service (conforme aux rôles cibles d'Amazon Quick)
 
 Les rôles sont les sept ciblés par Amazon Quick — **sales / marketing / IT / operations / finance / legal** (FAQ) — auxquels s'ajoute **developers**, qui dispose d'une page dédiée. Les données sont organisées par service utilisé (Index / Sight / Flows).

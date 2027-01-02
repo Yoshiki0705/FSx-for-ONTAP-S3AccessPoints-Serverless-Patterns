@@ -108,6 +108,36 @@ curl -X POST https://<api-id>.execute-api.ap-northeast-1.amazonaws.com/prod/acti
 
 詳情：[docs/investigations/agentcore-web-search-fsxn-integration.md](../../../docs/investigations/agentcore-web-search-fsxn-integration.md)
 
+## AgentCore MCP Gateway（已通過 Workshop Module 09 驗證）
+
+> [AWS Workshop: Deploy AgentCore Gateway](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/09-agentcore)
+
+與 Knowledge Base（索引快照搜尋）不同，AgentCore MCP Gateway 透過 S3 AP **即時直接讀取檔案**。代理可以瀏覽目錄、讀取指定檔案，並跨日誌搜尋。
+
+### Knowledge Base 與 AgentCore 的選擇指南
+
+| 方式 | 資料新鮮度 | 實作成本 | 適用情境 |
+|------|-----------|-----------|---------------|
+| **Quick Index (KB)** | 取決於同步時機 | 低（僅需主控台設定） | 固定形式的問答、文件搜尋 |
+| **AgentCore (MCP)** | 永遠最新 | 中（Cognito + Lambda + Gateway） | 多步驟推理、跨日誌分析 |
+
+### Workshop 中建置的元件
+
+1. **Cognito User Pool** — OAuth 2.0 驗證
+2. **Lambda 函式** — 透過 S3 AP 公開 list / read / search 操作
+3. **AgentCore MCP Gateway** — 以 MCP 協定連接 Quick Suite 與 Lambda
+4. **Quick Suite MCP Integration** — 代理式日誌分析
+
+### 範例問題（AI-Powered Analytics, Module 10）
+
+```
+「模擬中失敗了多少項？」
+「最常見的錯誤類型是什麼？」
+「顯示有時序違規的測試」
+「警告最多的模組是哪個？」
+「把測試結果做成摘要」
+```
+
 ## 角色 × 服務構成 (符合 Amazon Quick 設想角色)
 
 角色是 Amazon Quick 面向的 **sales / marketing / IT / operations / finance / legal**（FAQ），再加上擁有專用頁面的 **developers**，共 7 個角色。資料依所用服務（Index / Sight / Flows）整理。

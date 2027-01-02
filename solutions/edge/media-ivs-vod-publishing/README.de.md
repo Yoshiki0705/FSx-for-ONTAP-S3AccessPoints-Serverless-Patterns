@@ -234,6 +234,15 @@ Vollständige Details in [validation-matrix.md](validation-matrix.md).
 > des Ingest-Umfangs, Freigabeabläufe, Human Review und CloudFront-Origin-Zugriffskontrolle sichergestellt.
 > Technische Validierung ersetzt keine rechtliche, Compliance- und Datenschutzprüfung.
 
+### Aufgabenverteilung (RACI / Public-Sector-Sicht)
+
+| Rolle | Verantwortung |
+|---|---|
+| Datenverantwortlicher (Data Owner) | Letztverantwortung für Klassifizierung, Standort und Veröffentlichungsfreigabe des auszuliefernden Materials |
+| Freigeber (Approver) | Gibt zu veröffentlichende VODs frei. Prüft Elemente, die der Human Review unterliegen |
+| Prüfer der Audit-Spur (Audit Reviewer) | Regelmäßige Prüfung von Publish-Manifest und Auslieferungslogs |
+| Betriebsverantwortlicher (Ops Owner) | Entgegennahme von Alarmen, Störungsbehebung, Durchführung von Rollbacks |
+
 ## Scaffold-Einschränkungen (explizit)
 
 - Dieses Scaffold zielt auf **EVENT_DRIVEN** (IVS Recording End → EventBridge → Step Functions). `POLLING` scannt

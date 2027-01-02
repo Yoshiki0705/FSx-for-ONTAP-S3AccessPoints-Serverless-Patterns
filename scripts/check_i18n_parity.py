@@ -103,7 +103,9 @@ FENCE = re.compile(r"^\s*```")
 #   translated in full into all seven locales. No demo-guide.md is left in the backlog.
 DEFAULT_MAX_MISSING = 0
 #   92 -> 24 when architecture.md of ten industry patterns was translated into all seven locales.
-DEFAULT_MAX_STRUCTURE = 24
+#   24 -> 0 when the last four READMEs (semiconductor-eda, quick-agentic-workspace, amplify-portal,
+#   media-ivs-vod-publishing) gained their missing sections in all six locales.
+DEFAULT_MAX_STRUCTURE = 0
 
 
 def tracked() -> set[str]:

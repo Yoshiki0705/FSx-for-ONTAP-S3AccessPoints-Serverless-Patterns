@@ -8,6 +8,15 @@ Webbasiertes Dateiportal zum Durchsuchen, Verarbeiten und Anzeigen von Ergebniss
 
 AWS bietet Bausteine (S3 API, Cognito, AppSync), aber keinen integrierten verwalteten Service, der ein Box/Google Drive-ähnliches Dateiverwaltungserlebnis für NAS-Daten auf FSx for ONTAP bietet. Um Endnutzern browserbasierter Dateizugriff, Verarbeitungsauslöser und Ergebnisanzeige zu bieten, müssen Sie Ihre eigene Lösung zusammenstellen. Dieses Projekt ist eine solche Zusammenstellung mit Amplify Gen2.
 
+### Warum Amplify Gen2?
+
+[AWS Amplify Gen2](https://docs.amplify.aws/) ist ein Code-First-Framework auf TypeScript-Basis, mit dem sich Full-Stack-Webanwendungen auf AWS ohne Serververwaltung erstellen lassen. Für dieses Projekt bedeutet das:
+- **Kein Webserver zu betreiben** — React-Frontend + Serverless-Backend (Lambda, AppSync, Cognito)
+- **Integrierte Authentifizierung** — Cognito übernimmt Registrierung, MFA und Enterprise-SSO (SAML/OIDC)
+- **Direkte AWS-Integration** — S3 AP, Bedrock (KI), Step Functions und Athena lassen sich mit minimalem Code anbinden
+- **Deployment per Git push** — `git push` löst Build und Deployment automatisch aus
+- **Per CDK erweiterbar** — beliebige AWS-Ressourcen hinzufügen, wenn die Standardfunktionen nicht reichen
+
 Siehe auch: [UI-Auswahlguide für das Dateiportal (Amplify / Nextcloud / Custom)](../../docs/file-portal-amplify-gen2.md)
 
 ## Dokumentation
