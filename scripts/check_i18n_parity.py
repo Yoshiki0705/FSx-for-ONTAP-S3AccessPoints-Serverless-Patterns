@@ -95,8 +95,11 @@ FENCE = re.compile(r"^\s*```")
 #   chemical-sds-management, nonprofit-grant-management, real-estate-portfolio,
 #   sustainability-esg-reporting, utilities-asset-inspection) were translated in full
 #   into all seven locales, replacing summaries of 6-12 headings with the 20 of the source.
+#   148 -> 127 when the defense-satellite, government-archives and smart-city-geospatial demo
+#   guides replaced the 30-minute demo script translations with the step-by-step guide of the
+#   Japanese source, in all seven locales.
 DEFAULT_MAX_MISSING = 0
-DEFAULT_MAX_STRUCTURE = 148
+DEFAULT_MAX_STRUCTURE = 127
 
 
 def tracked() -> set[str]:
