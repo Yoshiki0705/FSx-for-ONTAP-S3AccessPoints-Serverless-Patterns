@@ -91,8 +91,12 @@ FENCE = re.compile(r"^\s*```")
 #   Amplify Hosting and KNFSD demo guides gained the sections their English twins already had. 225 -> 190 when the FlexClone scenario
 #   was translated into all seven locales of the five guides that only lacked that section
 #   (financial-idp, genomics-pipeline, healthcare-dicom, media-vfx, semiconductor-eda).
+#   190 -> 148 when the six short template demo guides (hr-document-screening,
+#   chemical-sds-management, nonprofit-grant-management, real-estate-portfolio,
+#   sustainability-esg-reporting, utilities-asset-inspection) were translated in full
+#   into all seven locales, replacing summaries of 6-12 headings with the 20 of the source.
 DEFAULT_MAX_MISSING = 0
-DEFAULT_MAX_STRUCTURE = 190
+DEFAULT_MAX_STRUCTURE = 148
 
 
 def tracked() -> set[str]:

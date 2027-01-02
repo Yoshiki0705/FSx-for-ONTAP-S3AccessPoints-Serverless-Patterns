@@ -4,19 +4,65 @@
 
 ## Executive Summary
 
-This demo showcases an automated pipeline where AI/ML services analyze files on FSx for ONTAP via S3 Access Points.
+Diese Demo zeigt eine Pipeline, in der KI/ML-Dienste Dateien auf FSx for ONTAP über S3 Access Points automatisch analysieren.
 
-**Estimated Time**: 3–5 minutes
+**Geschätzte Dauer**: 3–5 Minuten
 
 ---
 
-## Quick Start
+## Target Audience & Persona
+
+| Punkt | Details |
+|------|------|
+| **Position** | HR-Recruiting-Manager / Talent-Acquisition-Verantwortliche |
+| **Tägliche Arbeit** | Bewerbungen entgegennehmen und vorauswählen, Kandidaten bewerten, Vorstellungsgespräche koordinieren |
+| **Herausforderung** | Manuelle Vorauswahl einer großen Zahl von Lebensläufen und beruflichen Werdegängen, Vermeidung von Voreingenommenheit |
+| **Erwartetes Ergebnis** | Automatische Vorauswahl der Bewerbungen und Bewertung der Kandidaten |
+
+---
+
+## Schritt-für-Schritt-Bereitstellung und -Prüfung
+
+### Step 1: Voraussetzungen prüfen
+
+```bash
+aws --version          # AWS CLI v2
+sam --version          # SAM CLI
+python3 --version      # Python 3.9+
+aws sts get-caller-identity
+```
+
+### Step 2: Repository klonen und Verzeichnis wechseln
 
 ```bash
 git clone https://github.com/Yoshiki0705/FSx-for-ONTAP-S3AccessPoints-Serverless-Patterns.git fsxn-s3ap-serverless-patterns
 cd fsxn-s3ap-serverless-patterns/solutions/industry/hr-document-screening
-# 前提: AWS SAM CLI が必要です。sam build がコードと共有レイヤーを自動でパッケージングします。
+```
+
+### Step 3: Beispieldaten für den Test ablegen
+
+Legen Sie die Beispieldaten auf dem FSx-for-ONTAP-Volume ab.
+
+
+**Beispiel für NFS-Mount und Dateiablage:**
+
+```bash
+# NFS-Mount von FSx for ONTAP
+sudo mount -t nfs <FSx-ONTAP-DATA-LIF-IP>:/vol1 /mnt/fsxn
+
+# Beispieldaten ablegen
+cp -r sample-data/* /mnt/fsxn/<prefix>/
+```
+
+### Step 4: SAM-Build und Bereitstellung
+
+```bash
+# Voraussetzung: AWS SAM CLI ist erforderlich. sam build packt den Code und den gemeinsamen Layer automatisch.
 sam build
+
+cp samconfig.toml.example samconfig.toml
+# samconfig.toml bearbeiten
+
 sam deploy \
   --stack-name fsxn-hr-screening-demo \
   --parameter-overrides \
@@ -29,30 +75,134 @@ sam deploy \
   --region ap-northeast-1
 ```
 
+### Step 5: Workflow manuell ausführen
+
+```bash
+STATE_MACHINE_ARN=$(aws cloudformation describe-stacks \
+  --stack-name fsxn-hr-screening-demo \
+  --query "Stacks[0].Outputs[?OutputKey=='WorkflowStateMachineArn'].OutputValue" \
+  --output text --region ap-northeast-1)
+
+aws stepfunctions start-execution \
+  --state-machine-arn $STATE_MACHINE_ARN \
+  --region ap-northeast-1
+```
+
+### Step 6: Ausgabe prüfen
+
+```bash
+OUTPUT_BUCKET=$(aws cloudformation describe-stacks \
+  --stack-name fsxn-hr-screening-demo \
+  --query "Stacks[0].Outputs[?OutputKey=='OutputBucketName'].OutputValue" \
+  --output text --region ap-northeast-1)
+
+TODAY=$(date +%Y-%m-%d)
+aws s3 ls s3://${OUTPUT_BUCKET}/reports/${TODAY}/ --region ap-northeast-1
+```
+
 ---
 
-## Troubleshooting
+## Fehlerbehebung
 
-| Symptom | Cause | Resolution |
-|---------|-------|-----------|
-| Discovery Lambda timeout | S3 AP access failure | Check NetworkOrigin setting |
-| `AccessDenied` | IAM policy ARN format | Use `arn:aws:s3:{region}:{account}:accesspoint/{name}` |
-| AI/ML service error | Region configuration | Check Cross-Region settings |
+| Symptom | Ursache | Lösung |
+|------|------|--------|
+| Discovery-Lambda-Timeout | S3-AP-Zugriff fehlgeschlagen | NetworkOrigin-Einstellung prüfen |
+| `AccessDenied` | Falsches ARN-Format in der IAM-Richtlinie | Format `arn:aws:s3:{region}:{account}:accesspoint/{name}` prüfen |
+| Fehler im KI/ML-Dienst | Regionseinstellung | Cross-Region-Einstellungen prüfen |
 
-> Bei Problemen beim Deployment oder beim Lauf siehe den gemeinsamen [Deployment-Leitfaden](../../../../docs/en/deployment-guide.md#troubleshooting).
-> Dort stehen die häufigen Deployment-Fehler sowie die Symptome „Lauf erfolgreich, Ergebnis leer“.
-
----
+> Bei Problemen mit Bereitstellung oder Ausführung siehe den gemeinsamen [Bereitstellungsleitfaden](../../../../docs/en/deployment-guide.md#troubleshooting).
+> Er enthält neben den häufigen Bereitstellungsfehlern auch das Symptom „Ausführung erfolgreich, Ergebnis aber leer“, nach Symptomen geordnet.
 
 ---
 
-## Screenshots
+## Aufräumen
+
+```bash
+aws s3 rm s3://${OUTPUT_BUCKET} --recursive --region ap-northeast-1
+aws cloudformation delete-stack --stack-name fsxn-hr-screening-demo --region ap-northeast-1
+aws cloudformation wait stack-delete-complete --stack-name fsxn-hr-screening-demo --region ap-northeast-1
+```
+
+---
+
+*Dieses Dokument ist ein Produktionsleitfaden für Demovideos zu technischen Präsentationen.*
+---
+
+## Ausgabeziel: mit OutputDestination wählbar
+
+Bei diesem Muster lässt sich mit dem Parameter `OutputDestination` wählen, wohin KI-Ergebnisse geschrieben werden.
+
+| Modus | Beschreibung |
+|--------|------|
+| `STANDARD_S3` (Standard) | In einen neuen S3-Bucket schreiben |
+| `FSXN_S3AP` | Über den S3 AP von FSx for ONTAP auf dasselbe Volume zurückschreiben (NFS/SMB-Benutzer können direkt darauf zugreifen) |
+
+```bash
+# Modus STANDARD_S3 (Standard)
+sam deploy --parameter-overrides OutputDestination=STANDARD_S3 ...
+
+# Modus FSXN_S3AP (no data movement)
+sam deploy --parameter-overrides OutputDestination=FSXN_S3AP OutputS3APPrefix=ai-outputs/ ...
+```
+
+Details siehe [output-destination-patterns.md](../../../../docs/output-destination-patterns.md).
+
+---
+
+## Geprüfte UI/UX-Screenshots
+
+### Prüfstatus
+
+- ⏳ **E2E-Prüfung**: noch nicht durchgeführt (Bereitstellung und Ausführung geplant)
+- 📸 **UI/UX-Aufnahmen**: noch nicht durchgeführt (nach der Prüfung geplant)
+
+### Empfohlene Aufnahmeliste
+
+Die folgenden Bildschirme sollen bei der Prüfung aufgenommen werden:
+
+- Bildschirm mit erfolgreicher Ausführung des Step-Functions-Workflows
+- Verzeichnisstruktur des S3-Ausgabe-Buckets
+- JSON-Vorschau des KI/ML-Verarbeitungsergebnisses
+- SNS-Benachrichtigungs-E-Mail
+- CloudWatch-Metrik-Dashboard
+
+---
+
 
 ![Step Functions Graph View (SUCCEEDED)](../../../../docs/screenshots/masked/uc27-demo/step-functions-graph-view.png)
 
+## Aufnahmeleitfaden
 
-## Cleanup
+### Vorbereitung
 
 ```bash
-aws cloudformation delete-stack --stack-name fsxn-hr-screening-demo --region ap-northeast-1
+# Lambda-Paket erstellen
+cd solutions/industry/hr-document-screening
+# Voraussetzung: AWS SAM CLI ist erforderlich. sam build packt den Code und den gemeinsamen Layer automatisch.
+sam build
+
+# Bereitstellen
+sam deploy --guided
 ```
+
+### Aufnahmeablauf
+
+1. **Beispieldaten ablegen**: Testdateien über den S3 AP hochladen
+2. **Workflow ausführen**: Step Functions manuell ausführen
+3. **Bildschirme aufnehmen**:
+   - Ausführungsgraph von Step Functions (Status SUCCEEDED)
+   - Gesamtansicht des S3-Ausgabe-Buckets
+   - Vorschau des JSON-Ergebnisses der KI-Verarbeitung
+   - SNS-Benachrichtigungs-E-Mail (Empfang bestätigen)
+4. **Maskierung**: automatisch mit `python3 scripts/mask_uc_demos.py <stack-name>` maskieren
+
+### Zu maskierende Elemente
+
+- AWS-Konto-ID (12 Stellen)
+- Ressourcen-IDs (vpc-xxx, subnet-xxx usw.)
+- IP-Adressen
+- E-Mail-Adressen
+- Im Browser angezeigter Benutzername
+
+> Details siehe [`docs/screenshots/MASK_GUIDE.md`](../../../../docs/screenshots/MASK_GUIDE.md).
+
