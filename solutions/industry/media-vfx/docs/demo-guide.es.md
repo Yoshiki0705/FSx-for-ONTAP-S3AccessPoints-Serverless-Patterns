@@ -246,6 +246,139 @@ Siguiendo la misma política que las demostraciones de Phase 7 UC15/16/17 y UC6/
 
 ---
 
+## Escenario FlexClone: FlexClone de secuencias de fotogramas renderizados + control de calidad sin servidor
+
+### Descripción general
+
+Para las secuencias de fotogramas EXR que una granja de renderizado escribe en un volumen NFS,
+FlexClone permite ejecutar el control de calidad (QC) sin contención de E/S con el renderizado.
+FPolicy detecta el marcador de fin de renderizado e inicia automáticamente la canalización de Step Functions.
+
+**Valor de FlexClone**:
+- Ejecutar el procesamiento de QC sin afectar al volumen en el que se está renderizando
+- Copiar al instante miles de fotogramas (varios TB) (< 1 segundo, solo metadatos)
+- Proporcionar de inmediato un entorno de revisión independiente por artista
+
+### Arquitectura
+
+```
+Render Farm (NFS) → FSx for ONTAP Volume → FPolicy → SQS → Step Functions
+                                                            ├── Lambda: Snapshot
+                                                            ├── Lambda: FlexClone
+                                                            ├── Lambda: Process Frames (S3AP)
+                                                            └── SNS → Artist Notification
+```
+
+### Requisitos previos
+
+```bash
+# Configurar las variables de entorno
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export PARENT_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-render-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-render-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:render-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+```
+
+### Step 1: Desplegar la canalización
+
+```bash
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2: Ejecutar Step Functions manualmente (para la demo)
+
+```bash
+# Ejecutar la canalización cuando termina el renderizado
+aws stepfunctions start-execution \
+  --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+  --input '{
+    "volume_uuid": "'"${PARENT_VOLUME_UUID}"'",
+    "snapshot_name": "render_complete_shot001_'"$(date +%Y%m%d_%H%M%S)"'",
+    "clone_name": "render_qc_shot001",
+    "junction_path": "/render_qc/shot001",
+    "security_style": "unix",
+    "s3ap_alias": "'"${S3AP_ALIAS}"'",
+    "file_prefix": "shots/shot_001/",
+    "output_prefix": "shots/shot_001/_qc/",
+    "operation": "thumbnail",
+    "process_files": true,
+    "create_cifs_share": false
+  }'
+```
+
+### Step 3: Comprobar los resultados de la ejecución
+
+```bash
+# Comprobar el estado de ejecución de Step Functions
+aws stepfunctions describe-execution \
+  --execution-arn "arn:aws:states:ap-northeast-1:123456789012:execution:fsxn-s3ap-flexclone-pipeline:xxxxx"
+
+# Comprobar el volumen FlexClone (montaje NFS)
+sudo mount -t nfs -o vers=3,hard,rsize=1048576,wsize=1048576,nconnect=16 \
+  "${ONTAP_MGMT_IP}:/render_qc/shot001" /mnt/render_qc
+
+ls /mnt/render_qc/
+# → shot_001.0001.exr ... shot_001.2400.exr
+
+# Comprobar los metadatos de QC a través del S3 AP
+aws s3 ls "s3://${S3AP_ALIAS}/shots/shot_001/_qc/"
+```
+
+### Salida esperada
+
+```json
+{
+  "snapshot_result": {
+    "snapshot_name": "render_complete_shot001_20260518_143022",
+    "snapshot_uuid": "abc12345-...",
+    "status": "created"
+  },
+  "clone_result": {
+    "clone_name": "render_qc_shot001",
+    "clone_uuid": "def67890-...",
+    "junction_path": "/render_qc/shot001",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 2400,
+    "processed": 2400,
+    "output_key": "shots/shot_001/_qc/"
+  }
+}
+```
+
+### Limpieza
+
+```bash
+# Eliminar el volumen FlexClone (ONTAP CLI o API REST)
+# Nota: un FlexClone no contiene datos copiados, por lo que eliminarlo también es instantáneo
+
+# Eliminar la pila
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### Referencias
+
+- [Guía FlexClone Serverless Patterns](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Blog: Accelerate development refresh cycles with FSx for ONTAP cloning](https://aws.amazon.com/blogs/storage/accelerate-development-refresh-cycles-and-optimize-cost-with-amazon-fsx-for-netapp-ontap-cloning/)
+
+---
+
 ## Documentación relacionada
 
 > Si el despliegue o la ejecución fallan, consulte la [guía de despliegue](../../../../docs/en/deployment-guide.md#troubleshooting) común.

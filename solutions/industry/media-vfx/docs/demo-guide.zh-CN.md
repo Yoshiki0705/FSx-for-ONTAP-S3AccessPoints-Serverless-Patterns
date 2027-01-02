@@ -247,6 +247,139 @@ sam deploy \
 
 ---
 
+## FlexClone 场景：渲染连续帧的 FlexClone + 无服务器 QC
+
+### 概述
+
+对于渲染农场写入 NFS 卷的连续 EXR 帧，
+使用 FlexClone 在渲染期间无 I/O 争用地执行质量检查（QC）。
+FPolicy 检测到渲染完成标记后，自动启动 Step Functions 流水线。
+
+**FlexClone 的价值**：
+- 在不影响正在渲染的卷的情况下执行 QC 处理
+- 立即复制数千帧（数 TB）的数据（< 1 秒，仅元数据）
+- 立即为每位艺术家提供独立的评审环境
+
+### 架构
+
+```
+Render Farm (NFS) → FSx for ONTAP Volume → FPolicy → SQS → Step Functions
+                                                            ├── Lambda: Snapshot
+                                                            ├── Lambda: FlexClone
+                                                            ├── Lambda: Process Frames (S3AP)
+                                                            └── SNS → Artist Notification
+```
+
+### 前提条件
+
+```bash
+# 设置环境变量
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export PARENT_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-render-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-render-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:render-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+```
+
+### Step 1: 部署流水线
+
+```bash
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2: 手动运行 Step Functions（演示用）
+
+```bash
+# 渲染完成后运行流水线
+aws stepfunctions start-execution \
+  --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+  --input '{
+    "volume_uuid": "'"${PARENT_VOLUME_UUID}"'",
+    "snapshot_name": "render_complete_shot001_'"$(date +%Y%m%d_%H%M%S)"'",
+    "clone_name": "render_qc_shot001",
+    "junction_path": "/render_qc/shot001",
+    "security_style": "unix",
+    "s3ap_alias": "'"${S3AP_ALIAS}"'",
+    "file_prefix": "shots/shot_001/",
+    "output_prefix": "shots/shot_001/_qc/",
+    "operation": "thumbnail",
+    "process_files": true,
+    "create_cifs_share": false
+  }'
+```
+
+### Step 3: 确认执行结果
+
+```bash
+# 确认 Step Functions 的执行状态
+aws stepfunctions describe-execution \
+  --execution-arn "arn:aws:states:ap-northeast-1:123456789012:execution:fsxn-s3ap-flexclone-pipeline:xxxxx"
+
+# 确认 FlexClone 卷（NFS 挂载）
+sudo mount -t nfs -o vers=3,hard,rsize=1048576,wsize=1048576,nconnect=16 \
+  "${ONTAP_MGMT_IP}:/render_qc/shot001" /mnt/render_qc
+
+ls /mnt/render_qc/
+# → shot_001.0001.exr ... shot_001.2400.exr
+
+# 通过 S3 AP 确认 QC 元数据
+aws s3 ls "s3://${S3AP_ALIAS}/shots/shot_001/_qc/"
+```
+
+### 预期输出
+
+```json
+{
+  "snapshot_result": {
+    "snapshot_name": "render_complete_shot001_20260518_143022",
+    "snapshot_uuid": "abc12345-...",
+    "status": "created"
+  },
+  "clone_result": {
+    "clone_name": "render_qc_shot001",
+    "clone_uuid": "def67890-...",
+    "junction_path": "/render_qc/shot001",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 2400,
+    "processed": 2400,
+    "output_key": "shots/shot_001/_qc/"
+  }
+}
+```
+
+### 清理
+
+```bash
+# 删除 FlexClone 卷（ONTAP CLI 或 REST API）
+# ※ FlexClone 不复制数据，因此删除也是瞬间完成
+
+# 删除堆栈
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### 参考
+
+- [FlexClone Serverless Patterns 指南](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Blog: Accelerate development refresh cycles with FSx for ONTAP cloning](https://aws.amazon.com/blogs/storage/accelerate-development-refresh-cycles-and-optimize-cost-with-amazon-fsx-for-netapp-ontap-cloning/)
+
+---
+
 ## 相关文档
 
 > 部署或运行出现问题时，请参阅通用[部署指南](../../../../docs/en/deployment-guide.md#troubleshooting)。

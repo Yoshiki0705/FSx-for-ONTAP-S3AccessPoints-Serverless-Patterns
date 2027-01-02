@@ -232,6 +232,157 @@ IAM S3AP 修正後重新部署。所有步驟 SUCCEEDED（3:03）。
 
 ---
 
+## FlexClone 情境：參考資料集依研究人員分支的 FlexClone
+
+### 概述
+
+把大規模參考基因體資料集（數百 GB）作為獨立的可寫複本提供給每位研究人員。
+藉由 FlexClone，實體上只保留 1 份複本，每位研究人員即可在獨立的環境中執行分析。
+
+**FlexClone 的價值**：
+- 立即把數百 GB 的參考資料集作為各研究人員的複本提供
+- 每位研究人員都可獨立寫入（分析結果互不衝突）
+- 透過 NFSv4.1 實現安全的存取控制（依研究人員對應 UID/GID）
+- 透過資料血緣追蹤確保研究的可重現性
+
+### 架構
+
+```
+Reference Genome Dataset (Parent Volume, 500GB)
+    │
+    ├── Snapshot: reference_v3.2
+    │
+    ├── FlexClone: genomics_study_a → NFSv4.1 Mount → Researcher A
+    ├── FlexClone: genomics_study_b → NFSv4.1 Mount → Researcher B
+    └── FlexClone: genomics_study_c → NFSv4.1 Mount → Researcher C
+                                              │
+                                              └── S3AP → Lambda → Lineage Tracking
+```
+
+### 前提條件
+
+```bash
+# 設定環境變數
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export REFERENCE_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-genomics-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-genomics-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:genomics-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+```
+
+### Step 1: 部署管線
+
+```bash
+# 前提：需要 AWS SAM CLI。sam build 會自動封裝程式碼和共用層。
+sam build
+
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    SvmUuid="${SVM_UUID}" \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2: 為每位研究人員建立 FlexClone
+
+```bash
+# 研究人員清單
+RESEARCHERS=("researcher_a" "researcher_b" "researcher_c")
+SNAPSHOT_NAME="reference_v3.2_$(date +%Y%m%d)"
+
+# 為每位研究人員建立 FlexClone
+for RESEARCHER in "${RESEARCHERS[@]}"; do
+  aws stepfunctions start-execution \
+    --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+    --input '{
+      "volume_uuid": "'"${REFERENCE_VOLUME_UUID}"'",
+      "snapshot_name": "'"${SNAPSHOT_NAME}"'",
+      "clone_name": "genomics_'"${RESEARCHER}"'",
+      "junction_path": "/genomics/'"${RESEARCHER}"'",
+      "security_style": "unix",
+      "s3ap_alias": "'"${S3AP_ALIAS}"'",
+      "file_prefix": "genomics/'"${RESEARCHER}"'/",
+      "output_prefix": "genomics/'"${RESEARCHER}"'/_lineage/",
+      "operation": "list_and_metadata",
+      "process_files": true,
+      "create_cifs_share": false
+    }' &
+done
+wait
+echo "All researcher FlexClones created"
+```
+
+### Step 3: 研究人員的 NFSv4.1 掛載
+
+```bash
+# NFSv4.1 掛載（從研究人員的工作站）
+sudo mount -t nfs -o vers=4.1,hard,timeo=600,retrans=2 \
+  "${ONTAP_MGMT_IP}:/genomics/researcher_a" /mnt/genomics_data
+
+# 確認參考資料
+ls /mnt/genomics_data/
+# → hg38.fa  hg38.fa.fai  dbsnp_146.vcf  ...
+
+# 寫入研究人員專屬的分析結果（不影響父磁碟區）
+mkdir -p /mnt/genomics_data/results/
+# bwa mem hg38.fa sample.fastq > /mnt/genomics_data/results/aligned.sam
+```
+
+### Step 4: 確認資料血緣
+
+```bash
+# 透過 S3 AP 確認血緣中繼資料
+aws s3 cp "s3://${S3AP_ALIAS}/genomics/researcher_a/_lineage/manifest.json" - | python3 -m json.tool
+```
+
+### 預期輸出
+
+```json
+{
+  "clone_result": {
+    "clone_name": "genomics_researcher_a",
+    "clone_uuid": "abc12345-...",
+    "junction_path": "/genomics/researcher_a",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 47,
+    "processed": 47,
+    "output_key": "genomics/researcher_a/_lineage/manifest.json"
+  }
+}
+```
+
+### 清理
+
+```bash
+# 研究完成後刪除 FlexClone
+for RESEARCHER in "${RESEARCHERS[@]}"; do
+  echo "Deleting FlexClone: genomics_${RESEARCHER}"
+done
+
+# 刪除堆疊
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### 參考
+
+- [FlexClone Serverless Patterns 指南](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Docs: Process files serverlessly using Lambda](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/tutorial-process-files-with-lambda.html)
+
+---
+
 ## 相關文件
 
 > 部署或執行發生問題時，請參閱通用[部署指南](../../../../docs/en/deployment-guide.md#troubleshooting)。

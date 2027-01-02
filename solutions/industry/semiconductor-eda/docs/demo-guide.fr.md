@@ -397,6 +397,164 @@ un rapport de revue en japonais destiné au Physical Design Lead.
 
 ---
 
+## Scénario FlexClone : FlexClone pour la simulation parallèle d'une bibliothèque de conception
+
+### Vue d'ensemble
+
+En conception de semi-conducteurs, une même bibliothèque de conception (plusieurs To) doit être simulée en parallèle sous plusieurs conditions
+(coins : fast/slow/typical). Avec FlexClone,
+chaque tâche de simulation obtient instantanément une copie inscriptible indépendante.
+
+**Intérêt de FlexClone** :
+- Copier instantanément une bibliothèque de conception de plusieurs To vers chaque coin (< 1 seconde)
+- Chaque simulation peut écrire de manière indépendante (pas de conflit entre les fichiers de résultats)
+- Accès à haut débit avec NFSv3 + nconnect=16
+- Automatiser la création parallèle de FlexClone avec un état Map de Step Functions
+
+### Architecture
+
+```
+Design Library (Parent Volume, 2TB)
+    │
+    ├── Snapshot: pre_sim_run_20260518
+    │
+    ├── FlexClone: sim_corner_fast    → NFSv3 Mount → Compute Farm (fast corner)
+    ├── FlexClone: sim_corner_slow    → NFSv3 Mount → Compute Farm (slow corner)
+    └── FlexClone: sim_corner_typical → NFSv3 Mount → Compute Farm (typical corner)
+                                              │
+                                              └── Results via S3AP → Lambda → Report
+```
+
+### Prérequis
+
+```bash
+# Définir les variables d'environnement
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export DESIGN_LIB_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-eda-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-eda-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:eda-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+```
+
+### Step 1 : Déployer le pipeline
+
+```bash
+# Prérequis : AWS SAM CLI est nécessaire. sam build empaquette automatiquement le code et la couche partagée.
+sam build
+
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    SvmUuid="${SVM_UUID}" \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2 : Créer les FlexClone pour la simulation parallèle des coins
+
+```bash
+# Exécuter Step Functions pour chaque coin
+CORNERS=("fast" "slow" "typical")
+SNAPSHOT_NAME="pre_sim_run_$(date +%Y%m%d_%H%M%S)"
+
+# Créer d'abord le snapshot (une seule fois)
+aws lambda invoke \
+  --function-name "fsxn-s3ap-flexclone-snapshot" \
+  --payload "$(echo '{"volume_uuid":"'"${DESIGN_LIB_VOLUME_UUID}"'","snapshot_name":"'"${SNAPSHOT_NAME}"'"}' | base64)" \
+  /tmp/snapshot_result.json
+
+# Créer en parallèle le FlexClone de chaque coin
+for CORNER in "${CORNERS[@]}"; do
+  aws stepfunctions start-execution \
+    --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+    --input '{
+      "volume_uuid": "'"${DESIGN_LIB_VOLUME_UUID}"'",
+      "snapshot_name": "'"${SNAPSHOT_NAME}"'",
+      "clone_name": "sim_corner_'"${CORNER}"'",
+      "junction_path": "/sim/'"${CORNER}"'",
+      "security_style": "unix",
+      "s3ap_alias": "'"${S3AP_ALIAS}"'",
+      "file_prefix": "sim_results/'"${CORNER}"'/",
+      "output_prefix": "sim_results/'"${CORNER}"'/_report/",
+      "operation": "list_and_metadata",
+      "process_files": true,
+      "create_cifs_share": false
+    }' &
+done
+wait
+echo "All corner FlexClones created"
+```
+
+### Step 3 : Montage NFSv3 depuis la ferme de calcul
+
+```bash
+# Monter le coin correspondant sur chaque nœud de calcul
+# Paramètres à haut débit : nconnect=16, rsize/wsize=1MB
+sudo mount -t nfs -o vers=3,hard,timeo=600,retrans=2,rsize=1048576,wsize=1048576,nconnect=16 \
+  "${ONTAP_MGMT_IP}:/sim/fast" /mnt/design_lib
+
+# Exécuter la simulation
+cd /mnt/design_lib
+# innovus -batch -file run_timing.tcl
+# calibre -drc -hier design.gds
+```
+
+### Step 4 : Vérifier les résultats
+
+```bash
+# Vérifier les métadonnées des résultats de simulation via le S3 AP
+aws s3 ls "s3://${S3AP_ALIAS}/sim_results/fast/_report/"
+aws s3 cp "s3://${S3AP_ALIAS}/sim_results/fast/_report/manifest.json" -
+```
+
+### Sortie attendue
+
+```json
+{
+  "clone_result": {
+    "clone_name": "sim_corner_fast",
+    "clone_uuid": "abc12345-...",
+    "junction_path": "/sim/fast",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 1523,
+    "processed": 1523,
+    "output_key": "sim_results/fast/_report/manifest.json"
+  }
+}
+```
+
+### Nettoyage
+
+```bash
+# Supprimer les FlexClone de tous les coins
+for CORNER in "${CORNERS[@]}"; do
+  echo "Deleting FlexClone: sim_corner_${CORNER}"
+  # Supprimer avec l'API REST ou la CLI d'ONTAP
+done
+
+# Supprimer la pile
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### Références
+
+- [Guide FlexClone Serverless Patterns](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Guidance: Scaling Electronic Design Automation on AWS](https://aws.amazon.com/solutions/guidance/scaling-electronic-design-automation-on-aws/)
+
+---
+
 ## Documentation associée
 
 > En cas de problème de déploiement ou d'exécution, consultez le [guide de déploiement](../../../../docs/en/deployment-guide.md#troubleshooting) commun.

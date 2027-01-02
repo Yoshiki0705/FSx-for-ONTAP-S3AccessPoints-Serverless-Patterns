@@ -256,6 +256,170 @@ el estado de ejecución de cada Lambda / Parallel / Map state mediante colores.
 
 ---
 
+## Escenario FlexClone: FlexClone de conjuntos de datos DICOM para investigación clínica
+
+### Descripción general
+
+Un conjunto de datos de un ensayo clínico se separa por estudio de investigación con FlexClone, y cada equipo de investigación
+recibe una copia independiente con permiso de escritura. NFSv4.1 + Kerberos (sec=krb5p)
+garantiza el cumplimiento de HIPAA, y la solución se integra con la canalización de anonimización sin servidor a través del S3 AP.
+
+**Valor de FlexClone**:
+- Separar al instante un gran conjunto de datos DICOM (cientos de GB) por estudio de investigación
+- Cada equipo de investigación puede escribir de forma independiente (por ejemplo, para guardar los resultados de la anonimización)
+- Control de acceso conforme a HIPAA con NFSv4.1 + Kerberos
+- Integración con la canalización de anonimización sin servidor a través del S3 AP
+
+### Arquitectura
+
+```
+Clinical Trial DICOM Dataset (Parent Volume)
+    │
+    ├── Snapshot: clinical_trial_2026_baseline
+    │
+    ├── FlexClone: study_cardiology → NFSv4.1 (sec=krb5p) → Cardiology Team
+    ├── FlexClone: study_oncology   → NFSv4.1 (sec=krb5p) → Oncology Team
+    └── FlexClone: study_neurology  → NFSv4.1 (sec=krb5p) → Neurology Team
+                                              │
+                                              └── S3AP → Lambda → Anonymization Pipeline
+```
+
+### Requisitos previos
+
+```bash
+# Configurar las variables de entorno
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export DICOM_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-dicom-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-dicom-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:healthcare-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+```
+
+### Step 1: Desplegar la canalización
+
+```bash
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2: Crear un FlexClone por estudio de investigación
+
+```bash
+# Lista de estudios de investigación
+STUDIES=("cardiology" "oncology" "neurology")
+SNAPSHOT_NAME="clinical_trial_2026_baseline"
+
+# Crear un FlexClone para cada estudio
+for STUDY in "${STUDIES[@]}"; do
+  aws stepfunctions start-execution \
+    --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+    --input '{
+      "volume_uuid": "'"${DICOM_VOLUME_UUID}"'",
+      "snapshot_name": "'"${SNAPSHOT_NAME}"'",
+      "clone_name": "study_'"${STUDY}"'",
+      "junction_path": "/clinical/'"${STUDY}"'",
+      "security_style": "unix",
+      "s3ap_alias": "'"${S3AP_ALIAS}"'",
+      "file_prefix": "clinical/'"${STUDY}"'/",
+      "output_prefix": "clinical/'"${STUDY}"'/_anonymized/",
+      "operation": "list_and_metadata",
+      "process_files": true,
+      "create_cifs_share": false
+    }' &
+done
+wait
+echo "All study FlexClones created"
+```
+
+### Step 3: Montaje NFSv4.1 + Kerberos por los equipos de investigación
+
+```bash
+# Montaje NFSv4.1 + Kerberos (conforme a HIPAA)
+# sec=krb5p: autenticación + cifrado + protección de integridad
+sudo mount -t nfs -o vers=4.1,hard,timeo=600,retrans=2,sec=krb5p \
+  "${ONTAP_MGMT_IP}:/clinical/cardiology" /mnt/dicom_study
+
+# Comprobar los datos DICOM
+ls /mnt/dicom_study/
+# → patient_001/  patient_002/  ...  (antes de la anonimización)
+
+# Escribir resultados de análisis propios del equipo de investigación
+mkdir -p /mnt/dicom_study/analysis_results/
+# dcm2niix -o /mnt/dicom_study/analysis_results/ /mnt/dicom_study/patient_001/
+```
+
+### Step 4: Comprobar la canalización de anonimización a través del S3 AP
+
+```bash
+# Comprobar los metadatos de anonimización a través del S3 AP
+aws s3 ls "s3://${S3AP_ALIAS}/clinical/cardiology/_anonymized/"
+aws s3 cp "s3://${S3AP_ALIAS}/clinical/cardiology/_anonymized/manifest.json" - | python3 -m json.tool
+```
+
+### Salida esperada
+
+```json
+{
+  "clone_result": {
+    "clone_name": "study_cardiology",
+    "clone_uuid": "abc12345-...",
+    "junction_path": "/clinical/cardiology",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 12847,
+    "processed": 12847,
+    "output_key": "clinical/cardiology/_anonymized/manifest.json"
+  }
+}
+```
+
+### Consideraciones de seguridad
+
+| Elemento | Medida |
+|------|------|
+| Control de acceso | NFSv4.1 + Kerberos (sec=krb5p) |
+| Cifrado (en tránsito) | Cifrado mediante Kerberos |
+| Cifrado (en reposo) | Cifrado del volumen de FSx for ONTAP |
+| Rastro de auditoría | Metadatos de linaje del S3 AP + CloudTrail |
+| Aislamiento de datos | Aislamiento físico mediante FlexClone |
+| Cumplimiento | HIPAA, ley japonesa de protección de información personal |
+
+### Limpieza
+
+```bash
+# Eliminar los FlexClone al terminar la investigación
+# Nota: confirmar la aprobación del IRB (comité de ética) y la política de conservación de datos antes de eliminar
+
+for STUDY in "${STUDIES[@]}"; do
+  echo "Deleting FlexClone: study_${STUDY}"
+done
+
+# Eliminar la pila
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### Referencias
+
+- [Guía FlexClone Serverless Patterns](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Docs: Process files serverlessly using Lambda](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/tutorial-process-files-with-lambda.html)
+- [HIPAA on AWS](https://aws.amazon.com/compliance/hipaa-compliance/)
+
+---
+
 ## Documentación relacionada
 
 > Si el despliegue o la ejecución fallan, consulte la [guía de despliegue](../../../../docs/en/deployment-guide.md#troubleshooting) común.

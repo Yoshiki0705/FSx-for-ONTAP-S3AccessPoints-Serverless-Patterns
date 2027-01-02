@@ -257,6 +257,164 @@ Step Functions Graph view는 각 Lambda / Parallel / Map 상태의 실행 상황
 
 ---
 
+## FlexClone 시나리오: 분기별 감사용 시점 복사 FlexClone
+
+### 개요
+
+분기별 컴플라이언스 이벤트를 트리거로 하여 금융 문서 볼륨의
+시점 복사본을 FlexClone으로 생성한다. 감사팀에 읽기 전용
+SMB/NTFS 공유를 제공하고, 데이터 리니지 기록으로 변조 방지 증적을 확보한다.
+
+**FlexClone의 가치**:
+- 규제 요건에 따른 시점 복사본을 즉시 생성
+- NTFS ACL로 감사팀 전용 읽기 전용 접근 제어
+- input_checksum으로 데이터 변조 탐지(tamper evidence)
+- 운영 볼륨에 대한 영향 없음(I/O 경합 없음)
+
+### 아키텍처
+
+```
+Compliance Event (Quarterly)
+    │
+    └── Step Functions Pipeline
+            ├── Lambda: Create Snapshot (audit_Q2_2026)
+            ├── Lambda: Create FlexClone (Read-Only Junction)
+            ├── Lambda: Create CIFS Share (NTFS ACL)
+            ├── Lambda: Record Lineage (input_checksum + timestamp)
+            └── SNS: Notify Audit Team
+```
+
+### 사전 요구 사항
+
+```bash
+# 환경 변수 설정
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export SVM_NAME="svm-finance"
+export FINANCIAL_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-finance-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-finance-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:audit-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+export QUARTER="Q2_2026"
+```
+
+### Step 1: 파이프라인 배포
+
+```bash
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2: 분기별 감사용 FlexClone 생성
+
+```bash
+# 감사용 파이프라인 실행
+aws stepfunctions start-execution \
+  --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+  --input '{
+    "volume_uuid": "'"${FINANCIAL_VOLUME_UUID}"'",
+    "snapshot_name": "audit_'"${QUARTER}"'_'"$(date +%Y%m%d_%H%M%S)"'",
+    "clone_name": "audit_'"${QUARTER}"'",
+    "junction_path": "/audit/'"${QUARTER}"'",
+    "security_style": "ntfs",
+    "s3ap_alias": "'"${S3AP_ALIAS}"'",
+    "file_prefix": "audit/'"${QUARTER}"'/",
+    "output_prefix": "audit/'"${QUARTER}"'/_lineage/",
+    "operation": "list_and_metadata",
+    "process_files": true,
+    "create_cifs_share": true,
+    "svm_name": "'"${SVM_NAME}"'",
+    "share_name": "audit_'"${QUARTER}"'",
+    "share_comment": "'"${QUARTER}"' Quarterly Audit - Read Only"
+  }'
+```
+
+### Step 3: 감사팀의 SMB 접근
+
+```powershell
+# Windows 클라이언트에서 SMB 마운트(감사팀)
+net use A: \\svm-finance.corp.local\audit_Q2_2026 /user:CORP\audit_team /persistent:yes
+
+# 읽기 전용 접근 확인
+dir A:\
+# → contracts\  invoices\  statements\  ...
+
+# 변조 탐지: 파일 쓰기는 거부된다
+echo test > A:\test.txt
+# → Access is denied.
+```
+
+### Step 4: 리니지 기록 확인
+
+```bash
+# S3 AP를 통해 리니지 메타데이터 확인
+aws s3 cp "s3://${S3AP_ALIAS}/audit/${QUARTER}/_lineage/manifest.json" - | python3 -m json.tool
+
+# 기대 출력: 파일 목록 + 체크섬 + 타임스탬프
+```
+
+### 기대 출력
+
+```json
+{
+  "snapshot_result": {
+    "snapshot_name": "audit_Q2_2026_20260630_235959",
+    "snapshot_uuid": "abc12345-...",
+    "status": "created"
+  },
+  "clone_result": {
+    "clone_name": "audit_Q2_2026",
+    "clone_uuid": "def67890-...",
+    "junction_path": "/audit/Q2_2026",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 3847,
+    "processed": 3847,
+    "output_key": "audit/Q2_2026/_lineage/manifest.json"
+  },
+  "cifs_result": {
+    "share_name": "audit_Q2_2026",
+    "status": "created"
+  }
+}
+```
+
+### 정리
+
+```bash
+# 감사 기간 종료 후 정리
+# ※ 규제 요건에 따른 보존 기간을 확인한 뒤에 삭제할 것
+
+# CIFS 공유 삭제
+# curl -X DELETE "https://${ONTAP_MGMT_IP}/api/protocols/cifs/shares/${SVM_UUID}/audit_${QUARTER}"
+
+# FlexClone 삭제
+# curl -X DELETE "https://${ONTAP_MGMT_IP}/api/storage/volumes/<clone_uuid>"
+
+# 스택 삭제
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### 참고
+
+- [FlexClone Serverless Patterns 가이드](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Blog: Accelerate development refresh cycles with FSx for ONTAP cloning](https://aws.amazon.com/blogs/storage/accelerate-development-refresh-cycles-and-optimize-cost-with-amazon-fsx-for-netapp-ontap-cloning/)
+
+---
+
 ## 관련 문서
 
 > 배포나 실행에서 문제가 발생하면 공통 [배포 가이드](../../../../docs/en/deployment-guide.md#troubleshooting)를 참조하십시오.

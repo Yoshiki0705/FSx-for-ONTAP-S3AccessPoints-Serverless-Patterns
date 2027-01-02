@@ -394,6 +394,164 @@ Workgroup 为 `fsxn-eda-uc6-workgroup`，数据库为 `fsxn-eda-uc6-db`。
 
 ---
 
+## FlexClone 场景：用于设计库并行仿真的 FlexClone
+
+### 概述
+
+在半导体设计中，需要对同一个设计库（数 TB）并行运行多个仿真条件
+（工艺角：fast/slow/typical）。借助 FlexClone，
+可立即为每个仿真作业提供独立的可写副本。
+
+**FlexClone 的价值**：
+- 立即把数 TB 的设计库复制到每个工艺角（< 1 秒）
+- 每个仿真都可独立写入（结果文件互不冲突）
+- 通过 NFSv3 + nconnect=16 实现高吞吐访问
+- 用 Step Functions Map 状态自动并行创建 FlexClone
+
+### 架构
+
+```
+Design Library (Parent Volume, 2TB)
+    │
+    ├── Snapshot: pre_sim_run_20260518
+    │
+    ├── FlexClone: sim_corner_fast    → NFSv3 Mount → Compute Farm (fast corner)
+    ├── FlexClone: sim_corner_slow    → NFSv3 Mount → Compute Farm (slow corner)
+    └── FlexClone: sim_corner_typical → NFSv3 Mount → Compute Farm (typical corner)
+                                              │
+                                              └── Results via S3AP → Lambda → Report
+```
+
+### 前提条件
+
+```bash
+# 设置环境变量
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export DESIGN_LIB_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-eda-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-eda-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:eda-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+```
+
+### Step 1: 部署流水线
+
+```bash
+# 前提：需要 AWS SAM CLI。sam build 会自动打包代码和共享层。
+sam build
+
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    SvmUuid="${SVM_UUID}" \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2: 创建用于并行工艺角仿真的 FlexClone
+
+```bash
+# 对每个工艺角运行 Step Functions
+CORNERS=("fast" "slow" "typical")
+SNAPSHOT_NAME="pre_sim_run_$(date +%Y%m%d_%H%M%S)"
+
+# 先创建快照（仅 1 次）
+aws lambda invoke \
+  --function-name "fsxn-s3ap-flexclone-snapshot" \
+  --payload "$(echo '{"volume_uuid":"'"${DESIGN_LIB_VOLUME_UUID}"'","snapshot_name":"'"${SNAPSHOT_NAME}"'"}' | base64)" \
+  /tmp/snapshot_result.json
+
+# 并行创建各工艺角的 FlexClone
+for CORNER in "${CORNERS[@]}"; do
+  aws stepfunctions start-execution \
+    --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+    --input '{
+      "volume_uuid": "'"${DESIGN_LIB_VOLUME_UUID}"'",
+      "snapshot_name": "'"${SNAPSHOT_NAME}"'",
+      "clone_name": "sim_corner_'"${CORNER}"'",
+      "junction_path": "/sim/'"${CORNER}"'",
+      "security_style": "unix",
+      "s3ap_alias": "'"${S3AP_ALIAS}"'",
+      "file_prefix": "sim_results/'"${CORNER}"'/",
+      "output_prefix": "sim_results/'"${CORNER}"'/_report/",
+      "operation": "list_and_metadata",
+      "process_files": true,
+      "create_cifs_share": false
+    }' &
+done
+wait
+echo "All corner FlexClones created"
+```
+
+### Step 3: 计算农场的 NFSv3 挂载
+
+```bash
+# 在每个计算节点上挂载对应的工艺角
+# 高吞吐设置：nconnect=16, rsize/wsize=1MB
+sudo mount -t nfs -o vers=3,hard,timeo=600,retrans=2,rsize=1048576,wsize=1048576,nconnect=16 \
+  "${ONTAP_MGMT_IP}:/sim/fast" /mnt/design_lib
+
+# 运行仿真
+cd /mnt/design_lib
+# innovus -batch -file run_timing.tcl
+# calibre -drc -hier design.gds
+```
+
+### Step 4: 确认结果
+
+```bash
+# 通过 S3 AP 确认仿真结果元数据
+aws s3 ls "s3://${S3AP_ALIAS}/sim_results/fast/_report/"
+aws s3 cp "s3://${S3AP_ALIAS}/sim_results/fast/_report/manifest.json" -
+```
+
+### 预期输出
+
+```json
+{
+  "clone_result": {
+    "clone_name": "sim_corner_fast",
+    "clone_uuid": "abc12345-...",
+    "junction_path": "/sim/fast",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 1523,
+    "processed": 1523,
+    "output_key": "sim_results/fast/_report/manifest.json"
+  }
+}
+```
+
+### 清理
+
+```bash
+# 删除所有工艺角的 FlexClone
+for CORNER in "${CORNERS[@]}"; do
+  echo "Deleting FlexClone: sim_corner_${CORNER}"
+  # 通过 ONTAP REST API 或 CLI 删除
+done
+
+# 删除堆栈
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### 参考
+
+- [FlexClone Serverless Patterns 指南](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Guidance: Scaling Electronic Design Automation on AWS](https://aws.amazon.com/solutions/guidance/scaling-electronic-design-automation-on-aws/)
+
+---
+
 ## 相关文档
 
 > 部署或运行出现问题时，请参阅通用[部署指南](../../../../docs/en/deployment-guide.md#troubleshooting)。

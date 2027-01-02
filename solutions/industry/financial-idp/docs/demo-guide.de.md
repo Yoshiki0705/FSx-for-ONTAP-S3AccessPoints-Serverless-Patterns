@@ -258,6 +258,164 @@ farblich visualisiert.
 
 ---
 
+## FlexClone-Szenario: Point-in-Time-FlexClone für vierteljährliche Audits
+
+### Überblick
+
+Ausgelöst durch ein vierteljährliches Compliance-Ereignis, wird mit FlexClone eine Point-in-Time-Kopie des Volumes mit Finanzdokumenten
+erstellt. Das Audit-Team erhält eine schreibgeschützte
+SMB/NTFS-Freigabe, und Data-Lineage-Aufzeichnungen liefern einen manipulationssicheren Nachweis.
+
+**Nutzen von FlexClone**:
+- Die aufgrund regulatorischer Vorgaben erforderliche Point-in-Time-Kopie sofort erstellen
+- Schreibgeschützte Zugriffskontrolle für das Audit-Team über NTFS-ACLs
+- Erkennung von Datenmanipulation über input_checksum (tamper evidence)
+- Keine Auswirkung auf das Produktiv-Volume (keine I/O-Konkurrenz)
+
+### Architektur
+
+```
+Compliance Event (Quarterly)
+    │
+    └── Step Functions Pipeline
+            ├── Lambda: Create Snapshot (audit_Q2_2026)
+            ├── Lambda: Create FlexClone (Read-Only Junction)
+            ├── Lambda: Create CIFS Share (NTFS ACL)
+            ├── Lambda: Record Lineage (input_checksum + timestamp)
+            └── SNS: Notify Audit Team
+```
+
+### Voraussetzungen
+
+```bash
+# Umgebungsvariablen setzen
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export SVM_NAME="svm-finance"
+export FINANCIAL_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-finance-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-finance-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:audit-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+export QUARTER="Q2_2026"
+```
+
+### Step 1: Pipeline bereitstellen
+
+```bash
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2: FlexClone für das vierteljährliche Audit erstellen
+
+```bash
+# Audit-Pipeline ausführen
+aws stepfunctions start-execution \
+  --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+  --input '{
+    "volume_uuid": "'"${FINANCIAL_VOLUME_UUID}"'",
+    "snapshot_name": "audit_'"${QUARTER}"'_'"$(date +%Y%m%d_%H%M%S)"'",
+    "clone_name": "audit_'"${QUARTER}"'",
+    "junction_path": "/audit/'"${QUARTER}"'",
+    "security_style": "ntfs",
+    "s3ap_alias": "'"${S3AP_ALIAS}"'",
+    "file_prefix": "audit/'"${QUARTER}"'/",
+    "output_prefix": "audit/'"${QUARTER}"'/_lineage/",
+    "operation": "list_and_metadata",
+    "process_files": true,
+    "create_cifs_share": true,
+    "svm_name": "'"${SVM_NAME}"'",
+    "share_name": "audit_'"${QUARTER}"'",
+    "share_comment": "'"${QUARTER}"' Quarterly Audit - Read Only"
+  }'
+```
+
+### Step 3: SMB-Zugriff des Audit-Teams
+
+```powershell
+# SMB-Mount von einem Windows-Client (Audit-Team)
+net use A: \\svm-finance.corp.local\audit_Q2_2026 /user:CORP\audit_team /persistent:yes
+
+# Schreibgeschützten Zugriff prüfen
+dir A:\
+# → contracts\  invoices\  statements\  ...
+
+# Manipulationserkennung: Schreibzugriffe auf Dateien werden abgelehnt
+echo test > A:\test.txt
+# → Access is denied.
+```
+
+### Step 4: Lineage-Aufzeichnungen prüfen
+
+```bash
+# Lineage-Metadaten über den S3 AP prüfen
+aws s3 cp "s3://${S3AP_ALIAS}/audit/${QUARTER}/_lineage/manifest.json" - | python3 -m json.tool
+
+# Erwartete Ausgabe: Dateiliste + Prüfsummen + Zeitstempel
+```
+
+### Erwartete Ausgabe
+
+```json
+{
+  "snapshot_result": {
+    "snapshot_name": "audit_Q2_2026_20260630_235959",
+    "snapshot_uuid": "abc12345-...",
+    "status": "created"
+  },
+  "clone_result": {
+    "clone_name": "audit_Q2_2026",
+    "clone_uuid": "def67890-...",
+    "junction_path": "/audit/Q2_2026",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 3847,
+    "processed": 3847,
+    "output_key": "audit/Q2_2026/_lineage/manifest.json"
+  },
+  "cifs_result": {
+    "share_name": "audit_Q2_2026",
+    "status": "created"
+  }
+}
+```
+
+### Aufräumen
+
+```bash
+# Aufräumen nach Ende des Audit-Zeitraums
+# Hinweis: Vor dem Löschen die regulatorisch vorgeschriebene Aufbewahrungsfrist prüfen
+
+# CIFS-Freigabe löschen
+# curl -X DELETE "https://${ONTAP_MGMT_IP}/api/protocols/cifs/shares/${SVM_UUID}/audit_${QUARTER}"
+
+# FlexClone löschen
+# curl -X DELETE "https://${ONTAP_MGMT_IP}/api/storage/volumes/<clone_uuid>"
+
+# Stack löschen
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### Referenzen
+
+- [FlexClone Serverless Patterns Leitfaden](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Blog: Accelerate development refresh cycles with FSx for ONTAP cloning](https://aws.amazon.com/blogs/storage/accelerate-development-refresh-cycles-and-optimize-cost-with-amazon-fsx-for-netapp-ontap-cloning/)
+
+---
+
 ## Weiterführende Dokumentation
 
 > Bei Problemen beim Deployment oder beim Lauf siehe den gemeinsamen [Deployment-Leitfaden](../../../../docs/en/deployment-guide.md#troubleshooting).

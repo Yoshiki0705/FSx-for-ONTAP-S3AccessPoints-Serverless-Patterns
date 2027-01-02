@@ -232,6 +232,157 @@ IAM S3AP 수정 후 재배포. 전체 단계 SUCCEEDED(3:03).
 
 ---
 
+## FlexClone 시나리오: 참조 데이터셋의 연구자별 FlexClone 분기
+
+### 개요
+
+대규모 참조 게놈 데이터셋(수백 GB)을 각 연구자에게 독립적으로 쓰기 가능한 복사본으로 제공한다.
+FlexClone으로 물리적으로는 1개의 복사본만 유지하면서, 각 연구자가 독립된 환경에서 분석을 실행할 수 있다.
+
+**FlexClone의 가치**:
+- 수백 GB의 참조 데이터셋을 연구자별 복사본으로 즉시 제공
+- 각 연구자가 독립적으로 쓰기 가능(분석 결과 충돌 없음)
+- NFSv4.1로 안전한 접근 제어(연구자별 UID/GID 매핑)
+- 데이터 리니지 추적으로 연구 재현성 확보
+
+### 아키텍처
+
+```
+Reference Genome Dataset (Parent Volume, 500GB)
+    │
+    ├── Snapshot: reference_v3.2
+    │
+    ├── FlexClone: genomics_study_a → NFSv4.1 Mount → Researcher A
+    ├── FlexClone: genomics_study_b → NFSv4.1 Mount → Researcher B
+    └── FlexClone: genomics_study_c → NFSv4.1 Mount → Researcher C
+                                              │
+                                              └── S3AP → Lambda → Lineage Tracking
+```
+
+### 사전 요구 사항
+
+```bash
+# 환경 변수 설정
+export STACK_NAME="fsxn-flexclone-pipeline"
+export ONTAP_MGMT_IP="10.0.1.100"
+export ONTAP_SECRET="fsxn/ontap-credentials"
+export SVM_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export REFERENCE_VOLUME_UUID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+export S3AP_ALIAS="fsxn-genomics-s3ap-xxx-ext-s3alias"
+export S3AP_NAME="fsxn-genomics-s3ap"
+export SNS_TOPIC_ARN="arn:aws:sns:ap-northeast-1:123456789012:genomics-notifications"
+export VPC_ID="vpc-xxx"
+export SUBNET_IDS="subnet-aaa,subnet-bbb"
+export SG_ID="sg-xxx"
+```
+
+### Step 1: 파이프라인 배포
+
+```bash
+# 전제: AWS SAM CLI가 필요합니다. sam build가 코드와 공유 레이어를 자동으로 패키징합니다.
+sam build
+
+sam deploy \
+  --stack-name "${STACK_NAME}" \
+  --parameter-overrides \
+    SvmUuid="${SVM_UUID}" \
+    S3AccessPointAlias="${S3AP_ALIAS}" \
+    S3AccessPointName="${S3AP_NAME}" \
+    VpcId="${VPC_ID}" \
+  --capabilities CAPABILITY_NAMED_IAM \
+  --resolve-s3
+```
+
+### Step 2: 연구자별 FlexClone 생성
+
+```bash
+# 연구자 목록
+RESEARCHERS=("researcher_a" "researcher_b" "researcher_c")
+SNAPSHOT_NAME="reference_v3.2_$(date +%Y%m%d)"
+
+# 각 연구자에 대해 FlexClone 생성
+for RESEARCHER in "${RESEARCHERS[@]}"; do
+  aws stepfunctions start-execution \
+    --state-machine-arn "arn:aws:states:ap-northeast-1:123456789012:stateMachine:fsxn-s3ap-flexclone-pipeline" \
+    --input '{
+      "volume_uuid": "'"${REFERENCE_VOLUME_UUID}"'",
+      "snapshot_name": "'"${SNAPSHOT_NAME}"'",
+      "clone_name": "genomics_'"${RESEARCHER}"'",
+      "junction_path": "/genomics/'"${RESEARCHER}"'",
+      "security_style": "unix",
+      "s3ap_alias": "'"${S3AP_ALIAS}"'",
+      "file_prefix": "genomics/'"${RESEARCHER}"'/",
+      "output_prefix": "genomics/'"${RESEARCHER}"'/_lineage/",
+      "operation": "list_and_metadata",
+      "process_files": true,
+      "create_cifs_share": false
+    }' &
+done
+wait
+echo "All researcher FlexClones created"
+```
+
+### Step 3: 연구자의 NFSv4.1 마운트
+
+```bash
+# NFSv4.1 마운트(연구자 워크스테이션에서)
+sudo mount -t nfs -o vers=4.1,hard,timeo=600,retrans=2 \
+  "${ONTAP_MGMT_IP}:/genomics/researcher_a" /mnt/genomics_data
+
+# 참조 데이터 확인
+ls /mnt/genomics_data/
+# → hg38.fa  hg38.fa.fai  dbsnp_146.vcf  ...
+
+# 연구자 고유의 분석 결과를 기록(부모 볼륨에 영향 없음)
+mkdir -p /mnt/genomics_data/results/
+# bwa mem hg38.fa sample.fastq > /mnt/genomics_data/results/aligned.sam
+```
+
+### Step 4: 데이터 리니지 확인
+
+```bash
+# S3 AP를 통해 리니지 메타데이터 확인
+aws s3 cp "s3://${S3AP_ALIAS}/genomics/researcher_a/_lineage/manifest.json" - | python3 -m json.tool
+```
+
+### 기대 출력
+
+```json
+{
+  "clone_result": {
+    "clone_name": "genomics_researcher_a",
+    "clone_uuid": "abc12345-...",
+    "junction_path": "/genomics/researcher_a",
+    "status": "created"
+  },
+  "process_result": {
+    "file_count": 47,
+    "processed": 47,
+    "output_key": "genomics/researcher_a/_lineage/manifest.json"
+  }
+}
+```
+
+### 정리
+
+```bash
+# 연구 완료 후 FlexClone 삭제
+for RESEARCHER in "${RESEARCHERS[@]}"; do
+  echo "Deleting FlexClone: genomics_${RESEARCHER}"
+done
+
+# 스택 삭제
+aws cloudformation delete-stack --stack-name "${STACK_NAME}"
+aws cloudformation wait stack-delete-complete --stack-name "${STACK_NAME}"
+```
+
+### 참고
+
+- [FlexClone Serverless Patterns 가이드](../../../../docs/guides/flexclone-serverless-patterns-en.md)
+- [AWS Docs: Process files serverlessly using Lambda](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/tutorial-process-files-with-lambda.html)
+
+---
+
 ## 관련 문서
 
 > 배포나 실행에서 문제가 발생하면 공통 [배포 가이드](../../../../docs/en/deployment-guide.md#troubleshooting)를 참조하십시오.

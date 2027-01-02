@@ -88,9 +88,11 @@ FENCE = re.compile(r"^\s*```")
 #   brought up to the Japanese source (four documents, six locales each). 240 -> 228 when
 #   the English twins of those documents, the impact assessment, the KNFSD FSID and
 #   troubleshooting guides, and the event-driven FPolicy README (all locales) followed. 228 -> 225 when the Japanese deployment,
-#   Amplify Hosting and KNFSD demo guides gained the sections their English twins already had.
+#   Amplify Hosting and KNFSD demo guides gained the sections their English twins already had. 225 -> 190 when the FlexClone scenario
+#   was translated into all seven locales of the five guides that only lacked that section
+#   (financial-idp, genomics-pipeline, healthcare-dicom, media-vfx, semiconductor-eda).
 DEFAULT_MAX_MISSING = 0
-DEFAULT_MAX_STRUCTURE = 225
+DEFAULT_MAX_STRUCTURE = 190
 
 
 def tracked() -> set[str]:
