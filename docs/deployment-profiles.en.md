@@ -12,12 +12,14 @@ The FPolicy Event-Driven pattern has 3 deployment profiles based on requirements
 |-----------|----------|------------|---------------------|
 | **FPolicy Server** | Fargate (direct IP) | EC2 static IP or NLB | EC2 static IP + NLB |
 | **is-mandatory** | `false` | `true` (ONTAP 9.15.1+) | `true` (ONTAP 9.15.1+) |
-| **Persistent Store** | Not required | Recommended | Required (ONTAP 9.14.1+) |
+| **Persistent Store** | Not required | Only with asynchronous non-mandatory policies (not with `is-mandatory=true`) | Only with asynchronous non-mandatory policies (not with `is-mandatory=true`) |
 | **Retry / Dedup** | Best-effort | DynamoDB idempotency | DynamoDB + S3 Object Lock lineage |
 | **Alarm Profile** | Minimal (error only) | Full (latency + error + backlog) | Full + audit trail |
-| **Event Loss Tolerance** | Acceptable | Near-zero (compensated by retry) | Zero (Persistent Store + audit) |
+| **Event Loss Tolerance** | Acceptable | Near-zero (compensated by retry) | Zero is the target (live replay not yet verified) |
 | **Minimum ONTAP Version** | 9.17.1+ | 9.17.1+ | 9.17.1+ |
 | **Intended Use** | Functional verification, demos, PoC | Production workloads | Financial regulation, healthcare, government |
+
+> **`is-mandatory=true` and Persistent Store cannot be combined**: NetApp describes Persistent Store as a feature for "asynchronous non-mandatory policies" and states that "Synchronous (either mandatory or non-mandatory) and asynchronous mandatory configurations are not supported" ([ONTAP FPolicy persistent stores](https://docs.netapp.com/us-en/ontap/nas-audit/persistent-stores.html), read in full on 2026-12-23, page dated 2025-06-17). Read any row of this table that puts both `is-mandatory` and Persistent Store on as a choice of one of the two. Whether FSx for ONTAP rejects the combination or accepts it and behaves differently has not been tested.
 
 > **Baseline as of 2026-11-14**: every FSx for ONTAP file system in use, existing or newly deployed, is ONTAP 9.17.1 or later, so the profile minimums above are all 9.17.1+. The versions where individual features appeared (Persistent Store 9.14.1, `is-mandatory` 9.15.1) are history and are met by the baseline.
 
@@ -60,7 +62,7 @@ Parameters:
 
 - **High availability**: EC2 static IP or NLB eliminates the need for ONTAP external-engine IP reconfiguration
 - **is-mandatory=true**: File operations are blocked when FPolicy server is unavailable (prevents event loss)
-- **Persistent Store recommended**: Event buffering during server disconnection
+- **Persistent Store**: Event buffering during server disconnection. It cannot be combined with `is-mandatory=true` (see the note above), so choose one
 - **Idempotency guarantee**: Deduplication via DynamoDB
 
 ### Configuration
@@ -70,7 +72,7 @@ Parameters:
   IsMandatory:
     Default: "true"     # Block file operations when server unavailable
   EnablePersistentStore:
-    Default: "true"     # Event buffering enabled
+    Default: "true"     # Event buffering enabled (cannot be combined with is-mandatory=true; choose one)
   AlarmProfile:
     Default: "full"     # Latency + error + backlog
   ComputeType:
@@ -107,7 +109,9 @@ Persistent Store (ONTAP 9.14.1+) persists events to an SVM volume when the FPoli
 
 ### Features
 
-- **Zero event loss guarantee**: Combination of Persistent Store + is-mandatory + audit trail
+- **Zero event loss is the target**: choose one of the two mechanisms below and combine it with the audit trail. Not verified as a guarantee (no live Persistent Store replay has been run; see #444)
+  - `is-mandatory=true` (mandatory, synchronous or asynchronous): while the server is disconnected, the affected file operations are blocked, so no event is lost but file access stops. Persistent Store cannot be used
+  - Persistent Store (asynchronous, non-mandatory): file operations continue during a disconnection, and the events are held on an SVM volume and sent in order after reconnection. `is-mandatory` is `false`
 - **Data lineage**: Tamper-proof lineage records with S3 Object Lock
 - **RPO/RTO defined**: Clear recovery objectives
 - **Audit-ready**: Processing trail retained for all events
@@ -117,9 +121,9 @@ Persistent Store (ONTAP 9.14.1+) persists events to an SVM volume when the FPoli
 ```yaml
 Parameters:
   IsMandatory:
-    Default: "true"
+    Default: "true"       # "false" if you choose the Persistent Store mechanism
   EnablePersistentStore:
-    Default: "true"
+    Default: "true"       # Cannot be combined with is-mandatory=true; choose one of the two mechanisms above
   AlarmProfile:
     Default: "compliance"  # Full + audit trail + SLO violation
   EnableLineage:
@@ -132,7 +136,7 @@ Parameters:
 
 | Regulation/Standard | Corresponding Feature |
 |--------------------|----------------------|
-| FISC Security Standards | Zero event loss + audit trail + encryption |
+| FISC Security Standards | Event-loss countermeasures + audit trail + encryption |
 | GDPR | Data lineage + processing records + deletion tracking |
 | SOX | Tamper-proof lineage (S3 Object Lock) |
 | HIPAA | Access logs + encryption + audit |
@@ -142,7 +146,7 @@ Parameters:
 
 | Metric | Target | Implementation |
 |--------|--------|----------------|
-| RPO (Recovery Point Objective) | 0 events | Persistent Store + is-mandatory |
+| RPO (Recovery Point Objective) | 0 events (target; not verified) | Either `is-mandatory` or Persistent Store (NetApp documents the combination as unsupported) |
 | RTO (Recovery Time Objective) | < 5 min | ECS auto-recovery + IP Updater |
 | Replay Recovery Time | < 30 min (100K events) | Sustainable rate: 100 events/sec |
 
