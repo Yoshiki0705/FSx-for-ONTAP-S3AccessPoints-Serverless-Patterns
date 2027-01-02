@@ -875,7 +875,7 @@ aws stepfunctions start-execution --state-machine-arn <IngestStateMachineArn> \
 
 | 要件 | このコードの取り込みで満たす部分 | 別の手段が向く条件 |
 |---|---|---|
-| 部門ごとに、取り込んだファイルを見られる範囲を分ける | 置き先の親ディレクトリに先に付けた NTFS の ACL を、取り込んだファイルが継承する | オブジェクトごとに異なる権限を S3 API だけで付けたい。FSx for ONTAP の S3 Access Points の互換性の表は `PutObjectAcl` を非対応としています（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)）。S3 のバケットポリシーやタグによる制御が向きます |
+| 部門ごとに、取り込んだファイルを見られる範囲を分ける | 置き先の親ディレクトリに先に付けた NTFS の ACL を、取り込んだファイルが継承する | オブジェクトごとに異なる権限を S3 API だけで付けたい。FSx for ONTAP の S3 Access Points の互換性の表は `PutObjectAcl` を非対応としています（[Access point compatibility](https://docs.aws.amazon.com/fsx/latest/ONTAPGuide/access-points-for-fsxn-object-api-support.html)）。ただし、バケットポリシーに当たる resource-based ポリシーとして、アクセスポイントのポリシーがあります。これで、バケットポリシーと同じ書き方で、許可と明示的な拒否を書けます（プレフィックス単位の絞り込みは、この Spoke では測っていません。測るには、FSx for ONTAP のアクセスポイントに、プレフィックスを条件にしたポリシーを付けた検証が要ります）。タグは、対応の一覧にある API（`GetObjectTagging` など）の範囲で使えます |
 | SMB（Windows）の利用者に、バケットのデータを AD のグループ単位で渡す | AD 参加の SVM で、AD のグループを親の ACL に入れる | 1,000 件を超える移行や継続同期が要る。AWS DataSync は、S3 から SMB の場所へ複製するとき、所有者を指定したユーザーにし、権限を置き先の親から継承します（[Understanding how DataSync handles file and object metadata](https://docs.aws.amazon.com/datasync/latest/userguide/metadata-copied.html)） |
 | 誰がいつ開いたかを、ファイル側の監査ログに残す | SACL を付けた親の下で、取り込んだファイルの作成と読み取りが ONTAP の監査に残る | 呼び出し元の IAM の主体や IP アドレスで絞りたい。これらは ONTAP の監査に出ないので、CloudTrail のデータイベントが向きます |
 | 取り込んだデータを、スナップショット、SnapMirror、バックアップ、Autonomous Ransomware Protection（ARP）で保護する | ボリュームの機能で、取り込みは設定を変えない。この節の測定では設定していない | バケット側の保護（バージョニング、レプリケーション、ライフサイクル）で足りる。これらはバケットの機能です |

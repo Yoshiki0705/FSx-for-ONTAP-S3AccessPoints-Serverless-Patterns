@@ -90,7 +90,7 @@ This pattern library primarily uses EventBridge Scheduler. The FPolicy pipeline 
 
 ## Security Differences
 
-With standard S3 buckets, allowing access via Bucket Policy is sufficient, but with FSx for ONTAP S3 AP:
+With standard S3 buckets, AWS-side authorization by IAM and the bucket policy is enough. With FSx for ONTAP S3 Access Points, a request must also pass file system authorization, in addition to the AWS-side authorization, which includes the access point policy (the resource-based policy that corresponds to a bucket policy):
 
 > **FSx for ONTAP S3 AP requests must pass both AWS authorization (IAM + S3 AP policy) and file system authorization (ONTAP file identity). IAM Allow alone is insufficient.**
 
