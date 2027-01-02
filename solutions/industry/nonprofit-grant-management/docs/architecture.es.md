@@ -1,29 +1,42 @@
-# UC24: Organizaciones sin fines de lucro — Clasificación de solicitudes de subvención / Coincidencia de resultados Architecture
+# UC24: ONG y organizaciones sin ánimo de lucro — Clasificación de solicitudes de subvención / Correspondencia de resultados — Arquitectura
 
 🌐 **Language / 言語**: [日本語](architecture.md) | [English](architecture.en.md) | [한국어](architecture.ko.md) | [简体中文](architecture.zh-CN.md) | [繁體中文](architecture.zh-TW.md) | [Français](architecture.fr.md) | [Deutsch](architecture.de.md) | Español
+
+## End-to-End Architecture (Input → Output)
+
+---
 
 ## Architecture Diagram
 
 ```mermaid
 flowchart TB
     subgraph INPUT["📥 Input — FSx for ONTAP"]
-        DATA["Business Data<br/>Files on FSx for ONTAP Volume"]
+        DATA["Datos de negocio<br/>Archivos en el volumen de FSx for ONTAP"]
     end
+
     subgraph S3AP["🔗 S3 Access Point"]
         ALIAS["S3 AP Alias<br/>ListObjectsV2 / GetObject"]
     end
+
     subgraph TRIGGER["⏰ Trigger"]
-        EB["EventBridge Scheduler<br/>Daily 00:00 UTC"]
+        EB["EventBridge Scheduler<br/>cron(0 0 * * ? *) — todos los días a las 00:00 UTC"]
     end
+
     subgraph SFN["⚙️ Step Functions Workflow"]
-        DISC["1️⃣ Discovery Lambda"]
-        PROC["2️⃣ Processing Lambda(s)<br/>Textract, Comprehend, Bedrock"]
-        RL["3️⃣ Report Lambda"]
+        DISC["1⃣ Lambda Discovery<br/>• Se ejecuta dentro de la VPC<br/>• Detección y clasificación de archivos<br/>• Generación del Manifest"]
+        PROC["2⃣ Lambda(s) Processing<br/>• Llamada a servicios de IA/ML<br/>• Extracción y análisis de datos<br/>• Textract, Comprehend, Bedrock"]
+        RL["3⃣ Lambda Report<br/>• Generación del informe<br/>• Envío de CloudWatch EMF Metrics<br/>• Notificación de SNS"]
     end
-    subgraph OUTPUT["📤 Output"]
-        REPORTS["reports/ — Results"]
-        ERROUT["errors/ — Error Records"]
+
+    subgraph OUTPUT["📤 Output — S3 Bucket"]
+        REPORTS["reports/{date}/summary.json<br/>Informe de resultados del análisis"]
+        ERROUT["errors/{date}/{filename}.json<br/>Registro de errores"]
     end
+
+    subgraph NOTIFY["📧 Notification"]
+        SNS["Amazon SNS<br/>Email<br/>(notificación de alerta)"]
+    end
+
     DATA --> ALIAS
     ALIAS --> DISC
     EB --> SFN
@@ -31,18 +44,33 @@ flowchart TB
     PROC --> RL
     RL --> REPORTS
     RL --> ERROUT
+    RL --> SNS
 ```
+
+---
+
+## Key Design Decisions
+
+1. **Aislamiento de errores** — el fallo de procesamiento de un archivo no impide el procesamiento de los demás
+2. **Exponential Backoff** — los reintentos hacia los servicios de IA/ML se gestionan de forma unificada en shared/retry_handler.py
+3. **Basado en polling** — un S3 AP no ofrece notificaciones de eventos, por lo que se ejecuta a diario con EventBridge Scheduler
+4. **Compatibilidad con Cross-Region** — Textract se llama en us-east-1
+5. **Idempotency** — diseñado para que reprocesar el mismo archivo no genere registros duplicados
 
 ---
 
 ## AWS Services Used
 
-| Service | Role |
+| Servicio | Función |
 |---------|------|
-| FSx for ONTAP | File storage |
-| S3 Access Points | Serverless access to ONTAP volumes |
-| Lambda | Compute (Discovery, Grant Extractor, Outcome Matcher, Report) |
-| Amazon Textract | AI/ML processing |
-| Amazon Comprehend | AI/ML processing |
-| Amazon Bedrock | AI/ML processing |
-| CloudWatch + X-Ray | Observability |
+| FSx for ONTAP | Almacenamiento de archivos |
+| S3 Access Points | Acceso sin servidor a los volúmenes de ONTAP |
+| EventBridge Scheduler | Desencadenador diario |
+| Step Functions | Orquestación del flujo de trabajo |
+| Lambda | Cómputo (Discovery, Grant Extractor, Outcome Matcher, Report) |
+| Amazon Textract | Procesamiento de IA/ML |
+| Amazon Comprehend | Procesamiento de IA/ML |
+| Amazon Bedrock | Procesamiento de IA/ML |
+| SNS | Notificación de alertas |
+| Secrets Manager | Gestión de las credenciales de la API REST de ONTAP |
+| CloudWatch + X-Ray | Observabilidad |
