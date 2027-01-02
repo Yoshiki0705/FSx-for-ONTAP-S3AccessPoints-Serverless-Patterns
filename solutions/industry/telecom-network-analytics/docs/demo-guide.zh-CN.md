@@ -1,45 +1,120 @@
-# 电信网络分析 — CDR/网络日志异常检测演示指南
+# 通信网络分析 — CDR/网络日志异常检测 Demo Guide
 
 🌐 **Language / 言語**: [日本語](demo-guide.md) | [English](demo-guide.en.md) | [한국어](demo-guide.ko.md) | 简体中文 | [繁體中文](demo-guide.zh-TW.md) | [Français](demo-guide.fr.md) | [Deutsch](demo-guide.de.md) | [Español](demo-guide.es.md)
 
-## 概述
+## Executive Summary
 
-本演示展示了 CDR（通话详细记录）和网络设备日志的自动化分析管道。通过基于 Athena 的流量统计和基于 Bedrock 的异常检测，实现网络故障的早期发现和合规报告的自动化。
+本演示展示 CDR（通话详单）和网络设备日志的自动分析流水线。通过 Athena 做流量统计，通过 Bedrock 做异常检测，实现网络故障早期发现和合规报告的自动化。
 
-**核心信息**：AI 自动分析 CDR/网络日志，实时检测异常，并自动生成每日报告。
+**演示的核心信息**：AI 自动分析 CDR/网络日志，实时检测异常，并自动生成每日报告。
 
-**预计时间**：3~5 分钟
+**预计时间**：3～5 分钟
 
 ---
 
-## 逐步部署与验证
+## Target Audience & Persona
 
-### 步骤 1：前置条件检查
+| 项目 | 详情 |
+|------|------|
+| **职位** | 网络运维工程师 / NOC 操作员 |
+| **日常工作** | 网络监控、故障处理、流量分析、编制合规报告 |
+| **挑战** | 希望从大量 CDR/日志中尽早发现异常，并自动化提交给监管机构的报告 |
+| **期望成果** | 缩短 MTTR（平均恢复时间），减少报告编制工作量 |
+
+### Persona: 田中先生/女士（网络运维工程师）
+
+- 每天处理数百万条 CDR 和大量 syslog
+- “希望系统自动检测异常，我只确认重要的警报”
+- 希望自动化每月提交给监管机构的网络质量报告
+
+---
+
+## Demo Scenario: 通信网络的异常检测与报告自动化
+
+### 工作流整体图
+
+```
+CDR / 网络日志  →  自动检测  →  统计分析 / 异常检测  →  每日报告
+ (FSx for ONTAP)              S3 AP        Athena / Bedrock        S3 + SNS 警报
+```
+
+---
+
+## 分步部署与验证步骤
+
+### Step 1: 确认前提条件
 
 ```bash
-aws --version          # v2.x 必需
-sam --version          # 1.x 以上
-python3 --version      # 3.9 以上
+# 确认 AWS CLI 版本
+aws --version   # 必须为 v2.x
+
+# 确认 SAM CLI 版本
+sam --version   # 1.x 以上
+
+# 确认 Python 版本
+python3 --version  # 3.9 以上
+
+# 确认 AWS 凭证
 aws sts get-caller-identity
 ```
 
-### 步骤 2：克隆仓库
+### Step 2: 克隆仓库并切换目录
 
 ```bash
 git clone https://github.com/Yoshiki0705/FSx-for-ONTAP-S3AccessPoints-Serverless-Patterns.git fsxn-s3ap-serverless-patterns
 cd fsxn-s3ap-serverless-patterns/solutions/industry/telecom-network-analytics
 ```
 
-### 步骤 3：准备示例数据
+### Step 3: 放置测试用示例数据
 
-在 FSx for ONTAP 卷上放置示例数据。
+在 FSx for ONTAP 卷上按以下结构放置示例数据：
 
-### 步骤 4：部署
+```
+/cdr/
+  2026/06/02/morning.csv       # CDR 文件（CSV 格式）
+  2026/06/02/afternoon.csv
+  2026/06/02/evening.parquet   # CDR 文件（Parquet 格式）
+/syslog/
+  2026/06/02/router01.log      # Syslog RFC 5424 格式
+  2026/06/02/switch01.log
+```
+
+**CDR 示例数据（CSV 格式）**：
+```csv
+caller_id,callee_id,duration_sec,timestamp,cell_tower_id
+09012345678,09098765432,120,2026-06-02T09:15:30Z,TOWER-001
+09087654321,09011112222,45,2026-06-02T09:16:00Z,TOWER-002
+```
+
+**Syslog 示例数据（RFC 5424 格式）**：
+```
+<34>1 2026-06-02T09:20:00Z router01 kernel - - link-down interface GigabitEthernet0/1
+<165>1 2026-06-02T09:21:00Z switch01 system - - CPU utilization 85% exceeds threshold
+```
+
+
+**NFS 挂载和文件放置示例：**
 
 ```bash
-# 前提: AWS SAM CLI が必要です。sam build がコードと共有レイヤーを自動でパッケージングします。
+# FSx for ONTAP NFS 挂载
+sudo mount -t nfs <FSx-ONTAP-DATA-LIF-IP>:/vol1 /mnt/fsxn
+
+# 放置示例数据
+cp -r sample-data/* /mnt/fsxn/<prefix>/
+```
+
+### Step 4: SAM 构建与部署
+
+```bash
+# SAM 构建
+# 前提：需要 AWS SAM CLI。sam build 会自动打包代码和共享层。
 sam build
 
+# 部署（复制 samconfig.toml.example 并编辑）
+cp samconfig.toml.example samconfig.toml
+# 编辑 samconfig.toml 的 parameter_overrides
+
+# 或直接部署
 sam deploy \
   --stack-name fsxn-telecom-demo \
   --parameter-overrides \
@@ -55,76 +130,263 @@ sam deploy \
   --region ap-northeast-1
 ```
 
-### 步骤 5：验证部署
+### Step 5: 确认部署
 
 ```bash
+# 确认堆栈状态
 aws cloudformation describe-stacks \
   --stack-name fsxn-telecom-demo \
   --query "Stacks[0].StackStatus" \
   --region ap-northeast-1
+
+# 确认 Lambda 函数列表
+aws lambda list-functions \
+  --query "Functions[?contains(FunctionName, 'telecom')].FunctionName" \
+  --region ap-northeast-1
 ```
 
-### 步骤 6：手动执行工作流
+### Step 6: 手动运行工作流
 
 ```bash
+# 获取 Step Functions ARN
 STATE_MACHINE_ARN=$(aws cloudformation describe-stacks \
   --stack-name fsxn-telecom-demo \
   --query "Stacks[0].Outputs[?OutputKey=='WorkflowStateMachineArn'].OutputValue" \
   --output text \
   --region ap-northeast-1)
 
-aws stepfunctions start-execution \
+# 手动运行工作流
+EXECUTION_ARN=$(aws stepfunctions start-execution \
   --state-machine-arn $STATE_MACHINE_ARN \
-  --region ap-northeast-1
+  --region ap-northeast-1 \
+  --query "executionArn" \
+  --output text)
+
+echo "Execution ARN: $EXECUTION_ARN"
 ```
 
-### 步骤 7：验证输出结果
+### Step 7: 监控运行状态
 
 ```bash
+# 确认运行状态
+aws stepfunctions describe-execution \
+  --execution-arn $EXECUTION_ARN \
+  --query "status" \
+  --region ap-northeast-1
+
+# 按步骤确认运行历史
+aws stepfunctions get-execution-history \
+  --execution-arn $EXECUTION_ARN \
+  --region ap-northeast-1 \
+  --output table
+```
+
+### Step 8: 确认输出结果
+
+```bash
+# 获取输出存储桶名称
 OUTPUT_BUCKET=$(aws cloudformation describe-stacks \
   --stack-name fsxn-telecom-demo \
   --query "Stacks[0].Outputs[?OutputKey=='OutputBucketName'].OutputValue" \
   --output text \
   --region ap-northeast-1)
 
+# 用今天的日期确认报告
 TODAY=$(date +%Y-%m-%d)
 aws s3 ls s3://${OUTPUT_BUCKET}/reports/daily/${TODAY}/ --region ap-northeast-1
+
+# 确认 CDR 流量统计
+aws s3 cp \
+  s3://${OUTPUT_BUCKET}/reports/daily/${TODAY}/cdr-stats.json \
+  - --region ap-northeast-1 | python3 -m json.tool
+
+# 确认异常检测结果
+aws s3 cp \
+  s3://${OUTPUT_BUCKET}/reports/daily/${TODAY}/anomalies.json \
+  - --region ap-northeast-1 | python3 -m json.tool
 ```
 
----
-
-## 验证清单
-
-| 检查项 | 验证方法 | 预期结果 |
-|--------|---------|---------|
-| CDR 文件检测 | Step Functions 执行日志 | Discovery 步骤返回 CDR 文件数量 |
-| Athena 流量统计 | S3 输出桶 | `cdr-stats.json` 已生成 |
-| 异常检测 | `anomalies.json` 查看 | 包含标记的异常记录 |
-| 每日报告 | S3 桶 | `network-health.json` 存在 |
-| SNS 告警 | 邮件接收确认 | 存在重大异常时收到通知邮件 |
-
----
-
----
-
-## 截图
-
-![Step Functions Graph View (SUCCEEDED)](../../../../docs/screenshots/masked/uc18-demo/step-functions-execution-succeeded.png)
-
-
-## 清理 (Cleanup)
+### Step 9: 确认 CloudWatch 指标
 
 ```bash
-aws s3 rm s3://${OUTPUT_BUCKET} --recursive --region ap-northeast-1
-
-aws cloudformation delete-stack \
-  --stack-name fsxn-telecom-demo \
+# 确认处理统计指标
+aws cloudwatch get-metric-statistics \
+  --namespace FSxN-S3AP-Patterns \ # allow:naming
+  --metric-name SuccessCount \
+  --dimensions Name=UseCase,Value=telecom-network-analytics \
+  --start-time $(date -v-1H +%Y-%m-%dT%H:%M:%S) \
+  --end-time $(date +%Y-%m-%dT%H:%M:%S) \
+  --period 3600 \
+  --statistics Sum \
   --region ap-northeast-1
 ```
 
 ---
 
-## 相关文档
+## 验证检查清单
 
-> 部署或运行出现问题时，请参阅通用[部署指南](../../../../docs/en/deployment-guide.md#troubleshooting)。
-> 其中按症状归纳了常见部署错误，以及“执行成功但结果为空”的情况。
+| 检查项目 | 确认方法 | 预期结果 |
+|------------|---------|--------------|
+| CDR 文件检测 | Step Functions 运行日志 | Discovery 步骤返回 CDR 文件数 |
+| Athena 流量统计 | 确认 S3 输出存储桶 | 已生成 `cdr-stats.json` |
+| syslog 解析 | Step Functions 运行日志 | Log Analyzer 步骤完成 |
+| 异常检测 | 确认 `anomalies.json` | 包含带异常标记的记录（取决于测试数据） |
+| 每日报告 | 确认 S3 存储桶 | `reports/daily/{today}/` 下存在 `network-health.json` |
+| SNS 警报 | 确认收到邮件 | 仅在存在严重异常时才会收到通知邮件 |
+
+---
+
+## 故障排查
+
+| 症状 | 原因 | 解决方法 |
+|------|------|--------|
+| Discovery Lambda 超时 | 从 VPC 内访问 S3 AP 失败 | 确认 NetworkOrigin 设置。Internet Origin AP 需要在 VPC 外运行或经由 NAT Gateway |
+| CDR 解析错误 | 文件格式超出预期 | 确认 `CdrSuffixFilter` 参数。详细错误记录在 `errors/cdr/` 中 |
+| Athena 查询失败 | 工作组设置不完整 | 确认 Athena 工作组和查询结果存储桶的设置 |
+| Bedrock 调用失败 | 未允许模型访问 | 在 Bedrock 控制台启用模型访问 |
+| S3 AP 返回 `AccessDenied` | IAM 策略的 ARN 格式错误 | 确认使用了 `arn:aws:s3:{region}:{account}:accesspoint/{name}` 格式 |
+
+> 部署或运行遇到问题时，请参阅通用的[部署指南](../../../../docs/en/deployment-guide.md#troubleshooting)。
+> 其中除了常见的部署错误，还按症状整理了“运行成功但结果为空”一类的症状。
+
+---
+
+## Storyboard（5 个部分 / 3～5 分钟）
+
+### Section 1: Problem Statement（0:00–0:45）
+
+**旁白要点**：
+> 每天积累数百万条 CDR 和网络日志。人工分析发现异常耗时，编制提交给监管机构的报告也费工。
+
+**Key Visual**: CDR 文件列表、syslog 文件的积累情况
+
+### Section 2: Data Discovery（0:45–1:30）
+
+**旁白要点**：
+> EventBridge Scheduler 每天 00:00 UTC 启动工作流。Discovery Lambda 通过 S3 AP 自动检测 CDR 和 syslog 文件。
+
+**Key Visual**: Step Functions 图、Discovery 步骤的运行日志
+
+### Section 3: Traffic Analysis（1:30–2:30）
+
+**旁白要点**：
+> CDR Analyzer 用 Athena 汇总通话统计，算出各时段通话量、平均通话时长和峰值并发连接数。
+
+**Key Visual**: Athena 查询结果、流量统计图
+
+### Section 4: Anomaly Detection（2:30–3:45）
+
+**旁白要点**：
+> Bedrock 与 7 天基线比较，检测超过 3σ 的异常。同时从 syslog 自动检测 link-down 和设备故障事件。
+
+**Key Visual**: 异常检测结果 JSON、设备故障事件列表
+
+### Section 5: Daily Report（3:45–5:00）
+
+**旁白要点**：
+> Report Lambda 自动生成每日网络健康报告。保存到 S3，有严重异常时通过 SNS 发出警报。运维人员只需确认和处理。
+
+**Key Visual**: 网络健康报告 JSON、SNS 通知邮件
+
+---
+
+## 清理
+
+```bash
+# 删除输出存储桶中的数据
+aws s3 rm s3://${OUTPUT_BUCKET} --recursive --region ap-northeast-1
+
+# 删除堆栈
+aws cloudformation delete-stack \
+  --stack-name fsxn-telecom-demo \
+  --region ap-northeast-1
+
+# 等待删除完成
+aws cloudformation wait stack-delete-complete \
+  --stack-name fsxn-telecom-demo \
+  --region ap-northeast-1
+
+echo "清理完成"
+```
+
+---
+
+## Technical Notes
+
+| 组件 | 职责 |
+|--------------|------|
+| Step Functions | 工作流编排（并行 Map State） |
+| Lambda (Discovery) | 从 S3 AP 检测 CDR/syslog 文件 |
+| Lambda (CDR Analyzer) | CDR 解析 + Athena 流量统计 |
+| Lambda (Log Analyzer) | Syslog RFC 5424 解析 + 设备故障检测 |
+| Lambda (Anomaly Detector) | 通过 Bedrock 做 3σ 异常检测 |
+| Lambda (Report) | 生成每日报告 + SNS 警报 |
+
+### 回退
+
+| 场景 | 应对 |
+|---------|------|
+| Athena 查询失败 | 以指数退避重试 3 次后记录错误 |
+| Bedrock 推理失败 | 以指数退避重试 3 次后通过 SNS 通知 |
+| CDR 解析失败 | 在 `errors/cdr/` 中记录错误，并继续处理其余文件 |
+
+---
+
+*本文档是用于技术演示视频制作的指南。*
+## 已验证的 UI/UX 截图
+
+### 验证状态
+
+- ⏳ **E2E 验证**：尚未进行（计划部署并运行）
+- 📸 **UI/UX 截图**：尚未进行（验证后拍摄）
+
+### 推荐截图清单
+
+计划在验证时拍摄以下画面：
+
+- Step Functions 工作流执行成功画面
+- S3 输出存储桶的目录结构
+- AI/ML 处理结果的 JSON 预览
+- SNS 通知邮件
+- CloudWatch 指标仪表板
+
+---
+
+
+![Step Functions Graph View (SUCCEEDED)](../../../../docs/screenshots/masked/uc18-demo/step-functions-execution-succeeded.png)
+
+## 截图指南
+
+### 事前准备
+
+```bash
+# 创建 Lambda 包
+cd solutions/industry/telecom-network-analytics
+# 前提：需要 AWS SAM CLI。sam build 会自动打包代码和共享层。
+sam build
+
+# 部署
+sam deploy --guided
+```
+
+### 截图步骤
+
+1. **放置示例数据**：通过 S3 AP 上传测试文件
+2. **运行工作流**：手动运行 Step Functions
+3. **截图**：
+   - Step Functions 执行图（SUCCEEDED 状态）
+   - S3 输出存储桶总览
+   - AI 处理结果 JSON 预览
+   - SNS 通知邮件（确认收到）
+4. **打码处理**：用 `python3 scripts/mask_uc_demos.py <stack-name>` 自动打码
+
+### 打码对象
+
+- AWS 账户 ID（12 位）
+- 资源 ID（vpc-xxx、subnet-xxx 等）
+- IP 地址
+- 电子邮件地址
+- 浏览器中显示的用户名
+
+> 详情请参阅 [`docs/screenshots/MASK_GUIDE.md`](../../../../docs/screenshots/MASK_GUIDE.md)。
+
