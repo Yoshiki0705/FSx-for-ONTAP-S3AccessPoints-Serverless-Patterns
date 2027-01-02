@@ -227,6 +227,15 @@ VOD 게시는 자동 판정에만 의존하지 않습니다. 패키지 **완전�
 > Human Review, CloudFront 오리진 접근 제어로 보장합니다. 기술 검증은 법무·컴플라이언스·개인정보 평가를
 > 대체하지 않습니다.
 
+### 책임 분담 (RACI / Public Sector 관점)
+
+| 역할 | 책임 |
+|---|---|
+| 데이터 소유자 (Data Owner) | 배포 대상 소재의 분류·소재지·공개 가부에 대한 최종 책임 |
+| 승인자 (Approver) | 공개할 VOD의 승인. Human Review 대상 확인 |
+| 감사 증적 리뷰어 (Audit Reviewer) | publish 매니페스트와 배포 로그의 정기 리뷰 |
+| 운영 오너 (Ops Owner) | 알람 수신, 장애 대응, 롤백 실행 |
+
 ## Scaffold 제약(명시)
 
 - 본 스캐폴드는 **EVENT_DRIVEN**(IVS Recording End → EventBridge → Step Functions)을 주 대상으로 합니다.

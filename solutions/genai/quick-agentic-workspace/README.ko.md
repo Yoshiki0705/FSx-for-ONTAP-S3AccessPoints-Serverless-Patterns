@@ -108,6 +108,36 @@ curl -X POST https://<api-id>.execute-api.ap-northeast-1.amazonaws.com/prod/acti
 
 자세한 내용: [docs/investigations/agentcore-web-search-fsxn-integration.md](../../../docs/investigations/agentcore-web-search-fsxn-integration.md)
 
+## AgentCore MCP Gateway (Workshop Module 09 검증 완료)
+
+> [AWS Workshop: Deploy AgentCore Gateway](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/09-agentcore)
+
+Knowledge Base(인덱스 스냅샷 검색)와 달리 AgentCore MCP Gateway는 S3 AP를 통해 **파일을 실시간으로 직접 읽습니다**. 에이전트가 디렉터리를 탐색하고, 특정 파일을 읽고, 로그를 가로질러 검색할 수 있습니다.
+
+### Knowledge Base vs AgentCore 선택 가이드
+
+| 방식 | 데이터 최신성 | 구현 비용 | 적합한 시나리오 |
+|------|-----------|-----------|---------------|
+| **Quick Index (KB)** | 동기화 시점에 의존 | 낮음 (콘솔 설정만) | 정형적인 Q&A, 문서 검색 |
+| **AgentCore (MCP)** | 항상 최신 | 중간 (Cognito + Lambda + Gateway) | 다단계 추론, 로그 횡단 분석 |
+
+### Workshop에서 구축하는 컴포넌트
+
+1. **Cognito User Pool** — OAuth 2.0 인증
+2. **Lambda 함수** — S3 AP를 통해 list / read / search 작업을 공개
+3. **AgentCore MCP Gateway** — Quick Suite와 Lambda를 MCP 프로토콜로 연결
+4. **Quick Suite MCP Integration** — 에이전트형 로그 분석
+
+### 샘플 질문 (AI-Powered Analytics, Module 10)
+
+```
+"시뮬레이션에서 실패한 것은 몇 건인가?"
+"가장 많은 오류 유형은?"
+"타이밍 위반이 있는 테스트를 보여줘"
+"경고가 가장 많은 모듈은?"
+"테스트 결과를 요약해줘"
+```
+
 ## 역할 × 서비스 구성 (Amazon Quick 상정 역할에 준거)
 
 역할은 Amazon Quick 이 대상으로 하는 **sales / marketing / IT / operations / finance / legal**(FAQ)에, 전용 페이지가 있는 **developers** 를 더한 7개 역할입니다. 데이터는 이용 서비스(Index / Sight / Flows)로 정리합니다.

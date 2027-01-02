@@ -8,6 +8,15 @@ Portail de fichiers Web pour parcourir, traiter et visualiser les résultats sur
 
 AWS fournit des blocs de construction (S3 API, Cognito, AppSync) mais aucun service managé intégré offrant une expérience de gestion de fichiers type Box/Google Drive pour les données NAS sur FSx for ONTAP. Pour offrir aux utilisateurs finaux un accès fichier via navigateur, des déclencheurs de traitement et la consultation des résultats, vous devez assembler votre propre solution. Ce projet est un tel assemblage utilisant Amplify Gen2.
 
+### Pourquoi Amplify Gen2 ?
+
+[AWS Amplify Gen2](https://docs.amplify.aws/) est un framework TypeScript orienté code qui permet de construire des applications web full-stack sur AWS sans gérer de serveurs. Pour ce projet, cela signifie :
+- **Aucun serveur web à maintenir** — frontend React + backend serverless (Lambda, AppSync, Cognito)
+- **Authentification intégrée** — Cognito gère l'inscription, la MFA et le SSO d'entreprise (SAML/OIDC)
+- **Intégration directe avec AWS** — S3 AP, Bedrock (IA), Step Functions et Athena se connectent avec très peu de code
+- **Déploiement par Git push** — `git push` déclenche automatiquement le build et le déploiement
+- **Extensible par CDK** — ajoutez n'importe quelle ressource AWS lorsque les fonctions standard ne suffisent pas
+
 Voir aussi : [Guide de sélection d'UI du portail de fichiers (Amplify / Nextcloud / Custom)](../../docs/file-portal-amplify-gen2.md)
 
 ## Documentation

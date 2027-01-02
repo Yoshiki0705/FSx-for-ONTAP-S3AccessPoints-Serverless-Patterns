@@ -235,6 +235,15 @@ Détails complets dans [validation-matrix.md](validation-matrix.md).
 > la restriction du périmètre d'ingestion, les opérations d'approbation, la Human Review et le contrôle d'accès à
 > l'origine CloudFront. La validation technique ne remplace pas l'examen juridique, de conformité et de confidentialité.
 
+### Répartition des responsabilités (RACI / perspective Public Sector)
+
+| Rôle | Responsabilité |
+|---|---|
+| Propriétaire des données (Data Owner) | Responsabilité finale de la classification, de la localisation et de l'autorisation de publication des contenus à diffuser |
+| Approbateur (Approver) | Approuve les VOD à publier. Vérifie les éléments soumis à la Human Review |
+| Relecteur de la piste d'audit (Audit Reviewer) | Revue périodique du manifeste de publication et des logs de diffusion |
+| Responsable de l'exploitation (Ops Owner) | Réception des alarmes, traitement des incidents, exécution du rollback |
+
 ## Contraintes du scaffold (explicites)
 
 - Ce scaffold cible **EVENT_DRIVEN** (IVS Recording End → EventBridge → Step Functions). `POLLING` scanne sous

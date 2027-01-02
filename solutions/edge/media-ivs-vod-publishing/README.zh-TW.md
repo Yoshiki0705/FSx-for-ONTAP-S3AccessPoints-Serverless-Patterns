@@ -217,6 +217,15 @@ VOD 發佈不僅依賴自動判定。依套件**完整性訊號**計算 publish-
 > **Governance Note**：分發不強制 ONTAP 檔案權限。邊界由擷取範圍限制、審核營運、Human Review 與 CloudFront
 > 來源存取控制保障。技術驗證不取代法律、合規與隱私評估。
 
+### 職責分工（RACI / Public Sector 觀點）
+
+| 角色 | 職責 |
+|---|---|
+| 資料擁有者 (Data Owner) | 對發佈素材的分類、所在地和能否公開負最終責任 |
+| 核准者 (Approver) | 核准要公開的 VOD，確認是否屬於 Human Review 對象 |
+| 稽核軌跡審查者 (Audit Reviewer) | 定期審查 publish 清單和發佈日誌 |
+| 維運負責人 (Ops Owner) | 接收警示、處理故障、執行回復 |
+
 ## Scaffold 限制（明示）
 
 - 本 scaffold 以 **EVENT_DRIVEN**（IVS Recording End → EventBridge → Step Functions）為主。`POLLING` 掃描

@@ -8,6 +8,15 @@
 
 AWS 提供了建構模組（S3 API、Cognito、AppSync），但沒有提供整合的託管服務來為 FSx for ONTAP 上的 NAS 資料提供類似 Box 或 Google Drive 的檔案管理體驗。要為最終使用者提供基於瀏覽器的檔案存取、處理觸發和結果檢視，需要自行組裝解決方案。本專案是使用 Amplify Gen2 的一種實作方式。
 
+### 為什麼選擇 Amplify Gen2？
+
+[AWS Amplify Gen2](https://docs.amplify.aws/) 是以 TypeScript 程式碼優先的框架，無需管理伺服器即可在 AWS 上建置全端 Web 應用程式。對本專案而言，這意味著：
+- **無需維護 Web 伺服器** — React 前端 + 無伺服器後端 (Lambda, AppSync, Cognito)
+- **內建驗證** — Cognito 負責註冊、MFA 和企業 SSO (SAML/OIDC)
+- **直接整合 AWS** — 用極少的程式碼連接 S3 AP、Bedrock (AI)、Step Functions、Athena
+- **Git push 即部署** — `git push` 自動觸發建置和部署
+- **可透過 CDK 擴充** — 標準功能不夠時可新增任意 AWS 資源
+
 參見：[檔案入口 UI 選擇指南（Amplify / Nextcloud / Custom）](../../docs/file-portal-amplify-gen2.md)
 
 ## 文件

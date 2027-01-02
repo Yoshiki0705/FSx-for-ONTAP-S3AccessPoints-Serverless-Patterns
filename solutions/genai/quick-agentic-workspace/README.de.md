@@ -108,6 +108,36 @@ curl -X POST https://<api-id>.execute-api.ap-northeast-1.amazonaws.com/prod/acti
 
 Details: [docs/investigations/agentcore-web-search-fsxn-integration.md](../../../docs/investigations/agentcore-web-search-fsxn-integration.md)
 
+## AgentCore MCP Gateway (durch Workshop Module 09 validiert)
+
+> [AWS Workshop: Deploy AgentCore Gateway](https://catalog.us-east-1.prod.workshops.aws/workshops/9cd82e0b-8348-456b-932a-818b9e5825a1/en-US/09-agentcore)
+
+Anders als die Knowledge Base (Suche in einem Snapshot des Index) liest das AgentCore MCP Gateway **Dateien über den S3 AP live in Echtzeit**. Der Agent kann Verzeichnisse durchsuchen, einzelne Dateien lesen und logübergreifend suchen.
+
+### Auswahlhilfe: Knowledge Base vs. AgentCore
+
+| Ansatz | Aktualität der Daten | Implementierungsaufwand | Geeignete Szenarien |
+|------|-----------|-----------|---------------|
+| **Quick Index (KB)** | Abhängig vom Synchronisationszeitpunkt | Niedrig (nur Konsoleneinstellungen) | Standardisierte Q&A, Dokumentensuche |
+| **AgentCore (MCP)** | Immer aktuell | Mittel (Cognito + Lambda + Gateway) | Mehrstufiges Schlussfolgern, logübergreifende Analyse |
+
+### Im Workshop aufgebaute Komponenten
+
+1. **Cognito User Pool** — OAuth-2.0-Authentifizierung
+2. **Lambda-Funktion** — Stellt list-/read-/search-Operationen über den S3 AP bereit
+3. **AgentCore MCP Gateway** — Verbindet Quick Suite und Lambda über das MCP-Protokoll
+4. **Quick Suite MCP Integration** — Agentische Loganalyse
+
+### Beispielfragen (AI-Powered Analytics, Module 10)
+
+```
+„Wie viele Tests sind in der Simulation fehlgeschlagen?"
+„Welcher Fehlertyp tritt am häufigsten auf?"
+„Zeige die Tests mit Timing-Verletzungen"
+„Welches Modul hat die meisten Warnungen?"
+„Fasse die Testergebnisse zusammen"
+```
+
 ## Rolle × Service-Struktur (konform mit den angenommenen Rollen von Amazon Quick)
 
 Die Rollen sind die sieben von Amazon Quick adressierten — **sales / marketing / IT / operations / finance / legal** (FAQ) — plus **developers**, das eine eigene Seite hat. Daten werden nach genutztem Service (Index / Sight / Flows) organisiert.

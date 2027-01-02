@@ -8,6 +8,15 @@ FSx for ONTAP 볼륨의 S3 Access Point를 통해 파일 탐색, 처리 및 결�
 
 AWS는 빌딩 블록(S3 API, Cognito, AppSync)을 제공하지만, FSx for ONTAP의 NAS 데이터에 대해 Box나 Google Drive와 같은 파일 관리 경험을 제공하는 통합 관리형 서비스는 존재하지 않습니다. 최종 사용자에게 브라우저 기반 파일 액세스, 처리 트리거, 결과 조회를 제공하려면 자체 솔루션을 구성해야 합니다. 이 프로젝트는 Amplify Gen2를 사용한 구현 예시입니다.
 
+### 왜 Amplify Gen2인가?
+
+[AWS Amplify Gen2](https://docs.amplify.aws/)는 서버를 관리하지 않고 AWS에서 풀스택 웹 애플리케이션을 구축할 수 있는 TypeScript 코드 우선 프레임워크입니다. 이 프로젝트에서는 다음을 의미합니다:
+- **유지 관리할 웹 서버 없음** — React 프런트엔드 + 서버리스 백엔드 (Lambda, AppSync, Cognito)
+- **내장 인증** — Cognito가 가입, MFA, 엔터프라이즈 SSO (SAML/OIDC)를 처리
+- **AWS와의 직접 통합** — S3 AP, Bedrock (AI), Step Functions, Athena를 최소한의 코드로 연결
+- **Git push로 배포** — `git push`가 빌드와 배포를 자동으로 실행
+- **CDK로 확장 가능** — 표준 기능으로 부족하면 임의의 AWS 리소스를 추가
+
 참조: [파일 포털 UI 선택 가이드 (Amplify / Nextcloud / Custom)](../../docs/file-portal-amplify-gen2.md)
 
 ## 문서
