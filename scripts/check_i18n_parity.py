@@ -98,8 +98,11 @@ FENCE = re.compile(r"^\s*```")
 #   148 -> 127 when the defense-satellite, government-archives and smart-city-geospatial demo
 #   guides replaced the 30-minute demo script translations with the step-by-step guide of the
 #   Japanese source, in all seven locales.
+#   127 -> 92 when the last five demo guides (agri-food-traceability, transportation-maintenance,
+#   travel-document-processing, adtech-creative-management, telecom-network-analytics) were
+#   translated in full into all seven locales. No demo-guide.md is left in the backlog.
 DEFAULT_MAX_MISSING = 0
-DEFAULT_MAX_STRUCTURE = 127
+DEFAULT_MAX_STRUCTURE = 92
 
 
 def tracked() -> set[str]:
