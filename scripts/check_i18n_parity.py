@@ -102,7 +102,8 @@ FENCE = re.compile(r"^\s*```")
 #   travel-document-processing, adtech-creative-management, telecom-network-analytics) were
 #   translated in full into all seven locales. No demo-guide.md is left in the backlog.
 DEFAULT_MAX_MISSING = 0
-DEFAULT_MAX_STRUCTURE = 92
+#   92 -> 24 when architecture.md of ten industry patterns was translated into all seven locales.
+DEFAULT_MAX_STRUCTURE = 24
 
 
 def tracked() -> set[str]:

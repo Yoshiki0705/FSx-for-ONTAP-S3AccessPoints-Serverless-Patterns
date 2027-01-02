@@ -795,9 +795,6 @@
       "90436894d9",
       "ac60bdbb50"
     ],
-    "solutions/industry/adtech-creative-management/docs/architecture.en.md": [
-      "e810ab4fdd"
-    ],
     "solutions/industry/agri-food-traceability/README.en.md": [
       "ab1930f91b",
       "f2eba40be3"
@@ -820,9 +817,6 @@
     ],
     "solutions/industry/chemical-sds-management/README.md": [
       "ac60bdbb50"
-    ],
-    "solutions/industry/chemical-sds-management/docs/architecture.en.md": [
-      "00029c131a"
     ],
     "solutions/industry/construction-bim/README.en.md": [
       "165739c280",
@@ -898,9 +892,6 @@
     "solutions/industry/hr-document-screening/README.md": [
       "ac60bdbb50"
     ],
-    "solutions/industry/hr-document-screening/docs/architecture.en.md": [
-      "00029c131a"
-    ],
     "solutions/industry/insurance-claims/README.en.md": [
       "165739c280",
       "6be4277bf7",
@@ -951,17 +942,11 @@
     "solutions/industry/nonprofit-grant-management/README.md": [
       "ac60bdbb50"
     ],
-    "solutions/industry/nonprofit-grant-management/docs/architecture.en.md": [
-      "00029c131a"
-    ],
     "solutions/industry/real-estate-portfolio/README.en.md": [
       "82cbe409f2"
     ],
     "solutions/industry/real-estate-portfolio/README.md": [
       "ac60bdbb50"
-    ],
-    "solutions/industry/real-estate-portfolio/docs/architecture.en.md": [
-      "00029c131a"
     ],
     "solutions/industry/retail-catalog/README.en.md": [
       "5519bd5224"
@@ -998,9 +983,6 @@
       "90436894d9",
       "ac60bdbb50"
     ],
-    "solutions/industry/sustainability-esg-reporting/docs/architecture.en.md": [
-      "00029c131a"
-    ],
     "solutions/industry/telecom-network-analytics/README.en.md": [
       "6db3599685",
       "ab1930f91b"
@@ -1008,9 +990,6 @@
     "solutions/industry/telecom-network-analytics/README.md": [
       "90436894d9",
       "ac60bdbb50"
-    ],
-    "solutions/industry/telecom-network-analytics/docs/architecture.en.md": [
-      "70eeb7f1b0"
     ],
     "solutions/industry/transportation-maintenance/README.en.md": [
       "30c13a7c04",
@@ -1033,9 +1012,6 @@
     ],
     "solutions/industry/utilities-asset-inspection/README.md": [
       "ac60bdbb50"
-    ],
-    "solutions/industry/utilities-asset-inspection/docs/architecture.en.md": [
-      "00029c131a"
     ]
   }
 }
